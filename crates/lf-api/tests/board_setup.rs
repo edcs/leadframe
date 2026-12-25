@@ -1964,3 +1964,448 @@ fn footprints_keep_their_items_on_a_removed_layer() {
             .is_enabled(lf_board::PcbLayerId::F_ADHES)
     );
 }
+
+/// The page's refusal message for `fields`.
+fn refused(ws: &mut Workspace, page: &str, fields: Value) -> String {
+    let e = set_page(ws, page, fields.clone()).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{fields}");
+    e.message
+}
+
+/// The revision a set leaves.
+fn revision(ws: &mut Workspace) -> u64 {
+    ws.documents()[0].revision()
+}
+
+#[test]
+fn the_physical_stackup_page_lists_the_panel_s_rows() {
+    let (mut ws, _) = opened("stackup-4", "stackup_rows");
+    let fields = page(&mut ws, "physical_stackup");
+    assert_eq!(fields["impedance_controlled"], false);
+    assert_eq!(fields["board_thickness"], 1.56);
+    let rows = fields["layers"].as_array().unwrap();
+    let names: Vec<&str> = rows.iter().map(|r| r["layer"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "F.SilkS",
+            "F.Paste",
+            "F.Mask",
+            "F.Cu",
+            "Dielectric 1",
+            "In1.Cu",
+            "Dielectric 2",
+            "In2.Cu",
+            "Dielectric 3",
+            "B.Cu",
+            "B.Mask"
+        ]
+    );
+    assert_eq!(
+        row(&fields, "F.SilkS"),
+        json!({"layer": "F.SilkS", "type": "Top Silk Screen", "material": "Not specified",
+               "color": "Not specified"})
+    );
+    assert_eq!(
+        row(&fields, "F.Paste"),
+        json!({"layer": "F.Paste", "type": "Top Solder Paste"})
+    );
+    assert_eq!(
+        row(&fields, "F.Mask"),
+        json!({"layer": "F.Mask", "type": "Top Solder Mask", "material": "Not specified",
+               "thickness": 0.01, "color": "Not specified", "epsilon_r": 3.3, "loss_tan": 0.0})
+    );
+    assert_eq!(
+        row(&fields, "F.Cu"),
+        json!({"layer": "F.Cu", "type": "Copper", "thickness": 0.035})
+    );
+    assert_eq!(
+        row(&fields, "Dielectric 2"),
+        json!({"layer": "Dielectric 2", "type": "Core", "material": "FR4", "thickness": 1.0,
+               "locked": false, "color": "Not specified", "epsilon_r": 4.5, "loss_tan": 0.02,
+               "spec_freq": 1e9, "dielectric_model": "Constant", "sublayers": []})
+    );
+    assert_eq!(row(&fields, "Dielectric 1")["type"], "PrePreg");
+}
+
+#[test]
+fn a_board_without_a_stackup_gets_kicad_s_default_when_the_page_is_first_set() {
+    let (mut ws, _) = opened("layers-2", "stackup_first_set");
+    let board = &ws.documents()[0].board;
+    assert!(!board.design_settings.has_stackup);
+    let default = board.stackup_or_default();
+    let shown = page(&mut ws, "physical_stackup");
+    assert_eq!(shown["board_thickness"], 1.6);
+
+    set_page(
+        &mut ws,
+        "physical_stackup",
+        json!({"impedance_controlled": true}),
+    )
+    .unwrap();
+    let bds = ws.documents()[0].board.design_settings.clone();
+    assert!(bds.has_stackup);
+    assert_eq!(bds.stackup.items, default.items);
+    assert!(bds.stackup.has_dielectric_constraints);
+    assert_eq!(bds.board_thickness, 1_600_000);
+    assert_eq!(
+        page(&mut ws, "physical_stackup")["impedance_controlled"],
+        true
+    );
+
+    ok(&mut ws, json!({"command": "undo"}));
+    assert!(!ws.documents()[0].board.design_settings.has_stackup);
+    assert_eq!(page(&mut ws, "physical_stackup"), shown);
+}
+
+#[test]
+fn the_board_thickness_follows_the_stackup_s_layers() {
+    let (mut ws, _) = opened("stackup-4", "stackup_thickness");
+    set_page(
+        &mut ws,
+        "physical_stackup",
+        json!({"layers": [
+            {"layer": "Dielectric 2", "thickness": 1.2, "material": "FR408HR",
+             "color": "FR4 natural", "epsilon_r": 3.66, "loss_tan": 0.0091, "locked": true},
+            {"layer": "F.Mask", "color": "Black", "material": "LPI"},
+            {"layer": "F.SilkS", "color": "#ff0000"},
+            {"layer": "In1.Cu", "thickness": 0.018}
+        ]}),
+    )
+    .unwrap();
+    let fields = page(&mut ws, "physical_stackup");
+    assert_eq!(fields["board_thickness"], 1.743);
+    assert_eq!(
+        ws.documents()[0].board.design_settings.board_thickness,
+        1_743_000
+    );
+    let d2 = row(&fields, "Dielectric 2");
+    assert_eq!(d2["material"], "FR408HR");
+    assert_eq!(d2["thickness"], 1.2);
+    assert_eq!(d2["locked"], true);
+    assert_eq!(d2["color"], "FR4 natural");
+    assert_eq!(d2["epsilon_r"], 3.66);
+    assert_eq!(d2["loss_tan"], 0.0091);
+    assert_eq!(row(&fields, "F.Mask")["color"], "Black");
+    assert_eq!(row(&fields, "F.Mask")["material"], "LPI");
+    // A colour of one's own is kept as KiCad's colour picker gives it.
+    assert_eq!(row(&fields, "F.SilkS")["color"], "#FF0000FF");
+
+    // A second sub-layer adds its thickness; the board's thickness is read-only.
+    set_page(
+        &mut ws,
+        "physical_stackup",
+        json!({"layers": [{"layer": "Dielectric 2",
+                           "sublayers": [{"thickness": 0.1, "material": "FR4"}]}]}),
+    )
+    .unwrap();
+    let fields = page(&mut ws, "physical_stackup");
+    assert_eq!(fields["board_thickness"], 1.843);
+    let sub = &row(&fields, "Dielectric 2")["sublayers"][0];
+    assert_eq!(sub["thickness"], 0.1);
+    assert_eq!(sub["material"], "FR4");
+    assert_eq!(sub["epsilon_r"], 1.0);
+    assert!(
+        refused(&mut ws, "physical_stackup", json!({"board_thickness": 2.0}))
+            .contains("board_thickness")
+    );
+
+    // The same values again change nothing.
+    let at = revision(&mut ws);
+    set_page(
+        &mut ws,
+        "physical_stackup",
+        json!({"layers": [{"layer": "In1.Cu", "thickness": 0.018}]}),
+    )
+    .unwrap();
+    assert_eq!(revision(&mut ws), at);
+}
+
+#[test]
+fn the_physical_stackup_panel_s_checks_give_kicad_s_messages() {
+    let (mut ws, _) = opened("stackup-4", "stackup_checks");
+    assert_eq!(
+        refused(
+            &mut ws,
+            "physical_stackup",
+            json!({"layers": [{"layer": "Dielectric 1", "thickness": -0.1}]})
+        ),
+        "physical_stackup: A layer thickness is < 0. Fix it"
+    );
+    assert_eq!(
+        refused(
+            &mut ws,
+            "physical_stackup",
+            json!({"layers": [{"layer": "Dielectric 1", "epsilon_r": -1.0, "loss_tan": -0.1}]})
+        ),
+        "physical_stackup: Incorrect value for Epsilon R (Epsilon R must be positive or null if \
+         not used)\nIncorrect value for Loss tg (Loss tg must be positive or null if not used)"
+    );
+    assert_eq!(
+        refused(
+            &mut ws,
+            "physical_stackup",
+            json!({"layers": [{"layer": "Dielectric 1", "spec_freq": -1.0}]})
+        ),
+        "physical_stackup: Incorrect value for specified frequency (must be positive or null if \
+         not used)"
+    );
+    // KiCad joins the messages of every row, Epsilon R's without a line break.
+    assert_eq!(
+        refused(
+            &mut ws,
+            "physical_stackup",
+            json!({"layers": [{"layer": "F.Mask", "thickness": -0.01},
+                              {"layer": "Dielectric 1", "epsilon_r": -1.0}]})
+        ),
+        "physical_stackup: A layer thickness is < 0. Fix itIncorrect value for Epsilon R \
+         (Epsilon R must be positive or null if not used)"
+    );
+    assert!(
+        refused(
+            &mut ws,
+            "physical_stackup",
+            json!({"layers": [{"layer": "F.Mask", "color": "Orange"}]})
+        )
+        .starts_with("physical_stackup: F.Mask: color must be one of Not specified, Green, Red,")
+    );
+    assert!(
+        refused(
+            &mut ws,
+            "physical_stackup",
+            json!({"layers": [{"layer": "Dielectric 1", "type": "Laminate"}]})
+        )
+        .contains("Core, PrePreg")
+    );
+    assert!(
+        refused(
+            &mut ws,
+            "physical_stackup",
+            json!({"layers": [{"layer": "F.Cu", "epsilon_r": 4.0}]})
+        )
+        .contains("F.Cu has no epsilon_r")
+    );
+    assert!(
+        refused(
+            &mut ws,
+            "physical_stackup",
+            json!({"layers": [{"layer": "In3.Cu", "thickness": 0.035}]})
+        )
+        .contains("In3.Cu")
+    );
+    // A material is free text, as the panel's text box takes it; an empty one isn't specified.
+    set_page(
+        &mut ws,
+        "physical_stackup",
+        json!({"layers": [{"layer": "Dielectric 1", "material": ""}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        row(&page(&mut ws, "physical_stackup"), "Dielectric 1")["material"],
+        "Not specified"
+    );
+}
+
+#[test]
+fn the_board_finish_page_round_trips() {
+    let (mut ws, _) = opened("stackup-4", "finish_round_trip");
+    let before = page(&mut ws, "board_finish");
+    assert_eq!(
+        before,
+        json!({"plated_board_edge": false, "copper_finish": "None",
+               "edge_card_connectors": "None", "fill_vias": false, "cap_vias": false,
+               "plug_vias_front": false, "plug_vias_back": false, "tent_vias_front": true,
+               "tent_vias_back": true, "cover_vias_front": false, "cover_vias_back": false})
+    );
+    set_page(
+        &mut ws,
+        "board_finish",
+        json!({"copper_finish": "ENIG", "plated_board_edge": true,
+               "edge_card_connectors": "Yes, bevelled", "fill_vias": true, "cap_vias": true}),
+    )
+    .unwrap();
+    let after = page(&mut ws, "board_finish");
+    assert_eq!(after["copper_finish"], "ENIG");
+    assert_eq!(after["plated_board_edge"], true);
+    assert_eq!(after["edge_card_connectors"], "Yes, bevelled");
+    assert_eq!(after["cap_vias"], true);
+    let bds = &ws.documents()[0].board.design_settings;
+    assert_eq!(bds.stackup.finish_type, "ENIG");
+    assert!(bds.stackup.edge_plating && bds.fill_vias && bds.cap_vias);
+
+    // Unfilling the vias rules out the cap, which the panel clears.
+    set_page(&mut ws, "board_finish", json!({"fill_vias": false})).unwrap();
+    assert_eq!(page(&mut ws, "board_finish")["cap_vias"], false);
+    // A choice the others rule out can't be made: the panel greys it.
+    assert!(refused(&mut ws, "board_finish", json!({"cap_vias": true})).contains("cap_vias"));
+    assert!(
+        refused(&mut ws, "board_finish", json!({"copper_finish": "Gold"})).contains("ENIG, ENEPIG")
+    );
+
+    let at = revision(&mut ws);
+    set_page(&mut ws, "board_finish", json!({"copper_finish": "ENIG"})).unwrap();
+    assert_eq!(revision(&mut ws), at);
+
+    ok(&mut ws, json!({"command": "undo"}));
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(page(&mut ws, "board_finish"), before);
+}
+
+/// Board Finish builds Physical Stackup with it, which stores its stackup at OK: a board with
+/// no stackup gets one when its finish changes.
+#[test]
+fn a_finish_on_a_board_without_a_stackup_gives_it_one() {
+    let (mut ws, _) = opened("layers-2", "finish_first_set");
+    let default = ws.documents()[0].board.stackup_or_default();
+    set_page(&mut ws, "board_finish", json!({"copper_finish": "ENIG"})).unwrap();
+    let bds = &ws.documents()[0].board.design_settings;
+    assert!(bds.has_stackup);
+    assert_eq!(bds.stackup.items, default.items);
+    assert_eq!(bds.stackup.finish_type, "ENIG");
+}
+
+#[test]
+fn the_solder_mask_paste_page_round_trips_through_the_board_and_the_project() {
+    let (mut ws, dir) = opened("empty-styled", "mask_paste_round_trip");
+    let before = page(&mut ws, "solder_mask_paste");
+    assert_eq!(
+        before,
+        json!({"solder_mask_expansion": 0.0, "solder_mask_minimum_web_width": 0.0,
+               "solder_mask_to_copper_clearance": 0.0,
+               "allow_bridged_solder_mask_apertures_between_pads_within_footprints": false,
+               "solder_paste_clearance": 0.0, "solder_paste_relative_clearance": 0.0})
+    );
+    set_page(
+        &mut ws,
+        "solder_mask_paste",
+        json!({"solder_mask_expansion": 0.05, "solder_mask_minimum_web_width": 0.1,
+               "solder_mask_to_copper_clearance": 0.02,
+               "allow_bridged_solder_mask_apertures_between_pads_within_footprints": true,
+               "solder_paste_clearance": -0.03, "solder_paste_relative_clearance": -5.0}),
+    )
+    .unwrap();
+    let after = page(&mut ws, "solder_mask_paste");
+    assert_eq!(after["solder_mask_expansion"], 0.05);
+    assert_eq!(after["solder_paste_relative_clearance"], -5.0);
+    let bds = &ws.documents()[0].board.design_settings;
+    assert_eq!(bds.solder_mask_expansion, 50_000);
+    assert_eq!(bds.solder_mask_min_width, 100_000);
+    assert_eq!(bds.solder_paste_margin, -30_000);
+    assert_eq!(bds.solder_paste_margin_ratio, -0.05);
+    assert!(bds.allow_soldermask_bridges_in_fps);
+    let tree = saved_project(&mut ws, &dir.join("empty-styled.kicad_pro"));
+    assert_eq!(
+        tree["board"]["design_settings"]["rules"]["solder_mask_to_copper_clearance"],
+        0.02
+    );
+
+    let at = revision(&mut ws);
+    set_page(
+        &mut ws,
+        "solder_mask_paste",
+        json!({"solder_mask_expansion": 0.05}),
+    )
+    .unwrap();
+    assert_eq!(revision(&mut ws), at);
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(page(&mut ws, "solder_mask_paste"), before);
+}
+
+#[test]
+fn the_solder_mask_paste_checks_give_kicad_s_messages() {
+    let (mut ws, _) = opened("empty-styled", "mask_paste_checks");
+    assert_eq!(
+        refused(
+            &mut ws,
+            "solder_mask_paste",
+            json!({"solder_mask_expansion": -25.1})
+        ),
+        "solder_mask_paste: solder_mask_expansion: Value must be between -25 mm and 25 mm."
+    );
+    assert_eq!(
+        refused(
+            &mut ws,
+            "solder_mask_paste",
+            json!({"solder_mask_minimum_web_width": -0.1})
+        ),
+        "solder_mask_paste: solder_mask_minimum_web_width: Value must be between 0 mm and 25 mm."
+    );
+    assert_eq!(
+        refused(
+            &mut ws,
+            "solder_mask_paste",
+            json!({"solder_paste_clearance": 26.0})
+        ),
+        "solder_mask_paste: solder_paste_clearance: Value must be between -25 mm and 25 mm."
+    );
+    // The panel shows the first field it refuses.
+    assert_eq!(
+        refused(
+            &mut ws,
+            "solder_mask_paste",
+            json!({"solder_paste_clearance": 26.0, "solder_mask_minimum_web_width": -0.1})
+        ),
+        "solder_mask_paste: solder_mask_minimum_web_width: Value must be between 0 mm and 25 mm."
+    );
+    // A negative expansion within the range is KiCad's to take.
+    set_page(
+        &mut ws,
+        "solder_mask_paste",
+        json!({"solder_mask_expansion": -0.05}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_drill_chart_page_round_trips() {
+    let (mut ws, _) = opened("empty-styled", "drill_chart_round_trip");
+    let before = page(&mut ws, "drill_chart");
+    assert_eq!(
+        before,
+        json!({"group_holes_by": {"hole_size": true, "slot_shape": true, "plating": true,
+                                  "layer_span": true, "drill_operation": true,
+                                  "hole_function": false, "ipc_4761_protection": false,
+                                  "post_machining": true},
+               "default_marks": "Curated shapes, then letters", "symbol_size": 1.5,
+               "symbol_line_width": 0.15,
+               "keep_existing_symbol_assignments_when_holes_change": true,
+               "plated_holes": null, "non_plated_holes": null})
+    );
+    set_page(
+        &mut ws,
+        "drill_chart",
+        json!({"group_holes_by": {"layer_span": false, "hole_function": true},
+               "default_marks": "Letters", "symbol_size": 2.0, "symbol_line_width": 0.2,
+               "keep_existing_symbol_assignments_when_holes_change": false,
+               "plated_holes": {"plus": 0.076, "minus": -0.05},
+               "non_plated_holes": {"plus": 0.0, "minus": 0.0}}),
+    )
+    .unwrap();
+    let after = page(&mut ws, "drill_chart");
+    assert_eq!(after["group_holes_by"]["layer_span"], false);
+    assert_eq!(after["group_holes_by"]["hole_function"], true);
+    assert_eq!(after["group_holes_by"]["plating"], true);
+    assert_eq!(after["default_marks"], "Letters");
+    assert_eq!(after["symbol_size"], 2.0);
+    // A tolerance is kept as its size either way; a class with both zero is unspecified.
+    assert_eq!(after["plated_holes"], json!({"plus": 0.076, "minus": 0.05}));
+    assert_eq!(after["non_plated_holes"], Value::Null);
+    assert!(
+        refused(&mut ws, "drill_chart", json!({"default_marks": "Numbers"}))
+            .contains("Curated shapes")
+    );
+    assert!(
+        refused(
+            &mut ws,
+            "drill_chart",
+            json!({"group_holes_by": {"colour": true}})
+        )
+        .contains("hole_size")
+    );
+
+    set_page(&mut ws, "drill_chart", json!({"plated_holes": null})).unwrap();
+    assert_eq!(page(&mut ws, "drill_chart")["plated_holes"], Value::Null);
+    ok(&mut ws, json!({"command": "undo"}));
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(page(&mut ws, "drill_chart"), before);
+}

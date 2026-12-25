@@ -11,11 +11,15 @@
 //! the board's properties as KiCad does when the dialog closes) is here.
 
 pub mod board_editor_layers;
+pub mod board_finish;
 pub mod defaults;
+pub mod drill_chart;
 pub mod formatting;
 pub mod microvia_stacks;
 pub mod net_classes;
+pub mod physical_stackup;
 pub mod pre_defined_sizes;
+pub mod solder_mask_paste;
 pub mod text_variables;
 
 use lf_board::BoardSetup;
@@ -66,9 +70,13 @@ const fn page<P: SetupPage>() -> Page {
 /// Every page offered, in the dialog's order.
 pub const PAGES: &[Page] = &[
     page::<board_editor_layers::BoardEditorLayers>(),
+    page::<physical_stackup::PhysicalStackup>(),
+    page::<board_finish::BoardFinish>(),
+    page::<drill_chart::DrillChart>(),
     page::<defaults::Defaults>(),
     page::<formatting::Formatting>(),
     page::<text_variables::TextVariables>(),
+    page::<solder_mask_paste::SolderMaskPaste>(),
     page::<pre_defined_sizes::PreDefinedSizes>(),
     page::<microvia_stacks::MicroviaStacks>(),
     page::<net_classes::NetClasses>(),

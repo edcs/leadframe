@@ -2729,3 +2729,52 @@ fn the_replica_follows_a_change_of_copper_layers_and_its_undo() {
     apply(&mut pair, set);
     joined(&pair, "after a rename");
 }
+
+/// The stackup, finish, mask and paste, and drill chart pages change the board's setup, which
+/// the replica reads (the vias' tenting and the mask's expansion for what it draws on the mask
+/// layers, the drill symbols' size): it follows each change, its undo and its redo.
+#[test]
+fn the_replica_follows_the_stackup_finish_mask_and_drill_chart_pages() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "inner_layers.kicad_pcb");
+    let agree = |pair: &Pair, what: &str| {
+        let snapshot = read_board(&write_board_transport(&pair.doc().board).unwrap()).unwrap();
+        assert_eq!(
+            pair.replica.board().setup(),
+            snapshot.setup(),
+            "{what}: the board's setup"
+        );
+        pair.assert_agree(what);
+    };
+    let apply = |pair: &mut Pair, command: Value| {
+        let command: Command = serde_json::from_value(command).unwrap();
+        let set = pair.run(command).expect("a change set");
+        assert!(
+            pair.replica
+                .apply_change_set(&serde_json::to_string(&set).unwrap())
+                .unwrap()
+        );
+    };
+    let pages = [
+        json!({"command": "set_board_setup", "page": "physical_stackup",
+               "fields": {"layers": [{"layer": "Dielectric 2", "thickness": 1.1}]}}),
+        json!({"command": "set_board_setup", "page": "board_finish",
+               "fields": {"tent_vias_front": false, "copper_finish": "ENIG"}}),
+        json!({"command": "set_board_setup", "page": "solder_mask_paste",
+               "fields": {"solder_mask_expansion": 0.05}}),
+        json!({"command": "set_board_setup", "page": "drill_chart",
+               "fields": {"symbol_size": 2.0, "symbol_line_width": 0.2}}),
+    ];
+    agree(&pair, "the snapshot");
+    for command in &pages {
+        apply(&mut pair, command.clone());
+        agree(&pair, &format!("after {}", command["page"]));
+    }
+    for n in 0..pages.len() {
+        apply(&mut pair, json!({"command": "undo"}));
+        agree(&pair, &format!("after undo {n}"));
+    }
+    for n in 0..pages.len() {
+        apply(&mut pair, json!({"command": "redo"}));
+        agree(&pair, &format!("after redo {n}"));
+    }
+}

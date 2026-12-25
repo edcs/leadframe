@@ -298,7 +298,7 @@ fn set_row(styles: &mut ItemStyles, row: &Row, cells: &Value) -> Result<(), ApiE
 }
 
 /// `StringFromValue` with the unit, in millimetres: ten decimals, trailing zeroes dropped.
-fn mm_text(iu: i32) -> String {
+pub(super) fn mm_text(iu: i32) -> String {
     let text = format!("{:.10}", iu_to_mm(iu));
     let text = text.trim_end_matches('0').trim_end_matches('.');
     format!("{text} mm")

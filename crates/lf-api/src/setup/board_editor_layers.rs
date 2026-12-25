@@ -228,13 +228,13 @@ impl SetupPage for BoardEditorLayers {
         // A new copper count goes through the Physical Stackup page, which stores its stackup
         // and the board thickness that gives.
         if after.layers.copper_layer_count() != table.copper_layer_count() {
-            let bds = &mut after.design_settings;
-            bds.stackup = board
+            let rows = board
                 .design_settings
                 .stackup
                 .after_copper_count_change(table, &after.layers);
-            bds.board_thickness = bds.stackup.build_board_thickness_from_stackup();
-            bds.has_stackup = true;
+            let bds = &mut after.design_settings;
+            let impedance_controlled = bds.stackup.has_dielectric_constraints;
+            bds.store_physical_stackup(rows, impedance_controlled);
         }
         if after != board.setup() {
             staged.board = Some(after);

@@ -104,6 +104,11 @@ fill = "Move X:"   # the first text box from this label on gets this text
 text = "2.54"
 
 [[kicad]]
+fill = "Dielectric 2"   # `skip` passes over that many text boxes first, for a row of boxes
+skip = 1                # that only its first label names
+text = "1.2"
+
+[[kicad]]
 check = "Use polar coordinates"   # tick or untick a check box, or select a radio button
 value = false
 
@@ -237,6 +242,18 @@ written as an empty `(zone_defaults)` when none holds a value: the boards carry 
 their own, so the section is there before and after. `setup-layers-rename` renames a layer: Up
 from the page tree reaches Board Editor Layers whichever page the dialog opens on, and the pair
 renames a row near the top, as rows further down are scrolled out of the panel.
+
+KiCad's API sets none of the Physical Stackup, Board Finish and Drill Chart pages, and sets the
+mask and paste values only with every other design rule, so the `setup-stackup`,
+`setup-finish`, `setup-mask-paste` and `setup-drill-chart` pairs use the board editor too, typing
+"P", "Board F", "Sold" and "Dr" in the page tree. The stackup page names its rows by the board's
+names for their layers (`F.Silkscreen`, and `GND` for `In1.Cu` on `stackup-4`), and a row's text
+boxes after the first are reached with `skip`. The loss tangent's box lies past the panel's
+right edge, out of reach of a click, so `setup-stackup` leaves it. Showing Board Finish builds
+Physical Stackup, which stores a stackup at OK, so `setup-finish` starts from `layers-2`, which
+has none, and the board gains one. The finish list opens with its current item, None, under
+the pointer; a click on ENIG, near the top of the long list, didn't take, so the pair picks
+Immersion gold, near None. Drill Chart's Apply IPC-6012 Class 2 fills both tolerance rows.
 
 ## Place pairs
 
