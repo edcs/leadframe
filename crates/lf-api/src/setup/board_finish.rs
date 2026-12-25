@@ -182,7 +182,9 @@ impl SetupPage for BoardFinish {
                 if let Some(rule) = greyed[n]
                     && new.flags[n]
                 {
-                    if given[n] {
+                    // A box given as it was stored, as when the page read is given back, is
+                    // not a choice the call makes.
+                    if given[n] && !old.flags[n] {
                         return Err(invalid(format!(
                             "{} can't be set: {rule}",
                             VIA_PROTECTION[n]

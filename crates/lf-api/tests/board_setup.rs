@@ -2492,6 +2492,41 @@ fn the_board_finish_page_round_trips() {
     assert_eq!(page(&mut ws, "board_finish"), before);
 }
 
+/// A box the others rule out that the board holds anyway (a cap with no fill, from a file) can
+/// be given back as the page read it alongside a change. A change to another box clears it,
+/// as clicking a box makes the panel clear what it greys.
+#[test]
+fn a_stored_greyed_finish_box_given_back_with_a_change_is_cleared() {
+    let (_, dir) = opened("stackup-4", "finish_greyed_echo");
+    let path = dir.join("stackup-4.kicad_pcb");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("(capping no)", "(capping yes)")).unwrap();
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "stackup-4.kicad_pcb"}),
+    );
+    let mut fields = page(&mut ws, "board_finish");
+    assert_eq!(fields["cap_vias"], true);
+    assert_eq!(fields["fill_vias"], false);
+    let r = set_page(&mut ws, "board_finish", fields.clone()).unwrap();
+    assert_eq!(r["revision"], 0, "the page given back changes nothing");
+    // A change to another box: the panel clears the greyed cap.
+    fields["tent_vias_front"] = json!(false);
+    set_page(&mut ws, "board_finish", fields.clone()).unwrap();
+    let after = page(&mut ws, "board_finish");
+    assert_eq!(after["tent_vias_front"], false);
+    assert_eq!(after["cap_vias"], false);
+    // Once cleared, a cap the call asks for over no fill is refused.
+    assert!(refused(&mut ws, "board_finish", json!({"cap_vias": true})).contains("cap_vias"));
+    // A change elsewhere on the page leaves a greyed box as it is, as the panel only greys it.
+    ok(&mut ws, json!({"command": "undo"}));
+    fields["tent_vias_front"] = json!(true);
+    fields["copper_finish"] = json!("ENIG");
+    set_page(&mut ws, "board_finish", fields).unwrap();
+    assert_eq!(page(&mut ws, "board_finish")["cap_vias"], true);
+}
+
 /// Board Finish builds Physical Stackup with it, which stores its stackup at OK: a board with
 /// no stackup gets one when its finish changes.
 #[test]
