@@ -317,14 +317,6 @@ impl Document {
         self.project_view.as_ref()
     }
 
-    /// Changes the project's settings with `change`, and what the board reads from them. The
-    /// query index isn't rebuilt.
-    pub fn edit_project<R>(&mut self, change: impl FnOnce(&mut serde_json::Value) -> R) -> R {
-        let result = change(self.project.settings_mut());
-        self.project_view = Some(self.project.view());
-        result
-    }
-
     /// Makes `tree` the project's settings, and what the board reads from them follow. The query
     /// index and the connectivity are left alone: see [`Document::follow_setup`].
     pub(crate) fn set_project_settings(&mut self, tree: &serde_json::Value) {

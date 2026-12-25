@@ -85,6 +85,16 @@ fn save(ws: &mut Workspace, force: bool) -> Result<Value, lf_api::ApiError> {
         .map(|(v, _)| v)
 }
 
+/// Sets the project's text variable `REV` through Board Setup's Text Variables page.
+fn set_rev(ws: &mut Workspace, value: &str) {
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "text_variables",
+        "fields": {"variables": [{"name": "REV", "value": value}]}
+    }))
+    .unwrap();
+    ws.execute(Envelope::new(command), agent()).unwrap();
+}
+
 /// A move of a footprint, so the board has an edit to save.
 fn edit(ws: &mut Workspace) {
     let reference = ws.documents()[0]
@@ -217,16 +227,15 @@ fn saving_a_future_format_project_is_invalid_argument() {
     std::fs::write(&project, &text).unwrap();
     let board = dir.join(format!("{stem}.kicad_pcb"));
 
-    let mut doc = open(&dir, &stem);
-    assert!(doc.project().is_future_format());
+    let mut ws = opened(&dir, &stem);
+    assert!(ws.documents()[0].project().is_future_format());
     // A save that writes nothing to the project goes ahead.
-    doc.save(false).unwrap();
+    save(&mut ws, false).unwrap();
     let board_saved = std::fs::read(&board).unwrap();
     assert_eq!(std::fs::read_to_string(&project).unwrap(), text);
 
-    doc.edit_project(|settings| settings["text_variables"]["REV"] = json!("B"));
-    doc.dirty = true;
-    let err = doc.save(false).unwrap_err();
+    set_rev(&mut ws, "B");
+    let err = save(&mut ws, false).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArgument, "{err}");
     assert!(err.message.contains("newer version of KiCad"), "{err}");
     assert_eq!(
@@ -235,7 +244,7 @@ fn saving_a_future_format_project_is_invalid_argument() {
     );
     assert_eq!(std::fs::read_to_string(&project).unwrap(), text);
     assert_eq!(std::fs::read(&board).unwrap(), board_saved);
-    let err = doc.save(true).unwrap_err();
+    let err = save(&mut ws, true).unwrap_err();
     assert_eq!(
         err.code,
         ErrorCode::InvalidArgument,
@@ -365,14 +374,18 @@ fn a_board_without_a_project_gets_one_on_every_save() {
     assert!(!saved.project_written);
 
     std::fs::remove_file(&project).unwrap();
-    let mut doc = open(&dir, &stem);
-    doc.edit_project(|settings| settings["text_variables"]["REV"] = json!("A"));
-    let saved = doc.save(false).unwrap();
-    assert!(saved.project_written);
+    let mut ws = opened(&dir, &stem);
+    set_rev(&mut ws, "A");
+    let saved = save(&mut ws, false).unwrap();
+    assert!(saved["project_path"].is_string(), "{saved}");
     let written: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
     assert_eq!(written["text_variables"]["REV"], "A");
     assert_eq!(
-        doc.project_settings().unwrap().text_variables.get("REV"),
+        ws.documents()[0]
+            .project_settings()
+            .unwrap()
+            .text_variables
+            .get("REV"),
         Some(&"A".to_string())
     );
 }
