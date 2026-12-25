@@ -2,7 +2,7 @@
 // Deliberate differences: the panel's two grids are lists given whole: `classes` (one row a class, the Default class's row included) and `patterns`. A row may leave cells out: a class already in the project keeps those values, and a new one has them unset. The panel makes every class other than Default anew, so it drops a value no cell shows (the diff-pair via gap); here a class the rows keep keeps it, as KiCad's API keeps it. A rename is a class taken out and one put in: the patterns of the old name move to Default unless `patterns` is given too, where the panel renames them. The explicit assignments and net colours, which KiCad edits in the schematic and the Appearance panel rather than here, are the `assignments` and `net_colors` fields of this page; they are checked with the messages of KiCad's API. A Default row that changes a read-only cell (its name, PCB colour, colour or line style) or empties a cell (the panel's editors don't let it) is refused, where the panel's cells can't be changed. Lengths are millimetres; the schematic thicknesses are millimetres too and are stored in whole mils, as the project file holds them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Board Setup > Project > Net Classes: the project's net classes, the patterns that assign
+//! Board Setup > Design Rules > Net Classes: the project's net classes, the patterns that assign
 //! them to nets, the nets assigned them by name, and the nets' colours.
 
 use std::collections::{BTreeMap, BTreeSet};
