@@ -7,9 +7,11 @@
 //! `target/oracle/projects/`.
 //!
 //! What KiCad writes for a project can depend on its board as well as on the project file: a
-//! board from before KiCad 6 holds net classes that move into the project when it is read. So a
-//! resave is keyed by the SHA-256 of the project's bytes followed by its board's bytes (the
-//! `.kicad_pcb` of the same stem beside it).
+//! board from before KiCad 6 holds net classes that move into the project when it is read. And
+//! KiCad writes the file's own name into it (`meta.filename`, and the default top-level sheet a
+//! migration adds), so two projects with the same bytes under different names resave
+//! differently. So a resave is keyed by the SHA-256 of the project's file name, the project's
+//! bytes and its board's bytes (the `.kicad_pcb` of the same stem beside it).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -97,9 +99,12 @@ pub fn board_of(project: &Path) -> PathBuf {
     project.with_extension("kicad_pcb")
 }
 
-/// The cache key of a project: the SHA-256 of its bytes followed by its board's.
-pub fn project_key(project: &[u8], board: &[u8]) -> String {
+/// The cache key of a project: the SHA-256 of its file name and a NUL, then its bytes followed
+/// by its board's.
+pub fn project_key(file_name: &str, project: &[u8], board: &[u8]) -> String {
     let mut hash = Sha256::new();
+    hash.update(file_name.as_bytes());
+    hash.update([0]);
     hash.update(project);
     hash.update(board);
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
@@ -120,9 +125,10 @@ pub fn cached_path(root: &Path, key: &str) -> PathBuf {
 pub fn expected_project(path: &Path) -> Option<Vec<u8>> {
     let project = fs::read(path).ok()?;
     let board = fs::read(board_of(path)).ok()?;
+    let file_name = path.file_name()?.to_str()?;
     fs::read(cached_path(
         &workspace_root(),
-        &project_key(&project, &board),
+        &project_key(file_name, &project, &board),
     ))
     .ok()
 }
@@ -166,13 +172,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_key_covers_the_board_too() {
-        assert_ne!(project_key(b"{}", b"(a)"), project_key(b"{}", b"(b)"));
-        assert_eq!(project_key(b"{}", b"(a)"), project_key(b"{}", b"(a)"));
-        // The SHA-256 of the two concatenated.
+    fn the_key_covers_the_board_and_the_name_too() {
+        let key = |name, board: &[u8]| project_key(name, b"{}", board);
+        assert_ne!(key("a.kicad_pro", b"(a)"), key("a.kicad_pro", b"(b)"));
+        assert_ne!(key("a.kicad_pro", b"(a)"), key("b.kicad_pro", b"(a)"));
+        assert_eq!(key("a.kicad_pro", b"(a)"), key("a.kicad_pro", b"(a)"));
+        // The SHA-256 of a NUL alone.
         assert_eq!(
-            project_key(b"", b""),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            project_key("", b"", b""),
+            "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
         );
     }
 

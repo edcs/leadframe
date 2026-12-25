@@ -673,6 +673,9 @@ path = "corpus/edits/edit-tracks-net-class/before.kicad_pro"
 path = "corpus/edits/empty-styled.kicad_pro"
 
 [[project]]
+path = "corpus/edits/layers-2.kicad_pro"
+
+[[project]]
 path = "corpus/edits/net-class-add/after.kicad_pro"
 
 [[project]]
@@ -715,16 +718,70 @@ path = "corpus/edits/new-board.kicad_pro"
 path = "corpus/edits/place-footprint-styled/before.kicad_pro"
 
 [[project]]
+path = "corpus/edits/setup-component-classes/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-component-classes/before.kicad_pro"
+
+[[project]]
 path = "corpus/edits/setup-defaults/after.kicad_pro"
 
 [[project]]
 path = "corpus/edits/setup-defaults/before.kicad_pro"
 
 [[project]]
+path = "corpus/edits/setup-drill-chart/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-drill-chart/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-finish/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-finish/before.kicad_pro"
+
+[[project]]
 path = "corpus/edits/setup-formatting/after.kicad_pro"
 
 [[project]]
 path = "corpus/edits/setup-formatting/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-layers-2/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-layers-2/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-layers-4/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-layers-4/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-layers-rename/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-layers-rename/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-layers-stackup-2/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-layers-stackup-2/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-layers-stackup-4/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-layers-stackup-4/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-mask-paste/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-mask-paste/before.kicad_pro"
 
 [[project]]
 path = "corpus/edits/setup-microvia-stacks/after.kicad_pro"
@@ -743,6 +800,18 @@ path = "corpus/edits/setup-sizes/after.kicad_pro"
 
 [[project]]
 path = "corpus/edits/setup-sizes/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-stackup/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-stackup/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/stackup-2.kicad_pro"
+
+[[project]]
+path = "corpus/edits/stackup-4.kicad_pro"
 
 [[project]]
 path = "corpus/edits/text-variable-add/after.kicad_pro"

@@ -53,11 +53,14 @@ fn open(dir: &Path, stem: &str) -> Document {
 }
 
 /// KiCad's resave of the corpus project at `source`, from the oracle's cache: keyed by the
-/// project's bytes followed by its board's.
+/// project's file name and a NUL, then its bytes followed by its board's.
 fn kicad_resave(source: &str) -> Option<String> {
     let project = std::fs::read(workspace_root().join(source)).unwrap();
     let board = std::fs::read(workspace_root().join(source).with_extension("kicad_pcb")).unwrap();
+    let name = Path::new(source).file_name().unwrap().to_string_lossy();
     let mut hash = Sha256::new();
+    hash.update(name.as_bytes());
+    hash.update([0]);
     hash.update(&project);
     hash.update(&board);
     let key: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();

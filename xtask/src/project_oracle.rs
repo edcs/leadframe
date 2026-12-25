@@ -13,7 +13,7 @@
 //! whenever it writes the project: the tree at KiCad's current schema versions, after its
 //! migrations, merged over the file as read. The board is closed again before the next one.
 //!
-//! The resave is keyed by the SHA-256 of the project's bytes followed by its board's
+//! The resave is keyed by the SHA-256 of the project's file name, its bytes and its board's
 //! ([`project::project_key`]), and the folder is cleared when the installed KiCad package isn't
 //! the one recorded beside it.
 
@@ -77,8 +77,14 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         let board_source = project::board_of(&source);
         let board_bytes = fs::read(&board_source)
             .with_context(|| format!("reading {}", board_source.display()))?;
-        let stored =
-            project::cached_path(root, &project::project_key(&project_bytes, &board_bytes));
+        let file_name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .with_context(|| format!("{} has no file name", source.display()))?;
+        let stored = project::cached_path(
+            root,
+            &project::project_key(file_name, &project_bytes, &board_bytes),
+        );
         if stored.exists() {
             cached += 1;
             continue;
