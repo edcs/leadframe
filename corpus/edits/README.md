@@ -304,29 +304,41 @@ board editor opens those files and runs the steps, then, as the check asks:
   together (`-0.03 - 5%`), so its entry names both (`percent_field`). The test compares a number
   as a number in the panel's units (millimetres, with or without ` mm` after it), text as it is,
   and a check box's state with a true or false. Every field the commands set needs an entry,
-  unless the check also resaves.
+  unless the check also resaves. `shows` lists labels the page must show, as a sign the steps
+  reached it.
 - A check with `resave = true` ends with OK, and kicad-refs saves the board in place, which writes
   the project too when KiCad's settings no longer match what it read. KiCad's files go in
   `resaved.kicad_pcb` and `resaved.kicad_pro`, and the test compares them with Leadframe's byte
-  for byte. This is for what isn't on the accessibility bus: the page's
+  for byte. This is for values that aren't on the accessibility bus: the page's
   `TransferDataToWindow` puts Leadframe's values in its controls and `TransferDataFromWindow`
   stores them back, so a value the page reads or stores differently, or drops, sorts or
   renumbers, comes back different. A value Leadframe stored that the page keeps as it is passes,
   so these pages rest on their pairs too (`setup-sizes`, `setup-microvia-stacks`,
   `text-variable-add`, the `net-class-*` pairs), which check the files against KiCad's own edit.
+  Equal files would also pass if the steps never reached the page, so every resaving check also
+  reads the page before OK: some of its values, or else labels only that page shows, listed in
+  `shows`, which `shown.txt` must hold.
 
 The `setup_in_kicad` test reruns the commands and fails when Leadframe's save is no longer the
 `board.kicad_pcb` and `board.kicad_pro` KiCad opened, so a change to a page's output has to be
 shown to KiCad again. A check whose files kicad-refs hasn't written is skipped, or fails with
 `LEADFRAME_REQUIRE_ORACLE` set. Every page `set_board_setup` offers has a check.
 
-Which pages are read and which resaved:
+How each page is checked:
 
 - Read: Board Editor Layers, Physical Stackup, Board Finish, Drill Chart, Formatting,
-  Solder Mask/Paste and Component Classes, and Defaults' dimension fields.
-- Resaved: Text Variables, Pre-defined Sizes, Microvia Stacks and Net Classes, whose values are
-  all in grids KiCad draws (`WX_GRID`), which show nothing on the accessibility bus, and
-  Defaults' grid of line widths and text styles, so that check does both.
+  Solder Mask/Paste and Component Classes.
+- Read and resaved: Defaults, Text Variables and Microvia Stacks. Defaults' dimension fields are
+  read, and its grid of line widths and text styles is resaved. Text Variables' grid is resaved,
+  and one cell is read: a click on REV's value cell and F2 open the cell's editor, a text box on
+  the bus, and Escape closes it. Microvia Stacks' grid is resaved, and its first preset is read
+  from KiCad's microvia stack dialog, which the page's edit button opens (clicked from the
+  Import button, as the page's bitmap buttons aren't on the bus), then Cancel; the dialog's end
+  layer list shows the board's name for the layer (`GND`), so that value rests on the resave.
+- Resaved, with the page's labels read (`shows`): Pre-defined Sizes and Net Classes, whose
+  values are all in grids.
+
+The grids are KiCad's `WX_GRID`, which shows nothing on the accessibility bus.
 
 How the pages are reached and read:
 
@@ -345,6 +357,8 @@ How the pages are reached and read:
   `setup-layers-stackup-4`'s `after`, whose thickness is its stackup's sum (`stackup-4`'s isn't).
 - Microvia Stacks is reached from Pre-defined Sizes (typing its title passes over rule pages),
   which stores its lists at OK, so that check sets a track width there first.
+- The Text Variables cell and the microvia edit button are clicked at pixel offsets from the
+  Import button, which need measuring again if KiCad's layout changes.
 
 ## Place pairs
 

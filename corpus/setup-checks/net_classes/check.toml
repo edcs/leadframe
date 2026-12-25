@@ -6,6 +6,7 @@
 source = "corpus/edits/setup-layers-stackup-4/after.kicad_pcb"
 kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
 resave = true
+shows = ["Netclasses", "Netclass Assignments"]
 
 [[leadframe]]
 command = "set_board_setup"
@@ -29,6 +30,11 @@ type = "N"
 
 [[kicad]]
 window = "Board Setup"
+
+# The grids' labels show the steps reached the page.
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
 
 [[kicad]]
 click = "OK"

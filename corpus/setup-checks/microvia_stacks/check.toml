@@ -72,5 +72,57 @@ key = "Down"
 [[kicad]]
 window = "Board Setup"
 
+# The edit button (from the Import button, as the page's bitmap buttons aren't on the bus) opens
+# the first preset in KiCad's microvia stack dialog, whose controls are: it shows the page was
+# reached and what it shows for uVia. Cancel closes it without a change. The end layer list
+# shows the board's name for In1.Cu (GND), so the resave checks it.
+[[kicad]]
+click = "Import Settings from Another Board..."
+offset = [230, -41]
+
+[[kicad]]
+window = "Microvia Stack"
+
+[[kicad]]
+save_widgets = "Microvia Stack"
+file = "shown.txt"
+
+[[kicad]]
+click = "Cancel"
+
+[[kicad]]
+window_gone = "Microvia Stack"
+
+[[kicad]]
+window = "Board Setup"
+
 [[kicad]]
 click = "OK"
+
+[[shown]]
+field = "presets[name=uVia].via_diameter"
+label = "Via diameter:"
+
+[[shown]]
+field = "presets[name=uVia].via_hole"
+label = "Via hole:"
+
+[[shown]]
+field = "presets[name=uVia].type"
+label = "Type:"
+
+[[shown]]
+field = "presets[name=uVia].pitch"
+label = "Pitch:"
+
+[[shown]]
+field = "presets[name=uVia].copper_filled"
+label = "Copper-filled"
+
+[[shown]]
+field = "presets[name=uVia].capped"
+label = "Capped"
+
+[[shown]]
+field = "presets[name=uVia].start_layer"
+label = "Start layer:"

@@ -18,7 +18,9 @@
 //!   and `resaved.kicad_pro`, which [`check_resaved`] compares with Leadframe's. The page's
 //!   `TransferDataToWindow` and `TransferDataFromWindow` run between the two, so a value the
 //!   page reads or stores differently, drops or reorders comes back different; one it keeps as
-//!   it is passes, which the page's edit pairs check against KiCad's own edit.
+//!   it is passes, which the page's edit pairs check against KiCad's own edit. Equal files
+//!   would also pass if the steps never reached the page, so a resaving check reads the page
+//!   too: some of its values, or labels only it shows (`shows`).
 
 use std::fs;
 use std::path::Path;
@@ -54,6 +56,9 @@ pub struct SetupCheck {
     pub kicad: Vec<Value>,
     /// For a `read` check: where the page shows each field that was set.
     pub shown: Vec<ShownField>,
+    /// Labels the page shows (`shows`), which `shown.txt` must hold: they show the steps reached
+    /// the page, for a page whose values aren't on the accessibility bus.
+    pub shows: Vec<String>,
 }
 
 /// A `[[shown]]` entry: a field the commands set and the control that shows it.
@@ -180,18 +185,30 @@ fn parse_check(name: String, file: &Path) -> anyhow::Result<SetupCheck> {
             _ => None,
         })
         .collect();
+    let shows: Vec<String> = match check.get("shows") {
+        None => Vec::new(),
+        Some(Value::Array(labels)) => labels
+            .iter()
+            .map(|l| l.as_str().map(str::to_string))
+            .collect::<Option<_>>()
+            .context("`shows` is a list of labels")?,
+        Some(other) => bail!("`shows` is {other}; it is a list of labels"),
+    };
     let read = !files.is_empty();
-    if read && (files != [SHOWN] || shown.is_empty()) {
+    if read && (files != [SHOWN] || (shown.is_empty() && shows.is_empty())) {
         bail!(
-            "a check that reads the page has one `save_widgets` step, writing {SHOWN:?}, and `shown` entries"
+            "a check that reads the page has one `save_widgets` step, writing {SHOWN:?}, and \
+             `shown` entries or `shows` labels"
         );
     }
-    if !read && !shown.is_empty() {
-        bail!("`shown` entries need a `save_widgets` step");
+    if !read && !(shown.is_empty() && shows.is_empty()) {
+        bail!("`shown` entries and `shows` labels need a `save_widgets` step");
     }
-    if !read && !resave {
+    if !read {
+        // Equal files after OK would pass whether or not the steps reached the page.
         bail!(
-            "a check reads the page (a `save_widgets` step) or resaves (`resave = true`), or both"
+            "a check reads the page with a `save_widgets` step, resaving or not: its values, or \
+             labels only the page shows (`shows`)"
         );
     }
     Ok(SetupCheck {
@@ -203,6 +220,7 @@ fn parse_check(name: String, file: &Path) -> anyhow::Result<SetupCheck> {
         leadframe,
         kicad,
         shown,
+        shows,
     })
 }
 
@@ -369,12 +387,19 @@ fn leaves(path: &str, value: &Value, out: &mut Vec<(String, Value)>) {
 /// Compares what `shown.txt` shows with what the check's commands set: for each `[[shown]]`
 /// entry, the control's text or state with the field's value. Numbers are compared as numbers
 /// in the panel's units (millimetres here), so `2` shows `2.0` and `0.02 mm` shows `0.02`; text
-/// is compared exactly. Also fails when a field the commands set has no entry and the check
-/// doesn't resave. Each failure is one line of the error.
+/// is compared exactly. Also fails when a `shows` label is missing, and when a field the commands
+/// set has no entry and the check doesn't resave. Each failure is one line of the error.
 pub fn check_shown(check: &SetupCheck, shown: &[ShownWidget]) -> Result<(), Vec<String>> {
     let set = set_fields(check);
     let value_of = |field: &str| set.iter().find(|(p, _)| p == field).map(|(_, v)| v);
     let mut errors = Vec::new();
+    for label in &check.shows {
+        if !shown.iter().any(|w| w.role == "label" && &w.name == label) {
+            errors.push(format!(
+                "KiCad shows no label {label:?}: the steps didn't reach the page"
+            ));
+        }
+    }
     for entry in &check.shown {
         let Some(value) = value_of(&entry.field) else {
             errors.push(format!("{}: the commands set no such field", entry.field));
@@ -665,6 +690,24 @@ mod tests {
                 "list"
             ]
         );
+    }
+
+    #[test]
+    fn a_missing_page_label_fails() {
+        let check = SetupCheck {
+            name: "p".into(),
+            source: String::new(),
+            kicad_build: None,
+            read: true,
+            resave: true,
+            leadframe: vec![serde_json::json!({"command": "set_board_setup", "fields": {}})],
+            kicad: Vec::new(),
+            shown: Vec::new(),
+            shows: vec!["Tracks".into()],
+        };
+        assert!(check_shown(&check, &[widget("label", "Tracks", "")]).is_ok());
+        let errors = check_shown(&check, &[widget("label", "Units:", "")]).unwrap_err();
+        assert!(errors[0].contains("didn't reach the page"), "{errors:?}");
     }
 
     #[test]

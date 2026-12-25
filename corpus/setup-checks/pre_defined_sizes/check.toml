@@ -5,6 +5,7 @@
 source = "corpus/edits/empty-styled.kicad_pcb"
 kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
 resave = true
+shows = ["Tracks", "Vias", "Differential Pairs"]
 
 [[leadframe]]
 command = "set_board_setup"
@@ -62,6 +63,11 @@ type = "Pre"
 
 [[kicad]]
 window = "Board Setup"
+
+# The grids' labels show the steps reached the page.
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
 
 [[kicad]]
 click = "OK"

@@ -31,5 +31,28 @@ key = "Down"
 [[kicad]]
 window = "Board Setup"
 
+# A click on REV's value cell (from the Import button, as the grid isn't on the bus) and F2 open
+# the cell's editor, a text box that is on the bus: it shows the page was reached and what it
+# shows in that cell. Escape closes the editor without a change.
+[[kicad]]
+click = "Import Settings from Another Board..."
+offset = [545, -512]
+
+[[kicad]]
+key = "F2"
+
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+key = "Escape"
+
 [[kicad]]
 click = "OK"
+
+# The cell editor is the first text box after the dialog's search box.
+[[shown]]
+field = "variables[name=REV].value"
+label = "Search"
+role = "text"
