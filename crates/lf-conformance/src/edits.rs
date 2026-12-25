@@ -158,11 +158,14 @@ pub enum Step<'a> {
     WindowGone(&'a str),
     /// `{ click = "OK" }`: clicks the widget with this name, such as a button's label. `role`
     /// narrows it to one kind of widget (`push button`, `menu item`, `table cell`...), and
-    /// `button = "right"` clicks with the right button.
+    /// `button = "right"` clicks with the right button. `offset = [dx, dy]` clicks that many
+    /// pixels right of and below the widget's middle instead, for a control KiCad draws that
+    /// isn't on the accessibility bus, such as a grid under its label.
     Click {
         name: &'a str,
         role: Option<&'a str>,
         right: bool,
+        offset: (i32, i32),
     },
     /// `{ click_after = "Filter items by net:", role = "panel" }`: clicks the first widget with
     /// the role `role` from the widget with this name (its label) on, for a control with no name
@@ -273,16 +276,33 @@ impl<'a> Step<'a> {
                 "part of a window's title",
             )?))
         } else if has("click") {
-            only("click", &["role", "button"])?;
+            only("click", &["role", "button", "offset"])?;
             let right = right_button()?;
             let role = match step.get("role") {
                 None => None,
                 Some(_) => Some(string("role", "a widget's role")?),
             };
+            let offset = match step.get("offset") {
+                None => (0, 0),
+                Some(v) => {
+                    let pixels: Vec<i32> = v
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .filter_map(|p| i32::try_from(p).ok())
+                        .collect();
+                    let [dx, dy] = pixels[..] else {
+                        bail!("`offset` is two whole numbers of pixels, such as [20, 60]: {step}");
+                    };
+                    (dx, dy)
+                }
+            };
             Ok(Step::Click {
                 name: string("click", "a widget's name")?,
                 role,
                 right,
+                offset,
             })
         } else if has("click_after") {
             only("click_after", &["role"])?;
@@ -797,9 +817,21 @@ mod tests {
             Step::Click {
                 name: "Rename",
                 role: Some("menu item"),
-                right: true
+                right: true,
+                offset: (0, 0)
             }
         );
+        let below = serde_json::json!({"click": "Tracks", "offset": [20, 60]});
+        assert_eq!(
+            Step::of(&below).unwrap(),
+            Step::Click {
+                name: "Tracks",
+                role: None,
+                right: false,
+                offset: (20, 60)
+            }
+        );
+        assert!(Step::of(&serde_json::json!({"click": "Tracks", "offset": [20]})).is_err());
         let fill = serde_json::json!({"fill": "Move X:", "text": "2.54"});
         assert_eq!(
             Step::of(&fill).unwrap(),

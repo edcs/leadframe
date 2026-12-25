@@ -89,6 +89,10 @@ window_gone = "Footprint Chooser"   # wait for no window whose title holds this 
 click = "OK"   # the widget with this name; `role = "menu item"` narrows it, `button = "right"`
 
 [[kicad]]
+click = "Tracks"      # with `offset`, that many pixels right of and below the widget's middle,
+offset = [0, 80]      # for a control KiCad draws that isn't on the bus, such as a grid
+
+[[kicad]]
 click_after = "Filter items by net:"   # the first widget with `role` from this label on
 role = "panel"
 
@@ -193,6 +197,17 @@ and type the start of a page's title, which the tree's type-ahead selects, and o
 shown store anything. The Defaults page's grid is drawn by KiCad and isn't on the accessibility
 bus, so `setup-defaults` changes the dimension fields only; the project KiCad saves still holds
 every grid value as the panel stores it.
+
+KiCad's API can set the pre-defined sizes and microvia stacks (`SetBoardDesignRules`), but the
+request also replaces every violation severity and DRC exclusion, so `setup-sizes` and
+`setup-microvia-stacks` use the board editor too. The tree's type-ahead drops a letter that
+comes after its prefix has lapsed, and a page that is slow to build (Physical Stackup) lets it
+lapse mid-word, so the pairs pick Formatting first, wait out the prefix with looks at the window,
+and type "Pre". The pages' grids and buttons aren't on the bus and the dialog's Tab order skips
+the page, so the pairs click a grid below its label (`offset`), or the add button from the
+Import button, and fill the grids with the keyboard. A page that has been shown stores its
+settings at OK: Pre-defined Sizes stores its lists behind the "use net class" slot even when
+nothing changed, so the microvia pair starts from a board whose project already holds them.
 
 KiCad's save writes the project when its settings no longer match what it read, not only when
 a setting changed (`JSON_SETTINGS::SaveToFile`, which also skips a write whose bytes equal the

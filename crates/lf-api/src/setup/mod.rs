@@ -12,7 +12,9 @@
 
 pub mod defaults;
 pub mod formatting;
+pub mod microvia_stacks;
 pub mod net_classes;
+pub mod pre_defined_sizes;
 pub mod text_variables;
 
 use lf_board::BoardSetup;
@@ -65,6 +67,8 @@ pub const PAGES: &[Page] = &[
     page::<defaults::Defaults>(),
     page::<formatting::Formatting>(),
     page::<text_variables::TextVariables>(),
+    page::<pre_defined_sizes::PreDefinedSizes>(),
+    page::<microvia_stacks::MicroviaStacks>(),
     page::<net_classes::NetClasses>(),
 ];
 
@@ -151,6 +155,24 @@ pub fn object_at<'a>(tree: &'a mut Value, path: &[&str]) -> &'a mut Map<String, 
         *node = Value::Object(Map::new());
     }
     node.as_object_mut().unwrap()
+}
+
+/// A length cell in millimetres, in internal units: `None` for a cell left empty (`null`), and
+/// `invalid_argument` naming the cell at `at` for anything but a number that fits an `int` of
+/// internal units, as a grid's unit cell reads its text.
+pub fn length_cell(page: &str, at: &str, cell: &Value) -> Result<Option<i32>, ApiError> {
+    if cell.is_null() {
+        return Ok(None);
+    }
+    cell.as_f64()
+        .map(|mm| (mm * 1_000_000.0).round())
+        .filter(|iu| iu.abs() <= f64::from(i32::MAX))
+        .map(|iu| Some(iu as i32))
+        .ok_or_else(|| {
+            ApiError::invalid(format!(
+                "{page}: {at} must be millimetres, within ±2147.483647 mm, or null"
+            ))
+        })
 }
 
 /// The project's text variables in a settings tree, as `PROJECT::GetTextVars` gives them.

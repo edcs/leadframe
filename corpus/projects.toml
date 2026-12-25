@@ -724,6 +724,18 @@ path = "corpus/edits/setup-formatting/after.kicad_pro"
 path = "corpus/edits/setup-formatting/before.kicad_pro"
 
 [[project]]
+path = "corpus/edits/setup-microvia-stacks/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-microvia-stacks/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-sizes/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-sizes/before.kicad_pro"
+
+[[project]]
 path = "corpus/edits/text-variable-add/after.kicad_pro"
 
 [[project]]

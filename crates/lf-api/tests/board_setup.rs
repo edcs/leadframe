@@ -1097,3 +1097,374 @@ fn a_placed_footprint_takes_the_pages_text_heights() {
     );
     assert_eq!(placed_text_heights(&ws), (1_500_000, 800_000));
 }
+
+// ---------------------------------------------------------------------------------------------
+// The pre-defined sizes and microvia stacks pages
+
+/// `empty-styled` with `edit` applied to its project's `board.design_settings`, opened.
+fn opened_with_design_settings(name: &str, edit: impl FnOnce(&mut Value)) -> (Workspace, PathBuf) {
+    let (_, dir) = opened("empty-styled", name);
+    let path = dir.join("empty-styled.kicad_pro");
+    let mut tree: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    edit(&mut tree["board"]["design_settings"]);
+    std::fs::write(&path, serde_json::to_string_pretty(&tree).unwrap()).unwrap();
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "empty-styled.kicad_pcb"}),
+    );
+    (ws, dir)
+}
+
+#[test]
+fn the_pre_defined_sizes_page_round_trips_sorted_as_the_panel_stores_it() {
+    let (mut ws, dir) = opened("empty-styled", "sizes_round_trip");
+    let before = page(&mut ws, "pre_defined_sizes");
+    assert_eq!(
+        before,
+        json!({"tracks": [], "vias": [], "differential_pairs": []})
+    );
+
+    // The panel sorts each list by increasing value; two equal rows both stay.
+    set_page(
+        &mut ws,
+        "pre_defined_sizes",
+        json!({
+            "tracks": [{"width": 0.3}, {"width": 0.15}, {"width": 0.3}, {"width": null}],
+            "vias": [{"diameter": 0.8, "hole": 0.4}, {"diameter": 0.6, "hole": 0.3},
+                     {"diameter": 0.6, "hole": 0.25}, {"diameter": null, "hole": null}],
+            "differential_pairs": [{"width": 0.2, "gap": 0.15, "via_gap": null},
+                                   {"width": 0.1, "gap": 0.1, "via_gap": 0.2}]
+        }),
+    )
+    .unwrap();
+    let after = page(&mut ws, "pre_defined_sizes");
+    assert_eq!(
+        after,
+        json!({
+            "tracks": [{"width": 0.15}, {"width": 0.3}, {"width": 0.3}],
+            "vias": [{"diameter": 0.6, "hole": 0.25}, {"diameter": 0.6, "hole": 0.3},
+                     {"diameter": 0.8, "hole": 0.4}],
+            "differential_pairs": [{"width": 0.1, "gap": 0.1, "via_gap": 0.2},
+                                   {"width": 0.2, "gap": 0.15, "via_gap": null}]
+        })
+    );
+
+    // The same rows in another order change nothing.
+    let r = set_page(
+        &mut ws,
+        "pre_defined_sizes",
+        json!({"tracks": [{"width": 0.3}, {"width": 0.3}, {"width": 0.15}]}),
+    )
+    .unwrap();
+    assert_eq!(r["revision"], 1);
+
+    // A list left out keeps its rows.
+    set_page(
+        &mut ws,
+        "pre_defined_sizes",
+        json!({"tracks": [{"width": 0.25}]}),
+    )
+    .unwrap();
+    let partial = page(&mut ws, "pre_defined_sizes");
+    assert_eq!(partial["tracks"], json!([{"width": 0.25}]));
+    assert_eq!(partial["vias"], after["vias"]);
+
+    // The project holds each list behind the "use net class" slot, a zero entry, in mm.
+    let tree = saved_project(&mut ws, &dir.join("empty-styled.kicad_pro"));
+    let bds = &tree["board"]["design_settings"];
+    assert_eq!(bds["track_widths"], json!([0.0, 0.25]));
+    assert_eq!(
+        bds["via_dimensions"],
+        json!([{"diameter": 0.0, "drill": 0.0}, {"diameter": 0.6, "drill": 0.25},
+               {"diameter": 0.6, "drill": 0.3}, {"diameter": 0.8, "drill": 0.4}])
+    );
+    assert_eq!(
+        bds["diff_pair_dimensions"],
+        json!([{"width": 0.0, "gap": 0.0, "via_gap": 0.0},
+               {"width": 0.1, "gap": 0.1, "via_gap": 0.2},
+               {"width": 0.2, "gap": 0.15, "via_gap": 0.0}])
+    );
+
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(page(&mut ws, "pre_defined_sizes"), after);
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(page(&mut ws, "pre_defined_sizes"), before);
+    ok(&mut ws, json!({"command": "redo"}));
+    assert_eq!(page(&mut ws, "pre_defined_sizes"), after);
+}
+
+#[test]
+fn the_pre_defined_sizes_panel_s_checks_give_kicads_messages() {
+    let (mut ws, _) = opened("empty-styled", "sizes_checks");
+    let refused = |ws: &mut Workspace, fields: Value| {
+        let e = set_page(ws, "pre_defined_sizes", fields.clone()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument, "{fields}");
+        e.message
+    };
+    assert_eq!(
+        refused(
+            &mut ws,
+            json!({"vias": [{"diameter": 0.6, "hole": 0.3}, {"diameter": 0.4, "hole": 0.4}]})
+        ),
+        "pre_defined_sizes: vias[1].hole: Via hole size must be smaller than via diameter"
+    );
+    assert_eq!(
+        refused(&mut ws, json!({"vias": [{"diameter": 0.6}]})),
+        "pre_defined_sizes: vias[0].hole: No via hole size defined."
+    );
+    assert_eq!(
+        refused(&mut ws, json!({"vias": [{"diameter": null, "hole": 0.3}]})),
+        "pre_defined_sizes: vias[0].diameter: No via diameter defined."
+    );
+    assert_eq!(
+        refused(
+            &mut ws,
+            json!({"vias": [{"diameter": 0.0004, "hole": 0.3}]})
+        ),
+        "pre_defined_sizes: vias[0].diameter: Via diameter is too small."
+    );
+    assert_eq!(
+        refused(&mut ws, json!({"vias": [{"diameter": 0.6, "hole": 0.0}]})),
+        "pre_defined_sizes: vias[0].hole: Via drill is too small."
+    );
+    assert_eq!(
+        refused(
+            &mut ws,
+            json!({"differential_pairs": [{"width": 0.2, "gap": 0.2}, {"width": 0.2}]})
+        ),
+        "pre_defined_sizes: differential_pairs[1].gap: No differential pair gap defined."
+    );
+    // The vias are checked before the pairs, as the panel checks them.
+    let m = refused(
+        &mut ws,
+        json!({"differential_pairs": [{"width": 0.2}], "vias": [{"diameter": 0.6}]}),
+    );
+    assert!(m.contains("No via hole size defined."), "{m}");
+    for fields in [
+        json!({"tracks": [0.2]}),
+        json!({"tracks": [{"width": "wide"}]}),
+        json!({"tracks": [{"width": 0.2, "gap": 0.1}]}),
+        json!({"tracks": {"width": 0.2}}),
+        json!({"vias": [{"diameter": 0.6, "drill": 0.3}]}),
+        json!({"track_widths": []}),
+        json!({"tracks": [{"width": 1e9}]}),
+    ] {
+        refused(&mut ws, fields);
+    }
+    assert_eq!(ws.documents()[0].revision(), 0, "a refusal changes nothing");
+
+    // The panel tests only for malformed data, leaving design rules to DRC: a width below the
+    // board's minimum is taken, and a pair with no width is kept as it is.
+    set_page(
+        &mut ws,
+        "pre_defined_sizes",
+        json!({"tracks": [{"width": 0.001}], "differential_pairs": [{"width": 0.0}]}),
+    )
+    .unwrap();
+    let fields = page(&mut ws, "pre_defined_sizes");
+    assert_eq!(fields["tracks"], json!([{"width": 0.001}]));
+    assert_eq!(
+        fields["differential_pairs"],
+        json!([{"width": 0.0, "gap": null, "via_gap": null}])
+    );
+}
+
+/// The first entry of each list is the "use net class" slot, whatever it holds: the panel
+/// skips it, and stores a zero there.
+#[test]
+fn the_use_net_class_slot_is_skipped_and_stored_as_zero() {
+    let (mut ws, dir) = opened_with_design_settings("sizes_slot", |bds| {
+        bds["track_widths"] = json!([0.25, 0.3, 0.2]);
+        bds["via_dimensions"] = json!([{"diameter": 0.8, "drill": 0.4},
+                                       {"diameter": 0.6, "drill": 0.3}]);
+        bds["diff_pair_dimensions"] = json!([]);
+    });
+    let fields = page(&mut ws, "pre_defined_sizes");
+    assert_eq!(fields["tracks"], json!([{"width": 0.3}, {"width": 0.2}]));
+    assert_eq!(fields["vias"], json!([{"diameter": 0.6, "hole": 0.3}]));
+    assert_eq!(fields["differential_pairs"], json!([]));
+
+    set_page(
+        &mut ws,
+        "pre_defined_sizes",
+        json!({"tracks": [{"width": 0.3}, {"width": 0.2}]}),
+    )
+    .unwrap();
+    let tree = saved_project(&mut ws, &dir.join("empty-styled.kicad_pro"));
+    let bds = &tree["board"]["design_settings"];
+    assert_eq!(bds["track_widths"], json!([0.0, 0.2, 0.3]));
+    // The panel stores all three lists, so the others' slots become zero too.
+    assert_eq!(
+        bds["via_dimensions"],
+        json!([{"diameter": 0.0, "drill": 0.0}, {"diameter": 0.6, "drill": 0.3}])
+    );
+}
+
+/// Ported from the project file test `one_malformed_preset_does_not_drop_the_rest`, through
+/// the pages: an entry KiCad's loader can't read is skipped or falls back, and the rest stay.
+#[test]
+fn a_malformed_preset_does_not_drop_the_rest() {
+    let (mut ws, _) = opened_with_design_settings("sizes_malformed", |bds| {
+        bds["via_stack_presets"] = json!([
+            {"name": "preset0", "start_layer": "F.Cu", "end_layer": "B.Cu", "via_size": 0.25,
+             "via_drill": 0.1},
+            {"name": "preset1", "start_layer": "F.Cu", "end_layer": "B.Cu", "via_size": "0.25",
+             "via_drill": 0.1},
+            {"name": "preset2", "start_layer": "F.Cu", "end_layer": "B.Cu", "via_size": 0.25,
+             "via_drill": 0.1}
+        ]);
+        bds["via_dimensions"] = json!([{"diameter": 0.0, "drill": 0.0},
+                                       {"diameter": 0.6},
+                                       {"diameter": 0.8, "drill": 0.4}]);
+    });
+    let stacks = page(&mut ws, "microvia_stacks")["presets"].clone();
+    assert_eq!(stacks.as_array().unwrap().len(), 3);
+    assert_eq!(stacks[2]["name"], "preset2");
+    // The unreadable size falls back rather than carrying a garbage value.
+    assert_eq!(stacks[1]["via_diameter"], 0.0);
+    assert_eq!(stacks[2]["via_diameter"], 0.25);
+
+    let sizes = page(&mut ws, "pre_defined_sizes");
+    assert_eq!(sizes["vias"], json!([{"diameter": 0.8, "hole": 0.4}]));
+
+    // A preset read back unchanged is given back unchecked, as the panel only checks the
+    // presets its dialog edits: preset1's zero size passes.
+    let mut presets = stacks.clone();
+    presets[0]["capped"] = json!(true);
+    set_page(&mut ws, "microvia_stacks", json!({"presets": presets})).unwrap();
+    let after = page(&mut ws, "microvia_stacks")["presets"].clone();
+    assert_eq!(after[0]["capped"], true);
+    assert_eq!(after[1], stacks[1]);
+}
+
+#[test]
+fn the_microvia_stacks_page_round_trips() {
+    let (mut ws, dir) = opened("empty-styled", "stacks_round_trip");
+    assert_eq!(page(&mut ws, "microvia_stacks"), json!({"presets": []}));
+
+    set_page(
+        &mut ws,
+        "microvia_stacks",
+        json!({"presets": [
+            {"name": " Stacked uVia ", "type": "Stacked", "start_layer": "F.Cu",
+             "end_layer": "B.Cu", "via_diameter": 0.3, "via_hole": 0.15,
+             "copper_filled": false, "capped": true},
+            {"name": "Staggered", "type": "Staggered", "start_layer": "B.Cu",
+             "end_layer": "F.Cu", "via_diameter": 0.25, "via_hole": 0.1, "pitch": 0.5,
+             "copper_filled": false},
+            {"name": "From class", "start_layer": "F.Cu", "end_layer": "B.Cu",
+             "use_netclass_values": true, "via_diameter": 0.4, "via_hole": 0.2}
+        ]}),
+    )
+    .unwrap();
+    let after = page(&mut ws, "microvia_stacks");
+    assert_eq!(
+        after["presets"],
+        json!([
+            // The name is trimmed, and a stacked stack is always copper-filled.
+            {"name": "Stacked uVia", "type": "Stacked", "start_layer": "F.Cu",
+             "end_layer": "B.Cu", "via_diameter": 0.3, "via_hole": 0.15,
+             "use_netclass_values": false, "copper_filled": true, "capped": true,
+             "pitch": 0.0},
+            {"name": "Staggered", "type": "Staggered", "start_layer": "B.Cu",
+             "end_layer": "F.Cu", "via_diameter": 0.25, "via_hole": 0.1,
+             "use_netclass_values": false, "copper_filled": false, "capped": false,
+             "pitch": 0.5},
+            // The net class's sizes are used, so the preset's are zero.
+            {"name": "From class", "type": "Stacked", "start_layer": "F.Cu",
+             "end_layer": "B.Cu", "via_diameter": 0.0, "via_hole": 0.0,
+             "use_netclass_values": true, "copper_filled": true, "capped": false,
+             "pitch": 0.0}
+        ])
+    );
+
+    // The same presets again change nothing.
+    let r = set_page(&mut ws, "microvia_stacks", after.clone()).unwrap();
+    assert_eq!(r["revision"], 1);
+
+    let tree = saved_project(&mut ws, &dir.join("empty-styled.kicad_pro"));
+    assert_eq!(
+        tree["board"]["design_settings"]["via_stack_presets"][1],
+        json!({"name": "Staggered", "start_layer": "B.Cu", "end_layer": "F.Cu",
+               "staggered": true, "via_size": 0.25, "via_drill": 0.1, "use_netclass": false,
+               "filled": false, "capped": false, "pitch": 0.5})
+    );
+
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(page(&mut ws, "microvia_stacks"), json!({"presets": []}));
+    ok(&mut ws, json!({"command": "redo"}));
+    assert_eq!(page(&mut ws, "microvia_stacks"), after);
+}
+
+#[test]
+fn the_microvia_stacks_checks_give_kicads_messages() {
+    let (mut ws, _) = opened("empty-styled", "stacks_checks");
+    let refused = |ws: &mut Workspace, presets: Value| {
+        let e = set_page(ws, "microvia_stacks", json!({"presets": presets.clone()})).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument, "{presets}");
+        e.message
+    };
+    let good = json!({"name": "A", "start_layer": "F.Cu", "end_layer": "B.Cu",
+                      "via_diameter": 0.3, "via_hole": 0.1});
+    let with = |changes: Value| {
+        let mut row = good.clone();
+        for (k, v) in changes.as_object().unwrap() {
+            row[k] = v.clone();
+        }
+        row
+    };
+    assert_eq!(
+        refused(&mut ws, json!([good, with(json!({"name": "a "}))])),
+        "microvia_stacks: A preset named \"a\" already exists."
+    );
+    let m = refused(&mut ws, json!([with(json!({"name": "  "}))]));
+    assert!(m.contains("presets[0]"), "{m}");
+    assert_eq!(
+        refused(&mut ws, json!([with(json!({"end_layer": "F.Cu"}))])),
+        "microvia_stacks: A: Via start layer and end layer cannot be the same"
+    );
+    assert_eq!(
+        refused(&mut ws, json!([with(json!({"end_layer": "F.SilkS"}))])),
+        "microvia_stacks: A: Via layer must be a copper layer."
+    );
+    let m = refused(&mut ws, json!([with(json!({"end_layer": "In1.Cu"}))]));
+    assert!(m.contains("In1.Cu isn't enabled on the board"), "{m}");
+    assert_eq!(
+        refused(&mut ws, json!([with(json!({"via_hole": 0.3}))])),
+        "microvia_stacks: A: Via hole size must be smaller than via diameter"
+    );
+    assert_eq!(
+        refused(&mut ws, json!([with(json!({"via_diameter": 0.0}))])),
+        "microvia_stacks: A: Via diameter is too small."
+    );
+    assert_eq!(
+        refused(&mut ws, json!([with(json!({"type": "Staggered"}))])),
+        "microvia_stacks: A: Staggered stacks need a pitch greater than zero."
+    );
+    assert_eq!(
+        refused(
+            &mut ws,
+            json!([with(json!({"type": "Staggered", "pitch": 30}))])
+        ),
+        "microvia_stacks: A: The pitch must be 25.0000 mm or less."
+    );
+    for presets in [
+        json!([with(json!({"type": "Through"}))]),
+        json!([with(json!({"filled": true}))]),
+        json!([with(json!({"start_layer": "Top"}))]),
+        json!([with(json!({"capped": "yes"}))]),
+        json!({"name": "A"}),
+    ] {
+        refused(&mut ws, presets);
+    }
+    assert_eq!(ws.documents()[0].revision(), 0, "a refusal changes nothing");
+
+    // With the net class's values, only the layers are checked.
+    set_page(
+        &mut ws,
+        "microvia_stacks",
+        json!({"presets": [with(json!({"use_netclass_values": true, "via_hole": 0.5}))]}),
+    )
+    .unwrap();
+}

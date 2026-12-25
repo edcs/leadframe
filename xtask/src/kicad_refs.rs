@@ -313,9 +313,15 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
             (Step::Type(text), Session::Gui(gui)) => gui.type_text(text)?,
             (Step::Window(title), Session::Gui(gui)) => gui.wait_window(title)?,
             (Step::WindowGone(title), Session::Gui(gui)) => gui.wait_gone(title)?,
-            (Step::Click { name, role, right }, Session::Gui(gui)) => {
-                gui.click(name, role, right)?
-            }
+            (
+                Step::Click {
+                    name,
+                    role,
+                    right,
+                    offset,
+                },
+                Session::Gui(gui),
+            ) => gui.click(name, role, right, offset)?,
             (Step::ClickAfter { label, role }, Session::Gui(gui)) => {
                 gui.click_after(label, role)?
             }

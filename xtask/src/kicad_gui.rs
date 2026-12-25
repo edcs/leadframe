@@ -490,8 +490,14 @@ impl KicadGui {
     }
 
     /// Clicks the widget named `name` (with the role `role`, if given), with the right button if
-    /// `right`.
-    pub fn click(&mut self, name: &str, role: Option<&str>, right: bool) -> anyhow::Result<()> {
+    /// `right`, `offset` pixels right of and below its middle.
+    pub fn click(
+        &mut self,
+        name: &str,
+        role: Option<&str>,
+        right: bool,
+        (dx, dy): (i32, i32),
+    ) -> anyhow::Result<()> {
         let what = match role {
             Some(role) => format!("a {role} named {name:?}"),
             None => format!("a widget named {name:?}"),
@@ -507,7 +513,7 @@ impl KicadGui {
         let (x, y) = widget.centre();
         xtest::send(
             &self.display,
-            &[Input::Click(x, y, if right { 3 } else { 1 })],
+            &[Input::Click(x + dx, y + dy, if right { 3 } else { 1 })],
         )
     }
 
@@ -671,7 +677,7 @@ impl KicadGui {
         }
         let Some(&target) = groups.iter().flatten().nth(index) else {
             // Cancel closes the chooser, and Escape ends the place tool.
-            self.click("Cancel", Some("button"), false)?;
+            self.click("Cancel", Some("button"), false, (0, 0))?;
             self.wait_gone(CHOOSER)?;
             xtest::send(&self.display, &[Input::Key("Escape")])?;
             self.settle()?;
@@ -868,7 +874,7 @@ impl KicadGui {
                 sleep(left);
             }
         }
-        self.click(leaf, None, false)
+        self.click(leaf, None, false, (0, 0))
     }
 
     /// Waits up to 10 s for the one widget named `name` to stay in the same place on two looks

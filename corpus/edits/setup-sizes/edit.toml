@@ -1,0 +1,140 @@
+# Board Setup's Pre-defined Sizes page on the styled empty board: two track widths, given out of
+# order, a via size and a differential pair. The panel sorts each list and stores it behind the
+# "use net class" slot, a zero entry. The board editor's dialog makes the change, and the save
+# writes the project.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# As for `setup-formatting`: Tab leaves the search box for the page tree, whose type-ahead picks
+# Formatting. Typing "Pre" from Board Editor Layers would build Physical Stackup first, which is
+# slow enough for the type-ahead's prefix to lapse before the next letter, and which stores a
+# stackup at OK. From Formatting, once the prefix has lapsed (ten looks for the window take
+# longer), "P" goes to Physical clearance and "Pre" to Pre-defined Sizes.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Form"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+type = "Pre"
+
+# The grids and their buttons aren't on the accessibility bus, and the dialog's Tab order skips
+# the page, so a click on each grid's empty rows, below its label, gives it the focus. Return on
+# an empty grid or its last row adds a row and opens its first cell; Return in an open cell
+# closes it; Tab moves to the next cell, and typing there opens it.
+[[kicad]]
+click = "Tracks"
+role = "label"
+offset = [0, 80]
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+type = "0.25"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+type = "0.15"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+click = "Vias"
+role = "label"
+offset = [0, 80]
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+type = "0.8"
+
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "0.4"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+click = "Differential Pairs"
+role = "label"
+offset = [0, 80]
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+type = "0.2"
+
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "0.15"
+
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "0.25"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "pre_defined_sizes"
+fields = { tracks = [{ width = 0.25 }, { width = 0.15 }], vias = [{ diameter = 0.8, hole = 0.4 }], differential_pairs = [{ width = 0.2, gap = 0.15, via_gap = 0.25 }] }
