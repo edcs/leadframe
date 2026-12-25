@@ -115,9 +115,13 @@ export type ApiError = {
    */
   failed_index?: number | null;
   /**
-   * The file the error is about, as a path in the workspace: with `save_conflict`, the board or project file that changed on disk.
+   * The file the error is about, as a path in the workspace: with `save_conflict`, the first file that changed on disk (see `files`).
    */
   file?: string | null;
+  /**
+   * Every file the error is about, as paths in the workspace: with `save_conflict`, each file `save` would write that changed on disk (the board first). `file` is the first.
+   */
+  files?: string[];
   message: string;
 };
 

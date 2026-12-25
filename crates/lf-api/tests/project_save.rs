@@ -294,6 +294,42 @@ fn an_outside_change_to_the_project_is_a_save_conflict_naming_it() {
     save(&mut ws, false).unwrap();
 }
 
+/// When the board and the project both changed, the conflict names both and nothing is
+/// written; `force` writes over both.
+#[test]
+fn an_outside_change_to_both_files_is_a_save_conflict_naming_both() {
+    let (dir, stem) = scratch(
+        "both-conflict",
+        "vendor/kicad/qa/data/pcbnew/soldermask_track_to_pad.kicad_pro",
+    );
+    let project = dir.join(format!("{stem}.kicad_pro"));
+    let board = dir.join(format!("{stem}.kicad_pcb"));
+    let mut ws = opened(&dir, &stem);
+    edit(&mut ws);
+    let theirs_project = std::fs::read_to_string(&project)
+        .unwrap()
+        .replace("\n", "\n ");
+    std::fs::write(&project, &theirs_project).unwrap();
+    let mut theirs_board = std::fs::read_to_string(&board).unwrap();
+    theirs_board.push('\n');
+    std::fs::write(&board, &theirs_board).unwrap();
+
+    let err = save(&mut ws, false).unwrap_err();
+    assert_eq!(err.code, ErrorCode::SaveConflict, "{err}");
+    let (board_key, project_key) = (format!("{stem}.kicad_pcb"), format!("{stem}.kicad_pro"));
+    assert_eq!(err.file.as_deref(), Some(board_key.as_str()));
+    assert_eq!(&*err.files, [board_key.clone(), project_key.clone()]);
+    let json = serde_json::to_value(&err).unwrap();
+    assert_eq!(json["files"], json!([board_key, project_key]));
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), theirs_project);
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), theirs_board);
+
+    let saved = save(&mut ws, true).unwrap();
+    assert!(saved.get("project_path").is_some(), "{saved}");
+    assert_ne!(std::fs::read_to_string(&project).unwrap(), theirs_project);
+    assert_ne!(std::fs::read_to_string(&board).unwrap(), theirs_board);
+}
+
 /// A changed board file is a conflict naming the board.
 #[test]
 fn an_outside_change_to_the_board_is_a_save_conflict_naming_it() {

@@ -504,16 +504,20 @@ impl Document {
         // between this check and the rename: an edit landing there is replaced without a
         // conflict.
         let on_disk = read_if_present(&self.path)?.map(|bytes| sha256(&bytes));
-        if on_disk != Some(self.disk_hash) && !force {
-            return Err(self.conflict(&self.path, self.key.clone()));
-        }
         let project_path = self.project_path();
         let project_write = self.project_to_write(&project_path)?;
+        // Every file that changed is named, so a forced save writes over nothing unreported.
+        let mut changed = Vec::new();
+        if on_disk != Some(self.disk_hash) {
+            changed.push((self.path.clone(), self.key.clone()));
+        }
         if let Some(write) = &project_write
             && write.on_disk != self.project_on_disk
-            && !force
         {
-            return Err(self.conflict(&project_path, self.project_key()));
+            changed.push((project_path.clone(), self.project_key()));
+        }
+        if !changed.is_empty() && !force {
+            return Err(conflict(&changed));
         }
 
         if let Some(write) = &project_write {
@@ -572,20 +576,6 @@ impl Document {
             text,
             on_disk: disk.map(|bytes| sha256(&bytes)),
         }))
-    }
-
-    /// `save_conflict` about the file at `path`, whose workspace path is `key`.
-    fn conflict(&self, path: &Path, key: String) -> ApiError {
-        ApiError {
-            file: Some(key),
-            ..ApiError::new(
-                ErrorCode::SaveConflict,
-                format!(
-                    "{} changed on disk since it was opened or saved; save with force to write over it",
-                    path.display()
-                ),
-            )
-        }
     }
 
     /// What the writer leaves out of the file on purpose, as KiCad's does: the embedded font
@@ -658,6 +648,31 @@ pub struct SavedFiles {
     pub warnings: Vec<ReadWarning>,
     /// True when the project file was written too.
     pub project_written: bool,
+}
+
+/// `save_conflict` about the files that changed on disk, each as its path and its workspace
+/// path: `file` names the first, `files` all of them.
+fn conflict(changed: &[(PathBuf, String)]) -> ApiError {
+    let paths: Vec<String> = changed
+        .iter()
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    let (were, it) = if paths.len() == 1 {
+        ("it was", "it")
+    } else {
+        ("they were", "them")
+    };
+    ApiError {
+        file: changed.first().map(|(_, key)| key.clone()),
+        files: changed.iter().map(|(_, key)| key.clone()).collect(),
+        ..ApiError::new(
+            ErrorCode::SaveConflict,
+            format!(
+                "{} changed on disk since {were} opened or saved; save with force to write over {it}",
+                paths.join(" and ")
+            ),
+        )
+    }
 }
 
 /// The project text a save writes, and the hash of the file it replaces (`None` when there is
