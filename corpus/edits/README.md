@@ -51,7 +51,7 @@ y = 80.0
 ```
 
 KiCad requests are protobuf JSON for the messages in `vendor/kicad/api/proto`, with proto
-field names. A request's document is filled in when it leaves it out. An `UpdateItems` item
+field names. A request's document is filled in when it leaves it out, as is the `board` of a request that names its board outright (`SetBoardEnabledLayers`). An `UpdateItems` item
 names its item by `id` and gives only the fields that change: it is laid over the item as
 `GetItemsById` returns it, tables merged key by key and anything else replaced. The API reads
 every point of a footprint's children as absolute, so when an item moves a footprint's
@@ -219,6 +219,17 @@ it as a change. The project oracle (`cargo xtask project-oracle`) always forces 
 A pair whose Leadframe command doesn't exist yet says `pending = "<command>"`, and may leave
 out its `leadframe` steps. The replay skips it with a message while the command doesn't exist,
 and fails once it does, until the pair gets its commands and drops `pending`.
+
+The `setup-layers-*` pairs change the board's layers. `setup-layers-4` and `setup-layers-2`
+open the exchange board, which has no stackup, and set its layers through KiCad's API
+(`SetBoardEnabledLayers`, given every layer the board has but copper), which removes the items
+on a removed layer as the Board Editor Layers panel does, without its confirmation:
+`setup-layers-2` goes to four layers, makes items on the inner layers and off them, and goes
+back to two. The dialog's Physical Stackup page, which sets the copper count in the editor,
+would also give the board a stackup. `setup-layers-rename` renames a layer in the dialog. It
+opens the styled empty board, as a board with no project shows every page read-only. The dialog
+opens on Physical Stackup, so the pair presses Tab and Up to reach Board Editor Layers, and
+renames a row near the top: rows further down are scrolled out of the panel.
 
 ## Place pairs
 

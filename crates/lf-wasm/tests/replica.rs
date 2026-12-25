@@ -2637,3 +2637,95 @@ fn the_replica_follows_the_formatting_pages_dash_ratios() {
         pair.assert_agree("formatting");
     }
 }
+
+/// Dropping a four-layer board to two copper layers removes the items on the inner layers in
+/// the same change set as the new layer table; the replica follows it, its undo and its redo,
+/// and agrees with the server after each, as it does after a rename.
+#[test]
+fn the_replica_follows_a_change_of_copper_layers_and_its_undo() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "inner_layers.kicad_pcb");
+    let agree = |pair: &Pair, what: &str| {
+        let snapshot = read_board(&write_board_transport(&pair.doc().board).unwrap()).unwrap();
+        assert_eq!(
+            pair.replica.board().setup(),
+            snapshot.setup(),
+            "{what}: the board's setup"
+        );
+        let mut mine: Vec<String> = pair
+            .replica
+            .board()
+            .items()
+            .map(|(id, _)| id.to_string())
+            .collect();
+        let mut theirs: Vec<String> = pair
+            .doc()
+            .board
+            .items()
+            .map(|(id, _)| id.to_string())
+            .collect();
+        mine.sort();
+        theirs.sort();
+        assert_eq!(mine, theirs, "{what}: the items");
+    };
+    // An undo puts the removed items back in their places on the server, but a change set
+    // doesn't say where, so the replica adds them last and its engine ranks them later: after
+    // one, the replica's copper and missing connections agree, but not its order.
+    let joined = |pair: &Pair, what: &str| {
+        agree(pair, what);
+        let lines = |c: &Connectivity| -> Vec<(String, ItemId, ItemId)> {
+            let mut lines: Vec<_> = c
+                .unconnected()
+                .map(|l| {
+                    let (a, b) = (l.from.id.min(l.to.id), l.from.id.max(l.to.id));
+                    (c.net_name(l.net).to_string(), a, b)
+                })
+                .collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(
+            lines(pair.replica.connectivity()),
+            lines(&pair.engine()),
+            "{what}: the missing connections"
+        );
+    };
+    let agree = |pair: &Pair, what: &str| {
+        agree(pair, what);
+        pair.assert_agree(what);
+    };
+    agree(&pair, "the snapshot");
+    let apply = |pair: &mut Pair, set: ChangeSet| {
+        assert!(
+            pair.replica
+                .apply_change_set(&serde_json::to_string(&set).unwrap())
+                .unwrap()
+        );
+    };
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "board_editor_layers",
+        "fields": {"copper_layers": 2}
+    }))
+    .unwrap();
+    let set = pair.run(command).expect("a change set");
+    assert!(set.setup.as_ref().is_some_and(|s| s.board.is_some()));
+    apply(&mut pair, set);
+    assert_eq!(pair.replica.board().layers.copper_layer_count(), 2);
+    agree(&pair, "after dropping to two layers");
+    let set = pair.run(Command::Undo).unwrap();
+    apply(&mut pair, set);
+    assert_eq!(pair.replica.board().layers.copper_layer_count(), 4);
+    joined(&pair, "after the undo");
+    let set = pair.run(Command::Redo).unwrap();
+    apply(&mut pair, set);
+    agree(&pair, "after the redo");
+    let set = pair.run(Command::Undo).unwrap();
+    apply(&mut pair, set);
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "board_editor_layers",
+        "fields": {"layers": [{"layer": "In1.Cu", "name": "Ground"}]}
+    }))
+    .unwrap();
+    let set = pair.run(command).expect("a change set");
+    apply(&mut pair, set);
+    joined(&pair, "after a rename");
+}

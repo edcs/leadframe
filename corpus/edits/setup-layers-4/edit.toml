@@ -1,0 +1,17 @@
+# Four copper layers on the exchange board, which has no stackup: In1.Cu and In2.Cu come in as
+# signal layers with their standard names, and the board still has no stackup. KiCad's API sets
+# the layers (`SetBoardEnabledLayers`, given every layer the board has but copper); Leadframe's
+# Board Editor Layers page takes the count.
+source = "corpus/edits/exchange.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.board.commands.SetBoardEnabledLayers"
+copper_layer_count = 4
+layers = ["BL_F_Adhes", "BL_B_Adhes", "BL_F_Paste", "BL_B_Paste", "BL_F_SilkS", "BL_B_SilkS", "BL_F_Mask", "BL_B_Mask", "BL_Dwgs_User", "BL_Cmts_User", "BL_Eco1_User", "BL_Eco2_User", "BL_Edge_Cuts", "BL_Margin", "BL_F_CrtYd", "BL_B_CrtYd", "BL_F_Fab", "BL_B_Fab", "BL_User_1", "BL_User_2", "BL_User_3", "BL_User_4"]
+
+[[leadframe]]
+command = "set_board_setup"
+page = "board_editor_layers"
+fields = { copper_layers = 4 }

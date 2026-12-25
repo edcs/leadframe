@@ -1,5 +1,5 @@
-// Ported from KiCad: include/layer_ids.h (PCB_LAYER_ID), common/lset.cpp (LSET::Name, NameToLayer, CuStack, TechAndUserUIOrder, AllCuMask, PhysicalLayersMask, SeqStackupForPlotting), include/base_set.h (BASE_SET::FmtHex, ParseHex), common/layer_id.cpp (LayerName), pcbnew/board.h (LAYER, LAYER_T), pcbnew/board.cpp (BOARD::BOARD layer defaults, GetLayerName, GetLayerType, LAYER::ShowType, LAYER::ParseType), pcbnew/board_design_settings.cpp (SetEnabledLayers) @ 717864d
-// Deliberate differences: KiCad keeps a descriptor for every layer id in BOARD::m_layers and an enabled-layers bit set in the design settings; here the table holds a descriptor only for enabled layers, and a layer is enabled when it has one. The `m_opposite` link (recalcOpposites) is derived data and isn't kept. LSET::Name, NameToLayer and LayerName are ported as methods on PcbLayerId rather than on LSET.
+// Ported from KiCad: include/layer_ids.h (PCB_LAYER_ID), common/lset.cpp (LSET::Name, NameToLayer, CuStack, TechAndUserUIOrder, AllCuMask, InternalCuMask, UserDefinedLayersMask, PhysicalLayersMask, SeqStackupForPlotting), include/base_set.h (BASE_SET::FmtHex, ParseHex), common/layer_id.cpp (LayerName), pcbnew/board.h (LAYER, LAYER_T), pcbnew/board.cpp (BOARD::BOARD layer defaults, GetLayerName, GetLayerType, SetLayerName, SetLayerType, LAYER::ShowType, LAYER::ParseType), pcbnew/board_design_settings.cpp (SetEnabledLayers, SetCopperLayerCount, SetUserDefinedLayerCount) @ 717864d
+// Deliberate differences: KiCad keeps a descriptor for every layer id in BOARD::m_layers and an enabled-layers bit set in the design settings; here the table holds a descriptor only for enabled layers, and a layer is enabled when it has one, so a layer enabled again starts with the default descriptor where KiCad would give back the name and type it had before it was disabled in the same session (a save and a load forget them in KiCad too). The `m_opposite` link (recalcOpposites) is derived data and isn't kept. LSET::Name, NameToLayer and LayerName are ported as methods on PcbLayerId rather than on LSET.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
@@ -507,6 +507,80 @@ impl LayerTable {
         self.opposites()[layer.0 as usize]
     }
 
+    /// `BOARD::GetEnabledLayers`.
+    pub fn enabled_layers(&self) -> LayerSet {
+        self.layers.keys().copied().collect()
+    }
+
+    /// `BOARD_DESIGN_SETTINGS::SetEnabledLayers`: exactly `set`, with the layers a board can't
+    /// do without. A layer that stays keeps its descriptor; a new one gets the default.
+    pub fn set_enabled_layers(&mut self, set: LayerSet) {
+        self.layers.retain(|id, _| set.contains(*id));
+        for id in set.seq() {
+            self.enable(id);
+        }
+        self.enable_mandatory();
+    }
+
+    /// `BOARD_DESIGN_SETTINGS::SetCopperLayerCount`: F.Cu, B.Cu and the first inner layers,
+    /// `count` copper layers in all; the other layers are left alone.
+    pub fn set_copper_layer_count(&mut self, count: usize) {
+        let mut set = LayerSet(self.enabled_layers().0 & !LayerSet::all_cu_mask().0);
+        if count > 0 {
+            set = set | LayerSet::all_cu_mask_of(count);
+        }
+        self.layers.retain(|id, _| set.contains(*id));
+        for id in set.seq() {
+            self.enable(id);
+        }
+    }
+
+    /// `GetUserDefinedLayerCount`: the enabled layers of `LSET::UserDefinedLayersMask`.
+    pub fn user_defined_layer_count(&self) -> usize {
+        LayerSet(self.enabled_layers().0 & LayerSet::user_defined_layers_mask(45).0).count()
+    }
+
+    /// `BOARD_DESIGN_SETTINGS::SetUserDefinedLayerCount`: User.1 to User.`count`, and no other
+    /// user-defined layer.
+    pub fn set_user_defined_layer_count(&mut self, count: usize) {
+        let all = LayerSet::user_defined_layers_mask(45);
+        let set = LayerSet(
+            (self.enabled_layers().0 & !all.0) | LayerSet::user_defined_layers_mask(count).0,
+        );
+        self.layers.retain(|id, _| set.contains(*id));
+        for id in set.seq() {
+            self.enable(id);
+        }
+    }
+
+    /// `BOARD::SetLayerName`: an empty name clears the user's name; otherwise an enabled layer
+    /// takes it, unless it holds a `"`. Gives whether the name was taken.
+    pub fn set_layer_name(&mut self, id: PcbLayerId, name: &str) -> bool {
+        let Some(def) = self.layers.get_mut(&id) else {
+            return false;
+        };
+        if name.is_empty() {
+            def.user_name.clear();
+            return false;
+        }
+        if name.contains('"') {
+            return false;
+        }
+        def.user_name = name.to_string();
+        true
+    }
+
+    /// `BOARD::SetLayerType`: only an enabled layer takes one.
+    pub fn set_layer_type(&mut self, id: PcbLayerId, layer_type: LayerType) -> bool {
+        match self.layers.get_mut(&id) {
+            Some(def) => {
+                def.layer_type = layer_type;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// `LSET::CuStack`: enabled copper layers from front to back: F.Cu, the inner layers
     /// top-down, B.Cu last.
     pub fn cu_stack(&self) -> Vec<PcbLayerId> {
@@ -586,6 +660,29 @@ impl LayerSet {
     pub fn all_cu_mask() -> LayerSet {
         // `MAX_CU_LAYERS` is 32: the even bits 0 to 62.
         LayerSet(0x5555_5555_5555_5555)
+    }
+
+    /// `LSET::AllCuMask( count )`: F.Cu, B.Cu and the first `count - 2` inner layers.
+    pub fn all_cu_mask_of(count: usize) -> LayerSet {
+        (0..PcbLayerId::COUNT)
+            .map(PcbLayerId)
+            .filter(|l| l.in_copper_stack(count))
+            .collect()
+    }
+
+    /// `LSET::InternalCuMask`: the thirty inner copper layers.
+    pub fn internal_cu_mask() -> LayerSet {
+        LayerSet(
+            LayerSet::all_cu_mask().0
+                & !LayerSet::from_layers(&[PcbLayerId::F_CU, PcbLayerId::B_CU]).0,
+        )
+    }
+
+    /// `LSET::UserDefinedLayersMask( count )`: User.1 to User.`count`, at most User.45.
+    pub fn user_defined_layers_mask(count: usize) -> LayerSet {
+        (0..count.min(45))
+            .map(|n| PcbLayerId(PcbLayerId::USER_1.0 + 2 * n as i32))
+            .collect()
     }
 
     pub fn set(&mut self, id: PcbLayerId) {
@@ -784,6 +881,35 @@ mod tests {
                 .collect();
             assert_eq!(set.seq(), each, "{bits:x}");
         }
+    }
+
+    /// The copper and user-defined counts set those layers and leave the rest; a layer that
+    /// comes back starts with its default descriptor.
+    #[test]
+    fn the_layer_counts_set_their_layers() {
+        let mut table = LayerTable::default();
+        assert!(table.set_layer_name(PcbLayerId::B_CU, "Bottom"));
+        table.set_copper_layer_count(6);
+        assert_eq!(table.copper_layer_count(), 6);
+        assert!(table.is_enabled(PcbLayerId(4 + 2 * 3)));
+        assert!(!table.is_enabled(PcbLayerId(4 + 2 * 4)));
+        assert_eq!(table.layer_name(PcbLayerId::B_CU), "Bottom");
+        assert_eq!(table.user_defined_layer_count(), 4);
+        table.set_user_defined_layer_count(1);
+        assert_eq!(table.user_defined_layer_count(), 1);
+        assert!(table.is_enabled(PcbLayerId::USER_1));
+        assert!(table.is_enabled(PcbLayerId::DWGS_USER));
+        assert!(table.set_layer_name(PcbLayerId::USER_1, "Notes"));
+        assert!(!table.set_layer_name(PcbLayerId::USER_1, "a\"b"));
+        table.set_user_defined_layer_count(0);
+        table.set_user_defined_layer_count(1);
+        assert_eq!(table.layer_name(PcbLayerId::USER_1), "User.1");
+        assert!(!table.set_layer_name(PcbLayerId(41), "Off"));
+        table.set_copper_layer_count(2);
+        assert_eq!(
+            LayerSet(table.enabled_layers().0 & LayerSet::all_cu_mask().0),
+            LayerSet::from_layers(&[PcbLayerId::F_CU, PcbLayerId::B_CU])
+        );
     }
 
     #[test]

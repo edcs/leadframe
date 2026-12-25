@@ -1468,3 +1468,436 @@ fn the_microvia_stacks_checks_give_kicads_messages() {
     )
     .unwrap();
 }
+
+// ---------------------------------------------------------------------------------------------
+// The board editor layers page
+
+/// A fresh copy of one of this crate's test boards, opened.
+fn opened_fixture(stem: &str, name: &str) -> (Workspace, PathBuf) {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-board-setup")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = format!("{stem}.kicad_pcb");
+    std::fs::copy(src.join(&file), dir.join(&file)).unwrap();
+    let mut ws = Workspace::new(&dir);
+    ok(&mut ws, json!({"command": "open_board", "path": file}));
+    (ws, dir)
+}
+
+/// A four-layer board with a stackup: net A's two through vias joined only by a track on
+/// In1.Cu, a track and a text on In2.Cu, a blind via F.Cu to In1.Cu, a filled zone on F.Cu and
+/// In1.Cu, a footprint with a line on In1.Cu and one with a line on F.Adhes.
+fn inner(name: &str) -> Workspace {
+    opened_fixture("inner_layers", name).0
+}
+
+fn layers_page(ws: &mut Workspace) -> Value {
+    ok(
+        ws,
+        json!({"command": "get_board_setup", "page": "board_editor_layers"}),
+    )["fields"]
+        .clone()
+}
+
+fn set_layers(ws: &mut Workspace, fields: Value) -> Result<Value, ApiError> {
+    set_page(ws, "board_editor_layers", fields)
+}
+
+/// The row of `layer` in the page's grid.
+fn row(page: &Value, layer: &str) -> Value {
+    page["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["layer"] == layer)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// The UUID of each item on the board, by kind, as `find_items` names them.
+fn ids_on_board(ws: &Workspace) -> Vec<String> {
+    ws.documents()[0]
+        .board
+        .items()
+        .filter_map(|(_, item)| item.file_uuid().map(|u| u.to_string()))
+        .collect()
+}
+
+/// The stackup's layers, by name as the file writes them, with their thickness in mm.
+fn stackup(ws: &Workspace) -> Vec<(String, f64)> {
+    let board = &ws.documents()[0].board;
+    board
+        .design_settings
+        .stackup
+        .items
+        .iter()
+        .map(|item| {
+            let name = if item.layer_id == lf_board::PcbLayerId::UNDEFINED {
+                format!("dielectric {}", item.dielectric_layer_id)
+            } else {
+                item.layer_id.name()
+            };
+            (name, f64::from(item.thickness(0)) / 1e6)
+        })
+        .collect()
+}
+
+/// Whether `net` misses a connection between the items `a` and `b`, by UUID.
+fn misses(ws: &mut Workspace, net: &str, a: &str, b: &str) -> bool {
+    let r = ok(ws, json!({"command": "list_unconnected", "net": net}));
+    r["items"].as_array().unwrap().iter().any(|line| {
+        let ends = [line["from"]["id"].as_str(), line["to"]["id"].as_str()];
+        ends.contains(&Some(a)) && ends.contains(&Some(b))
+    })
+}
+
+/// Net A's two through vias, joined only by the track on In1.Cu.
+const VIA_1: &str = "00000000-0000-4000-8000-000000000001";
+const VIA_2: &str = "00000000-0000-4000-8000-000000000002";
+
+#[test]
+fn the_board_editor_layers_page_lists_the_panel_s_rows() {
+    let mut ws = inner("layers_get");
+    let page = layers_page(&mut ws);
+    assert_eq!(page["copper_layers"], 4);
+    assert_eq!(page["user_defined_layers"], 1);
+    let layers: Vec<&str> = page["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["layer"].as_str().unwrap())
+        .collect();
+    // The panel's rows: front technical layers, the copper stack, back technical layers, the
+    // fixed user layers, then the user-defined layers the board has.
+    assert_eq!(
+        layers,
+        [
+            "F.CrtYd",
+            "F.Fab",
+            "F.Adhes",
+            "F.Paste",
+            "F.SilkS",
+            "F.Mask",
+            "F.Cu",
+            "In1.Cu",
+            "In2.Cu",
+            "B.Cu",
+            "B.Mask",
+            "B.SilkS",
+            "B.Paste",
+            "B.Adhes",
+            "B.Fab",
+            "B.CrtYd",
+            "Edge.Cuts",
+            "Margin",
+            "Eco1.User",
+            "Eco2.User",
+            "Cmts.User",
+            "Dwgs.User",
+            "User.1"
+        ]
+    );
+    assert_eq!(
+        row(&page, "F.CrtYd"),
+        json!({"layer": "F.CrtYd", "name": "F.Courtyard", "enabled": true})
+    );
+    assert_eq!(
+        row(&page, "B.Paste"),
+        json!({"layer": "B.Paste", "name": "B.Paste", "enabled": false})
+    );
+    assert_eq!(
+        row(&page, "In1.Cu"),
+        json!({"layer": "In1.Cu", "name": "GND", "type": "power plane", "enabled": true})
+    );
+    assert_eq!(
+        row(&page, "User.1"),
+        json!({"layer": "User.1", "name": "User.1", "type": "Auxiliary", "enabled": true})
+    );
+}
+
+/// Dropping to two copper layers removes the items on In1.Cu and In2.Cu in the same commit, as
+/// `PANEL_SETUP_LAYERS::TransferDataFromWindow` removes them, keeps the footprints whole, and
+/// takes the zone off In1.Cu. The undo brings back the layers, the items and the stackup.
+#[test]
+fn dropping_to_two_copper_layers_removes_the_inner_items_and_undo_brings_them_back() {
+    let mut ws = inner("layers_drop");
+    let before_ids = ids_on_board(&ws);
+    let before_stackup = stackup(&ws);
+    assert!(!misses(&mut ws, "A", VIA_1, VIA_2));
+
+    let (r, set) = execute(
+        &mut ws,
+        json!({"command": "set_board_setup", "page": "board_editor_layers",
+               "fields": {"copper_layers": 2}}),
+    )
+    .unwrap();
+    assert_eq!(r["revision"], 1);
+    let mut removed: Vec<String> = r["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    removed.sort();
+    assert_eq!(
+        removed,
+        [
+            "00000000-0000-4000-8000-000000000003",
+            "00000000-0000-4000-8000-000000000005",
+            "00000000-0000-4000-8000-000000000006",
+            "00000000-0000-4000-8000-000000000007",
+        ]
+    );
+    let doc = &ws.documents()[0];
+    assert_eq!(doc.board.layers.copper_layer_count(), 2);
+    let zone = doc
+        .board
+        .items()
+        .find_map(|(id, item)| match item {
+            lf_board::BoardItem::Zone(z)
+                if item.file_uuid().map(|u| u.to_string()).as_deref()
+                    == Some("00000000-0000-4000-8000-000000000008") =>
+            {
+                Some((*id, z.clone()))
+            }
+            _ => None,
+        })
+        .expect("the zone stays, on F.Cu alone");
+    assert_eq!(
+        zone.1.layer_set(),
+        lf_board::LayerSet::from_layers(&[lf_board::PcbLayerId::F_CU])
+    );
+    assert!(
+        !zone.1.is_filled,
+        "a zone whose layers change loses its fill"
+    );
+    assert!(doc.stale_zones.contains(&zone.0), "{:?}", doc.stale_zones);
+    // The footprint keeps its line on In1.Cu, as KiCad leaves a footprint's items alone.
+    assert!(
+        ids_on_board(&ws).contains(&"00000000-0000-4000-8000-000000000115".to_string()),
+        "J1's line on In1.Cu stays"
+    );
+    // The stackup follows the layers (`BOARD_STACKUP::SynchronizeWithBoard`).
+    assert_eq!(
+        stackup(&ws)
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "F.SilkS",
+            "F.Paste",
+            "F.Mask",
+            "F.Cu",
+            "dielectric 1",
+            "B.Cu",
+            "B.Mask"
+        ]
+    );
+    // Net A's vias were joined on In1.Cu alone.
+    assert!(misses(&mut ws, "A", VIA_1, VIA_2));
+    let set = set.expect("a change set");
+    let setup = set.setup.expect("the setup goes with it");
+    assert!(!setup.board.unwrap().contains("In1.Cu"));
+    assert!(set.items.iter().filter(|i| i.deleted).count() >= 4);
+
+    let (_, undone) = execute(&mut ws, json!({"command": "undo"})).unwrap();
+    assert!(undone.unwrap().setup.is_some());
+    let page = layers_page(&mut ws);
+    assert_eq!(page["copper_layers"], 4);
+    assert_eq!(row(&page, "In1.Cu")["name"], "GND");
+    let mut after_undo = ids_on_board(&ws);
+    after_undo.sort();
+    let mut expected = before_ids.clone();
+    expected.sort();
+    assert_eq!(after_undo, expected);
+    assert_eq!(stackup(&ws), before_stackup);
+    assert!(
+        !misses(&mut ws, "A", VIA_1, VIA_2),
+        "the undo joins net A again"
+    );
+
+    execute(&mut ws, json!({"command": "redo"})).unwrap();
+    assert_eq!(ws.documents()[0].board.layers.copper_layer_count(), 2);
+    assert!(misses(&mut ws, "A", VIA_1, VIA_2));
+}
+
+/// Raising the count adds In1.Cu and In2.Cu with their standard names, and on a board with a
+/// stackup their stackup layers, as `BOARD_STACKUP::SynchronizeWithBoard` adds them: kept
+/// layers keep their values, new ones take the default for the board's thickness. A board
+/// without a stackup gets none.
+#[test]
+fn raising_the_copper_count_adds_the_inner_layers_and_their_stackup_layers() {
+    let mut ws = inner("layers_raise");
+    set_layers(&mut ws, json!({"copper_layers": 2})).unwrap();
+    set_layers(&mut ws, json!({"copper_layers": 4})).unwrap();
+    let page = layers_page(&mut ws);
+    assert_eq!(
+        row(&page, "In1.Cu"),
+        json!({"layer": "In1.Cu", "name": "In1.Cu", "type": "signal", "enabled": true})
+    );
+    assert_eq!(
+        stackup(&ws),
+        [
+            ("F.SilkS".to_string(), 0.0),
+            ("F.Paste".to_string(), 0.0),
+            ("F.Mask".to_string(), 0.01),
+            ("F.Cu".to_string(), 0.035),
+            ("dielectric 1".to_string(), 0.2),
+            ("In1.Cu".to_string(), 0.035),
+            ("dielectric 2".to_string(), 0.48),
+            ("In2.Cu".to_string(), 0.035),
+            ("dielectric 3".to_string(), 0.48),
+            ("B.Cu".to_string(), 0.035),
+            ("B.Mask".to_string(), 0.01),
+        ]
+    );
+
+    let (mut ws, _) = opened("empty", "layers_raise_no_stackup");
+    set_layers(&mut ws, json!({"copper_layers": 6})).unwrap();
+    let board = &ws.documents()[0].board;
+    assert_eq!(board.layers.copper_layer_count(), 6);
+    assert!(!board.design_settings.has_stackup);
+}
+
+#[test]
+fn layers_are_renamed_retyped_and_enabled_through_the_grid() {
+    let mut ws = inner("layers_edit");
+    set_layers(
+        &mut ws,
+        json!({"layers": [
+            {"layer": "In2.Cu", "name": "PWR", "type": "mixed"},
+            {"layer": "B.Paste", "enabled": true},
+            {"layer": "User.2", "enabled": true, "type": "Off-board, back", "name": "Notes"},
+            {"layer": "F.SilkS", "name": "Top silk"},
+        ]}),
+    )
+    .unwrap();
+    let page = layers_page(&mut ws);
+    assert_eq!(
+        row(&page, "In2.Cu"),
+        json!({"layer": "In2.Cu", "name": "PWR", "type": "mixed", "enabled": true})
+    );
+    assert_eq!(row(&page, "B.Paste")["enabled"], true);
+    assert_eq!(
+        row(&page, "User.2"),
+        json!({"layer": "User.2", "name": "Notes", "type": "Off-board, back", "enabled": true})
+    );
+    assert_eq!(row(&page, "F.SilkS")["name"], "Top silk");
+    assert_eq!(page["user_defined_layers"], 2);
+    let layers = &ws.documents()[0].board.layers;
+    assert_eq!(
+        layers.layer_type(lf_board::PcbLayerId::IN1_CU),
+        lf_board::LayerType::Power,
+        "a row left out keeps its values"
+    );
+
+    // The same values again change nothing.
+    let r = set_layers(
+        &mut ws,
+        json!({"layers": [{"layer": "In2.Cu", "name": "PWR"}]}),
+    )
+    .unwrap();
+    assert_eq!(r["revision"], 1);
+
+    // Turning a user layer off drops its row, and the count follows.
+    set_layers(
+        &mut ws,
+        json!({"layers": [{"layer": "User.2", "enabled": false}]}),
+    )
+    .unwrap();
+    let page = layers_page(&mut ws);
+    assert_eq!(row(&page, "User.2"), Value::Null);
+    assert_eq!(page["user_defined_layers"], 1);
+
+    // `user_defined_layers` enables the first user layers, as `SetUserDefinedLayerCount` does.
+    set_layers(&mut ws, json!({"user_defined_layers": 3})).unwrap();
+    let page = layers_page(&mut ws);
+    assert_eq!(row(&page, "User.3")["enabled"], true);
+    assert_eq!(page["user_defined_layers"], 3);
+
+    execute(&mut ws, json!({"command": "undo"})).unwrap();
+    execute(&mut ws, json!({"command": "undo"})).unwrap();
+    execute(&mut ws, json!({"command": "undo"})).unwrap();
+    let page = layers_page(&mut ws);
+    assert_eq!(row(&page, "In2.Cu")["name"], "In2.Cu");
+    assert_eq!(row(&page, "User.2"), Value::Null);
+}
+
+#[test]
+fn the_layers_panel_s_checks_give_kicads_messages() {
+    let mut ws = inner("layers_checks");
+    let refused = |ws: &mut Workspace, fields: Value| -> String {
+        let e = set_layers(ws, fields).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+        e.message
+    };
+    let rename = |layer: &str, name: &str| json!({"layers": [{"layer": layer, "name": name}]});
+    assert_eq!(
+        refused(&mut ws, rename("In2.Cu", "")),
+        "board_editor_layers: In2.Cu: Layer names cannot be blank."
+    );
+    assert_eq!(
+        refused(&mut ws, rename("In2.Cu", "a/b")),
+        "board_editor_layers: In2.Cu: 'a/b' contains '/'. Forbidden characters are: \
+         *?\\/:\"<>|%"
+    );
+    assert_eq!(
+        refused(&mut ws, rename("In2.Cu", "signal")),
+        "board_editor_layers: In2.Cu: Layer name 'signal' is reserved."
+    );
+    assert_eq!(
+        refused(&mut ws, rename("In2.Cu", "GND")),
+        "board_editor_layers: In2.Cu: Layer name 'GND' already in use."
+    );
+    assert_eq!(
+        refused(
+            &mut ws,
+            json!({"layers": [{"layer": "F.CrtYd", "enabled": false}]})
+        ),
+        "board_editor_layers: F.CrtYd: This layer is required and cannot be disabled"
+    );
+    for count in [3, 0, 34, -2] {
+        let m = refused(&mut ws, json!({"copper_layers": count}));
+        assert!(m.contains("copper_layers"), "{m}");
+    }
+    for fields in [
+        json!({"layers": [{"layer": "In3.Cu", "name": "X"}]}),
+        json!({"layers": [{"layer": "In1.Cu", "enabled": false}]}),
+        json!({"layers": [{"layer": "F.SilkS", "type": "signal"}]}),
+        json!({"layers": [{"layer": "In1.Cu", "type": "Auxiliary"}]}),
+        json!({"layers": [{"layer": "User.1", "type": "signal"}]}),
+        json!({"layers": [{"layer": "Nope", "name": "X"}]}),
+        json!({"layers": [{"layer": "Rescue", "enabled": true}]}),
+        json!({"layers": [{"layer": "F.Fab"}, {"layer": "F.Fab"}]}),
+        json!({"layers": [{"layer": "F.Fab", "colour": "red"}]}),
+        json!({"user_defined_layers": 46}),
+        json!({"stackup": true}),
+    ] {
+        refused(&mut ws, fields);
+    }
+    assert_eq!(ws.documents()[0].revision(), 0, "a refusal changes nothing");
+}
+
+/// A footprint whose items sit on a removed layer keeps them, as KiCad does
+/// (`RemoveAllItemsOnLayer` skips a footprint's items); a board item there goes.
+#[test]
+fn footprints_keep_their_items_on_a_removed_layer() {
+    let mut ws = inner("layers_footprints");
+    let r = set_layers(
+        &mut ws,
+        json!({"layers": [{"layer": "F.Adhes", "enabled": false}]}),
+    )
+    .unwrap();
+    assert_eq!(r["removed"], json!([]));
+    assert_eq!(r["revision"], 1);
+    assert!(ids_on_board(&ws).contains(&"00000000-0000-4000-8000-000000000125".to_string()));
+    assert!(
+        !ws.documents()[0]
+            .board
+            .layers
+            .is_enabled(lf_board::PcbLayerId::F_ADHES)
+    );
+}

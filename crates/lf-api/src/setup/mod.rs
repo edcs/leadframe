@@ -10,6 +10,7 @@
 //! every page (finding it, checking the field names, copying the project's text variables into
 //! the board's properties as KiCad does when the dialog closes) is here.
 
+pub mod board_editor_layers;
 pub mod defaults;
 pub mod formatting;
 pub mod microvia_stacks;
@@ -64,6 +65,7 @@ const fn page<P: SetupPage>() -> Page {
 
 /// Every page offered, in the dialog's order.
 pub const PAGES: &[Page] = &[
+    page::<board_editor_layers::BoardEditorLayers>(),
     page::<defaults::Defaults>(),
     page::<formatting::Formatting>(),
     page::<text_variables::TextVariables>(),

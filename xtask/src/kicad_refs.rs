@@ -508,6 +508,9 @@ fn expand(api: &mut KicadApi, document: &Value, request: &Value) -> anyhow::Resu
         }
     } else if api.has_field(&kind, "document")? && !object.contains_key("document") {
         object.insert("document".into(), document.clone());
+    } else if api.has_field(&kind, "board")? && !object.contains_key("board") {
+        // A board request that names its board outright (`SetBoardEnabledLayers`).
+        object.insert("board".into(), document.clone());
     }
     // A request that names its project outright (`SetNetClassAssignments`, `SetNetClasses`)
     // gets the open board's.

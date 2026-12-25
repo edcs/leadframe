@@ -84,7 +84,7 @@ pub struct Commit {
     /// back with its chain and terminal pads.
     removed_nets: Vec<NetInfo>,
     /// The change to the board's setup and the project's settings, if any. The board's setup
-    /// changes after the items.
+    /// changes after the items, and before them in an undo or a revert.
     pub setup: Option<SetupChange>,
 }
 
@@ -456,8 +456,9 @@ fn needs_owner(item: &BoardItem) -> bool {
 ///
 /// The commit's `nets_renamed` are renamed and its `nets_added` go on the board's net list
 /// before the items change, and its `nets_removed` come off after them. The board's setup
-/// changes last, once the items have; its `before` is checked first with the items'. The
-/// project's settings are the caller's to change.
+/// changes last, once the items have; its `before` is checked first with the items'. (An undo
+/// or a revert, [`restore`], changes the setup first, mirroring it.) The project's settings are
+/// the caller's to change.
 pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
     apply_checked(board, commit, false)
 }
@@ -476,6 +477,17 @@ fn apply_checked(board: &mut Board, commit: &Commit, restoring: bool) -> Result<
         && board.setup() != with_board_symbols(board, before)
     {
         return Err(CommitError::StaleSetup);
+    }
+    // KiCad's layers panel removes the items on a dropped layer while the layer is still
+    // there, then changes the layers. A commit that puts a state back mirrors that: the layers
+    // come back first, then the items on them.
+    if restoring && let Some((before, after)) = board_setup {
+        board.set_setup(with_board_symbols(board, after));
+        if let Err(e) = apply_items(board, commit, restoring) {
+            board.set_setup(with_board_symbols(board, before));
+            return Err(e);
+        }
+        return Ok(());
     }
     apply_items(board, commit, restoring)?;
     if let Some((_, after)) = board_setup {

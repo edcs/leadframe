@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/board_stackup_manager/board_stackup.cpp (BOARD_STACKUP_ITEM, DIELECTRIC_PRMS, BOARD_STACKUP: constructors, BuildDefaultStackupList, BuildBoardThicknessFromStackup, IsPrmSpecified, GetLayerDistance, GetDrillDepth), pcbnew/board.cpp (BOARD::GetStackupOrDefault), pcbnew/board_stackup_manager/board_stackup.h, pcbnew/board_stackup_manager/stackup_predefined_prms.h @ 717864d
-// Deliberate differences: the stackup item's `m_LayerName` (never read or written by a board file), the protobuf serialisation and `SynchronizeWithBoard` aren't ported. A dielectric sub-layer's parameters live in `DielectricPrms` as in KiCad; the setters ignore an out-of-range sub-layer index as KiCad's do. `BuildDefaultStackupList` takes the layer table, board thickness and copper layer count that `BOARD_DESIGN_SETTINGS` would supply. The `_HKI` type names are stored untranslated, as KiCad stores them.
+// Ported from KiCad: pcbnew/board_stackup_manager/board_stackup.cpp (BOARD_STACKUP_ITEM, DIELECTRIC_PRMS, BOARD_STACKUP: constructors, BuildDefaultStackupList, SynchronizeWithBoard, BuildBoardThicknessFromStackup, IsPrmSpecified, GetLayerDistance, GetDrillDepth), pcbnew/board.cpp (BOARD::GetStackupOrDefault), pcbnew/board_stackup_manager/board_stackup.h, pcbnew/board_stackup_manager/stackup_predefined_prms.h @ 717864d
+// Deliberate differences: the stackup item's `m_LayerName` (never read or written by a board file) and the protobuf serialisation aren't ported. A dielectric sub-layer's parameters live in `DielectricPrms` as in KiCad; the setters ignore an out-of-range sub-layer index as KiCad's do. `BuildDefaultStackupList` takes the layer table, board thickness and copper layer count that `BOARD_DESIGN_SETTINGS` would supply. The `_HKI` type names are stored untranslated, as KiCad stores them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_geom::mm_to_iu;
@@ -529,6 +529,39 @@ impl BoardStackup {
         self.has_dielectric_constraints = source.has_dielectric_constraints;
         self.edge_plating = source.edge_plating;
         self.finish_type = source.finish_type.clone();
+    }
+}
+
+impl BoardStackup {
+    /// `BOARD_STACKUP::SynchronizeWithBoard`: the default stackup for `layers` and
+    /// `board_thickness`, each of its layers taking the values of the same layer here (a copper
+    /// or technical layer by its layer, a dielectric by its number) where there is one. The
+    /// other stackup settings stay. Gives whether a layer was added or removed.
+    pub fn synchronize_with_board(&mut self, layers: &LayerTable, board_thickness: i32) -> bool {
+        let mut stackup = BoardStackup::default();
+        stackup.items.clear();
+        stackup.build_default_stackup_list(layers, board_thickness, self);
+        let same_layer = |a: &BoardStackupItem, b: &BoardStackupItem| {
+            a.layer_id == b.layer_id
+                && (a.layer_id != PcbLayerId::UNDEFINED
+                    || a.dielectric_layer_id == b.dielectric_layer_id)
+        };
+        let mut change = self
+            .items
+            .iter()
+            .any(|current| !stackup.items.iter().any(|item| same_layer(current, item)));
+        for item in &mut stackup.items {
+            match self.items.iter().find(|initial| same_layer(item, initial)) {
+                Some(initial) => *item = initial.clone(),
+                None => change = true,
+            }
+        }
+        // `*this = stackup`, then the other settings from the board's own stackup, which
+        // `BuildDefaultStackupList` copied already; the thickness constraint flag is the new
+        // stackup's.
+        self.items = stackup.items;
+        self.has_thickness_constraints = stackup.has_thickness_constraints;
+        change
     }
 }
 
