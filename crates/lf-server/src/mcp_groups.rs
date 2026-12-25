@@ -366,7 +366,7 @@ mod tests {
             }
             assert!(group.description.chars().count() <= 600, "{}", group.name);
         }
-        assert_eq!(GROUPS.len(), 7);
+        assert_eq!(GROUPS.len(), 8);
     }
 
     #[test]

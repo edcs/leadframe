@@ -1315,12 +1315,22 @@ impl Document {
             nets: nets.added,
             nets_renamed: nets.renamed,
             nets_removed: nets.removed,
-            setup: setup.map(|s| SetupChanged {
-                board: s
-                    .board
-                    .as_ref()
-                    .map(|_| lf_pcb_io::write_board_header_transport(&self.board)),
-                project: s.project.as_ref().map(|(_, after)| (**after).clone()),
+            setup: setup.map(|s| {
+                // What the board reads from the project, which isn't the tree itself for a
+                // board with no project file whose settings are as they were read.
+                let (net_settings, text_variables) =
+                    crate::document::index_settings(self.project_view.as_ref());
+                let project = s.project.is_some();
+                SetupChanged {
+                    board: s
+                        .board
+                        .as_ref()
+                        .map(|_| lf_pcb_io::write_board_header_transport(&self.board)),
+                    project: s.project.as_ref().map(|(_, after)| (**after).clone()),
+                    text_variables: project.then_some(text_variables),
+                    net_settings: project
+                        .then(|| serde_json::to_value(&net_settings).unwrap_or_default()),
+                }
             }),
         };
         Ok((mutation, change_set))

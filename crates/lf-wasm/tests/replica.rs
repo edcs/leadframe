@@ -4,8 +4,10 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+
+use lf_board::net_settings::NetSettings;
 
 use lf_api::{ChangeSet, Command, Document, Envelope, Workspace};
 use lf_board::{BoardChild, BoardItem, ItemId, PcbLayerId};
@@ -2371,16 +2373,24 @@ fn an_emptied_group_loses_its_members_in_the_replica() {
 /// The project's text variables and net settings as the server reads them, as JSON for a
 /// snapshot.
 fn project_of(doc: &Document) -> (String, String) {
-    let settings = doc.project_settings().unwrap();
+    let (variables, net_settings) = read_from_project(doc);
     (
-        serde_json::to_string(&settings.text_variables).unwrap(),
-        serde_json::to_string(&settings.net_settings).unwrap(),
+        serde_json::to_string(&variables).unwrap(),
+        serde_json::to_string(&net_settings).unwrap(),
     )
 }
 
-#[test]
-fn the_replica_follows_board_setup_changes_and_their_undo() {
-    let mut pair = Pair::open("../lf-api/tests/fixtures", "nets.kicad_pcb");
+/// The text variables and net settings the server's board reads, as a snapshot gives them:
+/// none for a board with no project file.
+fn read_from_project(doc: &Document) -> (BTreeMap<String, String>, NetSettings) {
+    doc.project_settings().map_or_else(Default::default, |p| {
+        (p.text_variables.clone(), p.net_settings.clone())
+    })
+}
+
+/// A Board Setup change, its undo and its redo reach the replica: after each, it reads the
+/// same text variables, net settings and board setup as the server.
+fn replica_follows_setup(mut pair: Pair, first: &[(&str, &str)]) {
     let doc = pair.doc();
     let (text, nets) = snapshot_of(&doc.board);
     let (variables, net_settings) = project_of(doc);
@@ -2389,15 +2399,15 @@ fn the_replica_follows_board_setup_changes_and_their_undo() {
         .load_snapshot(&text, revision, &variables, &net_settings, &nets)
         .unwrap();
     let agree = |pair: &Pair, what: &str| {
-        let server = pair.doc().project_settings().unwrap();
+        let (variables, net_settings) = read_from_project(pair.doc());
         assert_eq!(
             pair.replica.text_variables(),
-            &server.text_variables,
+            &variables,
             "{what}: the text variables"
         );
         assert_eq!(
             pair.replica.net_settings(),
-            &server.net_settings,
+            &net_settings,
             "{what}: the net settings"
         );
         // As a snapshot gives it: the replica text names a layer as the current format does.
@@ -2410,6 +2420,11 @@ fn the_replica_follows_board_setup_changes_and_their_undo() {
         pair.assert_agree(what);
     };
     agree(&pair, "the snapshot");
+    let first: BTreeMap<String, String> = first
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    assert_eq!(pair.replica.text_variables(), &first);
     let command: Command = serde_json::from_value(json!({
         "command": "set_board_setup", "page": "text_variables",
         "fields": {"variables": [{"name": "REV", "value": "A"}]}
@@ -2437,7 +2452,7 @@ fn the_replica_follows_board_setup_changes_and_their_undo() {
             .apply_change_set(&serde_json::to_string(&set).unwrap())
             .unwrap()
     );
-    assert!(pair.replica.text_variables().is_empty());
+    assert_eq!(pair.replica.text_variables(), &first);
     agree(&pair, "after the undo");
     let set = pair.run(Command::Redo).unwrap();
     assert!(
@@ -2446,6 +2461,47 @@ fn the_replica_follows_board_setup_changes_and_their_undo() {
             .unwrap()
     );
     agree(&pair, "after the redo");
+}
+
+#[test]
+fn the_replica_follows_board_setup_changes_and_their_undo() {
+    replica_follows_setup(
+        Pair::open("../lf-api/tests/fixtures", "nets.kicad_pcb"),
+        &[],
+    );
+}
+
+/// A copy of the nets fixture's board in its own folder, with `pro` as a legacy `.pro` beside it
+/// when given, and no `.kicad_pro`.
+fn without_project(name: &str, pro: Option<&str>) -> Pair {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("replica-setup")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lf-api/tests/fixtures");
+    std::fs::copy(fixtures.join("nets.kicad_pcb"), dir.join("nets.kicad_pcb")).unwrap();
+    if let Some(pro) = pro {
+        std::fs::write(dir.join("nets.pro"), pro).unwrap();
+    }
+    Pair::open(dir.to_str().unwrap(), "nets.kicad_pcb")
+}
+
+/// With no project file, the undo puts back what the board read when it opened (nothing),
+/// not KiCad's default project, and the replica follows that.
+#[test]
+fn the_replica_follows_board_setup_on_a_board_with_no_project() {
+    replica_follows_setup(without_project("none", None), &[]);
+}
+
+/// A legacy `.pro`'s text variables are read by the board until the project changes, and again
+/// after the undo.
+#[test]
+fn the_replica_follows_board_setup_on_a_board_with_a_legacy_project() {
+    replica_follows_setup(
+        without_project("legacy", Some("[text_variables]\n1=BOARD:Mine\n")),
+        &[("BOARD", "Mine")],
+    );
 }
 
 /// A change set with a board header that can't be read leaves the replica as it was, stale.

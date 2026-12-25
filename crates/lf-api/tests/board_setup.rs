@@ -310,6 +310,41 @@ fn a_board_without_a_project_gets_one_on_the_first_save_after_a_project_change()
     assert!(board.contains("(property \"REV\" \"A\")"), "{board}");
 }
 
+/// A legacy `.pro`'s text variables move into the project as the board opens, as KiCad's
+/// migration moves them: the page lists them, a change keeps them unless the grid drops them,
+/// and a save writes a project only once a setting changed.
+#[test]
+fn a_legacy_project_s_variables_are_the_page_s() {
+    let (_, dir) = opened("empty", "legacy_pro");
+    std::fs::write(dir.join("empty.pro"), "[text_variables]\n1=BOARD:Mine\n").unwrap();
+    // Opened again, with the `.pro` beside it.
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "empty.kicad_pcb"}),
+    );
+    assert_eq!(
+        variables(&mut ws),
+        json!([{"name": "BOARD", "value": "Mine"}])
+    );
+    let project = dir.join("empty.kicad_pro");
+    let saved = ok(&mut ws, json!({"command": "save"}));
+    assert!(saved.get("project_path").is_none(), "{saved}");
+    assert!(
+        !project.exists(),
+        "the migrated project is the project as loaded"
+    );
+
+    set_variables(
+        &mut ws,
+        json!([{"name": "BOARD", "value": "Mine"}, {"name": "REV", "value": "A"}]),
+    )
+    .unwrap();
+    ok(&mut ws, json!({"command": "save"}));
+    let tree: Value = serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    assert_eq!(tree["text_variables"], json!({"BOARD": "Mine", "REV": "A"}));
+}
+
 #[test]
 fn set_board_setup_goes_in_a_batch_as_one_step() {
     let (mut ws, _) = opened("empty-styled", "batch");

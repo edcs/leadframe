@@ -820,10 +820,20 @@ pub struct SetupChanged {
     /// design settings and properties. Left out when the board's setup didn't change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
-    /// The project's whole settings tree, as the `.kicad_pro` holds it. A client takes its
-    /// `text_variables` and `net_settings`. Left out when the project didn't change.
+    /// The project's whole settings tree, as the `.kicad_pro` holds it, or KiCad's default
+    /// project for a board with no project file. Left out when the project didn't change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<serde_json::Value>,
+    /// The text variables the board reads now, as a snapshot gives them: the project's, except
+    /// for a board with no project file whose project is as it was read, which reads only a
+    /// legacy `.pro`'s. Left out when the project didn't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_variables: Option<BTreeMap<String, String>>,
+    /// The net classes and assignments the board reads now, as a snapshot gives them, in the
+    /// `.kicad_pro`'s `net_settings` form; empty for a board with no project file whose project
+    /// is as it was read. Left out when the project didn't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_settings: Option<serde_json::Value>,
 }
 
 /// The result of `get_board_setup`: one page of Board Setup.

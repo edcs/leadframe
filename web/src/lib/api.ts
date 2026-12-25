@@ -4766,9 +4766,17 @@ export type SetupChanged = {
    */
   board?: string | null;
   /**
-   * The project's whole settings tree, as the `.kicad_pro` holds it. A client takes its `text_variables` and `net_settings`. Left out when the project didn't change.
+   * The net classes and assignments the board reads now, as a snapshot gives them, in the `.kicad_pro`'s `net_settings` form; empty for a board with no project file whose project is as it was read. Left out when the project didn't change.
+   */
+  net_settings?: unknown;
+  /**
+   * The project's whole settings tree, as the `.kicad_pro` holds it, or KiCad's default project for a board with no project file. Left out when the project didn't change.
    */
   project?: unknown;
+  /**
+   * The text variables the board reads now, as a snapshot gives them: the project's, except for a board with no project file whose project is as it was read, which reads only a legacy `.pro`'s. Left out when the project didn't change.
+   */
+  text_variables?: Record<string, unknown> | null;
 };
 
 /**

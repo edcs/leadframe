@@ -786,8 +786,16 @@ fn read_project(path: &Path) -> Result<ReadProject, ApiError> {
     let legacy = std::fs::read_to_string(path.with_extension("pro"))
         .ok()
         .map(|text| lf_pcb_io::parse_legacy_project(&text));
+    let mut project = ProjectFile::new(&name);
+    // `PROJECT_FILE::MigrateFromLegacy`: the legacy `.pro`'s text variables move into the
+    // project, which is then the project as loaded: a save writes it only once a setting
+    // changes.
+    if let Some(legacy) = legacy.as_ref().filter(|l| !l.text_variables.is_empty()) {
+        project.settings_mut()["text_variables"] = serde_json::json!(legacy.text_variables);
+        project.saved();
+    }
     Ok(ReadProject {
-        project: ProjectFile::new(&name),
+        project,
         on_disk: None,
         view: legacy,
     })
@@ -812,7 +820,9 @@ fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, ApiError> {
 }
 
 /// The project's net settings and text variables, as the query index takes them.
-fn index_settings(project: Option<&ProjectSettings>) -> (NetSettings, BTreeMap<String, String>) {
+pub(crate) fn index_settings(
+    project: Option<&ProjectSettings>,
+) -> (NetSettings, BTreeMap<String, String>) {
     project.map_or_else(Default::default, |p| {
         (p.net_settings.clone(), p.text_variables.clone())
     })

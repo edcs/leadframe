@@ -61,13 +61,18 @@ pub struct ChangeSet {
 }
 
 /// What a change set says of a change to Board Setup: the board's header sections as replica
-/// text, and the project's whole settings tree, each when it changed.
+/// text, and the project's whole settings tree with the text variables and net settings the
+/// board reads from it, each when it changed.
 #[derive(Debug, Deserialize)]
 pub struct SetupChanged {
     #[serde(default)]
     pub board: Option<String>,
     #[serde(default)]
     pub project: Option<serde_json::Value>,
+    #[serde(default)]
+    pub text_variables: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub net_settings: Option<serde_json::Value>,
 }
 
 /// One changed top-level item.
@@ -472,8 +477,8 @@ impl Replica {
 
     /// Applies a change set: every item it lists is replaced, whole, by the text it carries,
     /// or removed. A change to Board Setup comes first: the board takes the layers, design
-    /// settings and properties of the header text, and the project's text variables and net
-    /// settings come from its tree; a change to the board's setup builds the engine and the
+    /// settings and properties of the header text, and the text variables and net settings the
+    /// board reads from the project are the set's; a change to the board's setup builds the engine and the
     /// scene again. The connectivity follows it, without spreading nets: the set carries every
     /// item whose net the server changed. Gives `false`, and changes nothing, when the set
     /// isn't newer than the board. A preview that moves a listed item ends first: its copies
@@ -507,7 +512,7 @@ impl Replica {
             }
             None => None,
         };
-        let project = match setup.and_then(|s| s.project.as_ref()).map(project_settings) {
+        let project = match setup.filter(|s| s.project.is_some()).map(project_settings) {
             Some(Ok(project)) => Some(project),
             Some(Err(e)) => {
                 self.stale = true;
@@ -1156,17 +1161,26 @@ fn finite(values: &[f64]) -> Result<(), String> {
     }
 }
 
-/// The text variables and net settings of a project's whole settings tree.
+/// The text variables and net settings the board reads after a change to the project: the
+/// ones the set gives, or, from a server that gives only the tree, the tree's.
 fn project_settings(
-    tree: &serde_json::Value,
+    setup: &SetupChanged,
 ) -> Result<(BTreeMap<String, String>, NetSettings), String> {
-    let variables = match tree.get("text_variables") {
-        None => BTreeMap::new(),
-        Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
-            format!("the project's text variables must be an object of strings: {e}")
-        })?,
+    let tree = setup.project.as_ref();
+    let variables = match &setup.text_variables {
+        Some(variables) => variables.clone(),
+        None => match tree.and_then(|t| t.get("text_variables")) {
+            None => BTreeMap::new(),
+            Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                format!("the project's text variables must be an object of strings: {e}")
+            })?,
+        },
     };
-    let net_settings = match tree.get("net_settings") {
+    let net_settings = match setup
+        .net_settings
+        .as_ref()
+        .or_else(|| tree.and_then(|t| t.get("net_settings")))
+    {
         None => NetSettings::default(),
         Some(v) => serde_json::from_value(v.clone())
             .map_err(|e| format!("the project's net settings must be an object: {e}"))?,
