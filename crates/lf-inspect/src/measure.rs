@@ -22,6 +22,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use lf_board::effective_shape::net_class_drills;
 use lf_board::pad_shape::{effective_hole_shape, round_rect_radius, shape_pos};
 use lf_board::padstack::PadShape;
 use lf_board::{
@@ -424,10 +425,9 @@ impl<'a> Ctx<'a> {
                     Some(_) => Vec::new(),
                     None => LayerSet(layers.0 & LayerSet::all_cu_mask().0).seq(),
                 };
-                // As the renderer reads it: the default net class gives a via without its own
-                // drill its drill.
-                let netclass = &self.board.design_settings.net_settings.default_netclass;
-                let drill = via.drill_value((netclass.via_drill, netclass.microvia_drill));
+                // As the renderer reads it: the net's class gives a via without its own drill
+                // its drill.
+                let drill = via.drill_value(net_class_drills(self.board, via.net.as_deref()));
                 let has_copper = self.flashing.via_copper(id, via);
                 let mut prims = Vec::new();
                 for l in layers {

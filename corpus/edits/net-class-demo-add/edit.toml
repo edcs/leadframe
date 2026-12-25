@@ -1,0 +1,22 @@
+# Board Setup's Net Classes page gains a class, Fast, on the complex hierarchy demo, whose
+# version 3 project has the classes Default and power (priority 0) and five patterns. KiCad's
+# API adds it (`SetNetClasses`, merged, at priority 1, below power's row) and the next save
+# writes the project, migrated. Leadframe adds its row between power's and the Default class's.
+source = "vendor/kicad/demos/complex_hierarchy/complex_hierarchy.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.SetNetClasses"
+merge_mode = "MMM_MERGE"
+
+[[kicad.net_classes]]
+name = "Fast"
+priority = 1
+board = { clearance = { value_nm = 150000 }, track_width = { value_nm = 250000 } }
+
+[[leadframe]]
+command = "set_board_setup"
+page = "net_classes"
+fields = { classes = [{ name = "power" }, { name = "Fast", clearance = 0.15, track_width = 0.25 }, { name = "Default" }] }

@@ -6,10 +6,10 @@
 
 use serde_json::{Value, json};
 
-use crate::bus::convert_to_new_overbar_notation;
 use crate::drc::Exclusion;
 use crate::json::{self, get_int};
 use crate::lambdas::visibility_name;
+use lf_board::net_bus::convert_to_new_overbar_notation;
 
 /// A migration step: `false` when it fails.
 type Step = fn(&mut Value) -> bool;

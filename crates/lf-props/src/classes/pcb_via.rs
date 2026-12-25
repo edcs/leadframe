@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_track.cpp (TRACK_VIA_DESC: the PCB_VIA part with its validators, PCB_VIA::ValidateViaParameters, SetTopLayer, SetBottomLayer, TopLayer, BottomLayer, the tenting, covering, plugging, capping and filling accessors, SanitizeLayers), pcbnew/pcb_track.h (PCB_VIA::SetViaType, SetFrontWidth, GetFrontWidth, SetDrill, SetIsNotFree, GetIsNotFree, the post-machining accessors) @ 717864d
-// Deliberate differences: A validator's refusal is the setter's `BadValue`, with KiCad's message. The net class's drill is the board's default class's (see `Via::drill_value`). A post-machining mode the file leaves unknown reads as unset. The backdrill properties are shared with pads (see backdrill.rs), and `Bottom Backdrill Must-Cut` and `Top Backdrill Must-Cut` don't take `null`.
+// Deliberate differences: A validator's refusal is the setter's `BadValue`, with KiCad's message. The net class's drill is the via's net's effective class's, from the project's classes once the board has them (see `net_class_drills`). A post-machining mode the file leaves unknown reads as unset. The backdrill properties are shared with pads (see backdrill.rs), and `Bottom Backdrill Must-Cut` and `Top Backdrill Must-Cut` don't take `null`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `PCB_VIA`'s properties, and the via table.
@@ -43,10 +43,12 @@ fn read(item: &BoardItem, f: impl FnOnce(&Via) -> PropValue) -> PropValue {
     via(item).map_or(PropValue::Unset, f)
 }
 
-/// `PCB_VIA::GetDrillValue`, with the board's default net class.
+/// `PCB_VIA::GetDrillValue`, with the via's net's effective class.
 fn drill_value(board: &Board, via: &Via) -> i32 {
-    let class = &board.design_settings.net_settings.default_netclass;
-    via.drill_value((class.via_drill, class.microvia_drill))
+    via.drill_value(lf_board::effective_shape::net_class_drills(
+        board,
+        via.net.as_deref(),
+    ))
 }
 
 /// A layer as the validators pass it: none when it is undefined.

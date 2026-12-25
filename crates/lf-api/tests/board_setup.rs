@@ -391,3 +391,346 @@ fn set_board_setup_goes_in_a_batch_as_one_step() {
     assert_eq!(variables(&mut ws), json!([]));
     assert!(ws.documents()[0].board.properties.is_empty());
 }
+
+// ---------------------------------------------------------------------------------------------
+// The net classes page
+
+/// A fresh copy of a KiCad demo board and its project, opened.
+fn opened_demo(demo: &str, stem: &str, name: &str) -> (Workspace, PathBuf) {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos")
+        .join(demo);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-board-setup")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        let file = format!("{stem}.{ext}");
+        std::fs::copy(src.join(&file), dir.join(&file)).unwrap();
+    }
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": format!("{stem}.kicad_pcb")}),
+    );
+    (ws, dir)
+}
+
+fn hierarchy(name: &str) -> (Workspace, PathBuf) {
+    opened_demo("complex_hierarchy", "complex_hierarchy", name)
+}
+
+fn net_classes(ws: &mut Workspace) -> Value {
+    ok(
+        ws,
+        json!({"command": "get_board_setup", "page": "net_classes"}),
+    )["fields"]
+        .clone()
+}
+
+fn set_net_classes(ws: &mut Workspace, fields: Value) -> Result<Value, ApiError> {
+    run(
+        ws,
+        json!({"command": "set_board_setup", "page": "net_classes", "fields": fields}),
+    )
+}
+
+/// The `list_nets` entry of one net.
+fn net_entry(ws: &mut Workspace, net: &str) -> Value {
+    ok(ws, json!({"command": "list_nets", "net": net}))["nets"][0].clone()
+}
+
+fn property(ws: &mut Workspace, id: &str, name: &str) -> String {
+    let detail = ok(ws, json!({"command": "get_item", "id": id}));
+    detail["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .unwrap_or_else(|| panic!("no property {name}: {detail}"))["value"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// A version 3 project's classes, as KiCad reads them: the panel's rows, by priority with the
+/// Default class last, its patterns in order, and no explicit assignments.
+#[test]
+fn the_page_lists_a_version_3_project_s_classes_as_the_panel_does() {
+    let (mut ws, _) = hierarchy("hierarchy_rows");
+    let fields = net_classes(&mut ws);
+    let classes = fields["classes"].as_array().unwrap();
+    assert_eq!(classes.len(), 2, "{fields}");
+    assert_eq!(
+        classes[0],
+        json!({
+            "name": "power", "clearance": 0.3, "track_width": 0.6, "via_size": 1.651,
+            "via_hole": 0.6, "microvia_size": 0.508, "microvia_hole": 0.2032,
+            "dp_width": 0.4, "dp_gap": 0.35, "tuning_profile": "",
+            "pcb_color": "rgba(0, 0, 0, 0.000)", "wire_thickness": 0.1524,
+            "bus_thickness": 0.3048, "color": "rgba(0, 0, 0, 0.000)", "line_style": "Solid"
+        })
+    );
+    assert_eq!(classes[1]["name"], "Default");
+    assert_eq!(classes[1]["track_width"], 0.4);
+    assert_eq!(
+        fields["patterns"][2],
+        json!({"pattern": "GND", "net_class": "power"})
+    );
+    assert_eq!(fields["patterns"].as_array().unwrap().len(), 5);
+    assert_eq!(fields["assignments"], json!({}));
+    assert_eq!(fields["net_colors"], json!({}));
+    assert_eq!(net_entry(&mut ws, "GND")["classes"], json!(["power"]));
+}
+
+#[test]
+fn a_class_a_pattern_an_assignment_and_a_net_colour_reach_list_nets() {
+    let (mut ws, dir) = hierarchy("hierarchy_edit");
+    let (r, set) = execute(
+        &mut ws,
+        json!({"command": "set_board_setup", "page": "net_classes", "fields": {
+            "classes": [
+                {"name": "Fast", "clearance": 0.15, "track_width": 0.3,
+                 "pcb_color": "rgb(255, 0, 0)"},
+                {"name": "power"},
+                {"name": "Default"}
+            ],
+            "patterns": [
+                {"pattern": "GND", "net_class": "power"},
+                {"pattern": "^/ampli_ht_.*/PIEZO_IN$", "net_class": "Fast"}
+            ],
+            "assignments": {"HT": ["Fast"]},
+            "net_colors": {"GND": "#00ff00"}
+        }}),
+    )
+    .unwrap();
+    assert_eq!(r["revision"], 1);
+    let fields = net_classes(&mut ws);
+    let names: Vec<&str> = fields["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Fast", "power", "Default"]);
+    // A row given only by name keeps its class's values.
+    assert_eq!(fields["classes"][1]["track_width"], 0.6);
+    assert_eq!(fields["classes"][0]["via_size"], Value::Null);
+    assert_eq!(fields["net_colors"], json!({"GND": "rgb(0, 255, 0)"}));
+    assert_eq!(fields["assignments"], json!({"HT": ["Fast"]}));
+
+    let piezo = net_entry(&mut ws, "/ampli_ht_vertical/PIEZO_IN");
+    assert_eq!(piezo["classes"], json!(["Fast", "Default"]));
+    assert_eq!(piezo["class_color"], "rgb(255, 0, 0)");
+    assert_eq!(piezo["color"], Value::Null);
+    let gnd = net_entry(&mut ws, "GND");
+    assert_eq!(gnd["classes"], json!(["power"]));
+    assert_eq!(gnd["color"], "rgb(0, 255, 0)");
+    assert_eq!(gnd["class_color"], Value::Null);
+    // HT lost its pattern: only its assignment gives it a class now.
+    assert_eq!(
+        net_entry(&mut ws, "HT")["classes"],
+        json!(["Fast", "Default"])
+    );
+
+    // The change set carries the net settings the browser reads.
+    let setup = set.unwrap().setup.unwrap();
+    let nets = setup.net_settings.unwrap();
+    assert_eq!(nets["net_colors"], json!({"GND": "rgb(0, 255, 0)"}));
+
+    // Saved, the project holds KiCad's form: classes by name after Default, priorities from
+    // the rows.
+    ok(&mut ws, json!({"command": "save"}));
+    let tree: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("complex_hierarchy.kicad_pro")).unwrap(),
+    )
+    .unwrap();
+    let classes = &tree["net_settings"]["classes"];
+    assert_eq!(classes[0]["name"], "Default");
+    assert_eq!(classes[1]["name"], "Fast");
+    assert_eq!(classes[1]["priority"], 0);
+    assert_eq!(classes[1]["pcb_color"], "rgb(255, 0, 0)");
+    assert_eq!(classes[2]["name"], "power");
+    assert_eq!(classes[2]["priority"], 1);
+    assert_eq!(
+        tree["net_settings"]["netclass_assignments"],
+        json!({"HT": ["Fast"]})
+    );
+
+    // Undo puts every net back.
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(net_entry(&mut ws, "HT")["classes"], json!(["power"]));
+    assert_eq!(net_entry(&mut ws, "GND")["color"], Value::Null);
+}
+
+#[test]
+fn the_panel_s_checks_give_kicad_s_messages() {
+    let (mut ws, _) = hierarchy("hierarchy_checks");
+    let before = net_classes(&mut ws);
+    let refused = |ws: &mut Workspace, fields: Value| {
+        let e = set_net_classes(ws, fields).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument);
+        e.message
+    };
+    let m = refused(
+        &mut ws,
+        json!({"classes": [{"name": "  "}, {"name": "Default"}]}),
+    );
+    assert!(m.contains("Netclass must have a name."), "{m}");
+    let m = refused(
+        &mut ws,
+        json!({"classes": [{"name": "Power"}, {"name": "power"}, {"name": "Default"}]}),
+    );
+    assert!(m.contains("Netclass name already in use."), "{m}");
+    let m = refused(&mut ws, json!({"classes": [{"name": "power"}]}));
+    assert!(m.contains("The default net class is required."), "{m}");
+    let m = refused(
+        &mut ws,
+        json!({"classes": [{"name": "power", "clearance": 600}, {"name": "Default"}]}),
+    );
+    assert!(
+        m.contains("Clearance was too large.  It has been clipped to 500 mm."),
+        "{m}"
+    );
+    let m = refused(
+        &mut ws,
+        json!({"patterns": [{"pattern": "GND", "net_class": "Ghost"}]}),
+    );
+    assert!(
+        m.contains("unknown netclass 'Ghost' in pattern assignment"),
+        "{m}"
+    );
+    let m = refused(&mut ws, json!({"assignments": {"GND": ["Ghost"]}}));
+    assert!(
+        m.contains("unknown netclass 'Ghost' in net assignment"),
+        "{m}"
+    );
+    let m = refused(
+        &mut ws,
+        json!({"classes": [{"name": "Default", "pcb_color": "rgb(255, 0, 0)"}]}),
+    );
+    assert!(m.contains("Default"), "{m}");
+    let m = refused(
+        &mut ws,
+        json!({"classes": [{"name": "Default", "track_width": null}]}),
+    );
+    assert!(m.contains("Default"), "{m}");
+    let m = refused(&mut ws, json!({"net_colors": {"GND": "greenish"}}));
+    assert!(m.contains("greenish"), "{m}");
+    // Nothing changed.
+    assert_eq!(net_classes(&mut ws), before);
+
+    // Removing a class moves its patterns to Default, as the panel's delete does.
+    set_net_classes(&mut ws, json!({"classes": [{"name": "Default"}]})).unwrap();
+    let fields = net_classes(&mut ws);
+    assert_eq!(fields["patterns"][0]["net_class"], "Default");
+}
+
+/// Review: a net in an explicit assignment and two patterns takes each value from the
+/// highest-priority class that sets it, and a new track on it takes the composite's width.
+#[test]
+fn a_new_track_takes_its_net_s_composite_width() {
+    let (mut ws, _) = hierarchy("hierarchy_composite");
+    set_net_classes(
+        &mut ws,
+        json!({
+            "classes": [
+                {"name": "Wide", "track_width": 0.8},
+                {"name": "Fast", "clearance": 0.15},
+                {"name": "Supply", "track_width": 0.5, "clearance": 0.3},
+                {"name": "power"},
+                {"name": "Default"}
+            ],
+            "patterns": [
+                {"pattern": "H*", "net_class": "Wide"},
+                {"pattern": "^HT$", "net_class": "Fast"}
+            ],
+            "assignments": {"HT": ["Supply"]}
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        net_entry(&mut ws, "HT")["classes"],
+        json!(["Wide", "Fast", "Supply", "Default"])
+    );
+    let added = ok(
+        &mut ws,
+        json!({"command": "add_items", "items": [{"kind": "track", "properties": {
+            "Start X": 10, "Start Y": 10, "End X": 20, "End Y": 10, "Net": "HT"}}]}),
+    );
+    let id = added["added"][0].as_str().unwrap().to_string();
+    assert_eq!(property(&mut ws, &id, "Width"), "0.8");
+    // A track with no net takes the Default class's width.
+    let added = ok(
+        &mut ws,
+        json!({"command": "add_items", "items": [{"kind": "track", "properties": {
+            "Start X": 10, "Start Y": 20, "End X": 20, "End Y": 20}}]}),
+    );
+    let id = added["added"][0].as_str().unwrap().to_string();
+    assert_eq!(property(&mut ws, &id, "Width"), "0.4");
+}
+
+/// A via with no drill of its own takes its net's class's drill, from the project.
+#[test]
+fn a_via_without_a_drill_takes_the_drill_of_a_class_only_the_project_holds() {
+    let (mut ws, _) = hierarchy("hierarchy_via_drill");
+    let added = ok(
+        &mut ws,
+        json!({"command": "add_items", "items": [{"sexpr":
+            "(via (at 10 10) (size 1.2) (layers \"F.Cu\" \"B.Cu\") (net \"HT\") \
+             (uuid \"5b1c0e4e-0a7d-4b8e-9d1f-2c3b4a5d6e7f\"))"}]}),
+    );
+    let id = added["added"][0].as_str().unwrap().to_string();
+    // HT is in `power`, whose via hole is 0.6 mm.
+    assert_eq!(property(&mut ws, &id, "Hole"), "0.6");
+    set_net_classes(
+        &mut ws,
+        json!({
+            "classes": [{"name": "Big", "via_hole": 0.9}, {"name": "power"}, {"name": "Default"}],
+            "patterns": [{"pattern": "HT", "net_class": "Big"}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(property(&mut ws, &id, "Hole"), "0.9");
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(property(&mut ws, &id, "Hole"), "0.6");
+}
+
+/// A class's clearance reaches the zone fills: those of its nets and those near their copper
+/// go stale, as an edit of that copper leaves them. A colour reaches none.
+#[test]
+fn a_clearance_change_leaves_the_zones_near_its_nets_stale() {
+    let (mut ws, _) = hierarchy("hierarchy_zones");
+    let zones_of = |ws: &Workspace, net: &str| -> Vec<lf_board::ItemId> {
+        let board = &ws.documents()[0].board;
+        board
+            .children
+            .iter()
+            .filter_map(|c| match c {
+                lf_board::BoardChild::Item(id) => match board.item(id) {
+                    Some(lf_board::BoardItem::Zone(z)) if z.net.as_deref() == Some(net) => {
+                        Some(*id)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    let ht = zones_of(&ws, "HT");
+    assert!(!ht.is_empty());
+    set_net_classes(
+        &mut ws,
+        json!({"classes": [{"name": "power", "pcb_color": "rgb(0, 0, 255)"}, {"name": "Default"}]}),
+    )
+    .unwrap();
+    assert!(ws.documents()[0].stale_zones.is_empty());
+    set_net_classes(
+        &mut ws,
+        json!({"classes": [{"name": "power", "clearance": 0.5}, {"name": "Default"}]}),
+    )
+    .unwrap();
+    let stale = &ws.documents()[0].stale_zones;
+    assert!(ht.iter().all(|z| stale.contains(z)), "{stale:?}");
+}

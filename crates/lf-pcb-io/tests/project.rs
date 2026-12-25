@@ -128,9 +128,9 @@ fn reads_pic_programmer_project() {
         ]
     );
     assert!(settings.assignments.is_empty());
-    assert_eq!(settings.effective_classes("GND"), ["POWER"]);
-    assert_eq!(settings.effective_classes("VCC"), ["POWER"]);
-    assert_eq!(settings.effective_classes("/other"), ["Default"]);
+    assert_eq!(settings.effective_class("GND").constituents, ["POWER"]);
+    assert_eq!(settings.effective_class("VCC").constituents, ["POWER"]);
+    assert_eq!(settings.effective_class("/other").constituents, ["Default"]);
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn reads_assignments_given_as_a_list() {
     let project =
         read_project(&demo("royalblue54L_feather/RoyalBlue54L-Feather.kicad_pro")).unwrap();
     assert_eq!(
-        project.net_settings.effective_classes("/USB/D+")[0],
+        project.net_settings.effective_class("/USB/D+").constituents[0],
         "USB_DIFF"
     );
 }

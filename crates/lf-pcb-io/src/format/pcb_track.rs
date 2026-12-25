@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_TRACK* ), isDefaultTeardropParameters, formatTeardropParameters), common/io/kicad/kicad_io_utils.cpp (FormatBool, FormatOptBool) @ 717864d
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Without a board (an item on its own, as on the clipboard) a via is written as if the board had the full 32 copper layers, where KiCad refuses a via with no parent. The via's drill from the net class reads the board's default class. Text for a replica (`write_board_transport`) writes a via with no drill of its own without one, and its zone-layer overrides as `(transport_zone_layers ...)` in place of `zone_layer_connections`; a save writes neither.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Without a board (an item on its own, as on the clipboard) a via is written as if the board had the full 32 copper layers, where KiCad refuses a via with no parent. The via's drill from the net class reads the via's net's effective class (`net_class_drills`). Text for a replica (`write_board_transport`) writes a via with no drill of its own without one, and its zone-layer overrides as `(transport_zone_layers ...)` in place of `zone_layer_connections`; a save writes neither.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `segment`, `arc` and `via`.
@@ -262,11 +262,10 @@ pub(crate) fn format_via(via: &Via, board: Option<&Board>) -> Node {
         let drill = if via.drill() != UNDEFINED_DRILL_DIAMETER {
             via.drill()
         } else {
-            let class = board.map(|b| &b.design_settings.net_settings.default_netclass);
-            via.drill_value((
-                class.and_then(|c| c.via_drill),
-                class.and_then(|c| c.microvia_drill),
-            ))
+            let drills = board.map_or((None, None), |b| {
+                lf_board::effective_shape::net_class_drills(b, via.net.as_deref())
+            });
+            via.drill_value(drills)
         };
         items.push(list("drill", vec![num(drill)]));
     }

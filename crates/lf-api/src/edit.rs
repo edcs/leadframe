@@ -8,7 +8,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lf_board::eda_text::is_stroke_font_name;
+use lf_board::effective_shape::board_net_settings;
 use lf_board::footprint_defaults::ItemStyles;
+use lf_board::net_settings::CompiledNetSettings;
 use lf_board::padstack::is_back_layer;
 use lf_board::{
     Arc, Board, BoardChild, BoardItem, EdaText, Footprint, GeneratorKind, HorizAlign, ItemId, Kiid,
@@ -588,9 +590,27 @@ pub struct NewItemDefaults {
     pub dimension_text_position: i32,
     /// `m_DimensionKeepTextAligned`.
     pub dimension_keep_text_aligned: bool,
+    /// The project's net classes, for the width a track on a net takes.
+    pub nets: CompiledNetSettings,
+    /// `m_TrackMinWidth`.
+    pub min_track_width: i32,
 }
 
 impl NewItemDefaults {
+    /// The width the router gives a track on `net` (`PNS_KICAD_IFACE_BASE::ImportSizes` with
+    /// the net class's width in use): the net's effective class's track width, but no less
+    /// than the board's minimum. A track on no net takes the current track width.
+    pub fn track_width_on(&self, net: Option<&str>) -> i32 {
+        match net.filter(|n| !n.is_empty()) {
+            Some(net) => self
+                .nets
+                .effective_class(net)
+                .track_width
+                .max(self.min_track_width),
+            None => self.track_width,
+        }
+    }
+
     /// The defaults of a board and its project. With no size picked in the toolbar (the
     /// headless index 0), the current track width and via size are the default net class's
     /// (`GetCurrentTrackWidth`, `GetCurrentViaSize`, `GetCurrentViaDrill`), the project's when
@@ -598,9 +618,14 @@ impl NewItemDefaults {
     /// text styles are the project's `board.design_settings.defaults`, and the board's own
     /// (the `BOARD_DESIGN_SETTINGS` constructor's, or a legacy file's `setup`) for any it lacks.
     pub fn of(board: &Board, project: Option<&ProjectSettings>) -> NewItemDefaults {
-        let class: &NetClass = project
-            .and_then(|p| p.net_settings.classes.iter().find(|c| c.is_default()))
-            .unwrap_or(&board.design_settings.net_settings.default_netclass);
+        let nets = match project {
+            Some(p) => CompiledNetSettings::new(p.net_settings.clone()),
+            None => CompiledNetSettings::new(board_net_settings(board)),
+        };
+        let class: &NetClass = match project {
+            Some(p) => p.net_settings.default_netclass(),
+            None => &board.design_settings.net_settings.default_netclass,
+        };
         // `DEFAULT_TRACK_WIDTH`, `DEFAULT_VIA_DIAMETER` and `DEFAULT_VIA_DRILL` in netclass.cpp.
         let drill = class.via_drill.unwrap_or_else(|| mm_to_iu(0.3));
         let styles = ItemStyles::of(board, project);
@@ -619,6 +644,8 @@ impl NewItemDefaults {
             dimension_suppress_zeroes: styles.dimension_suppress_zeroes,
             dimension_text_position: styles.dimension_text_position,
             dimension_keep_text_aligned: styles.dimension_keep_text_aligned,
+            min_track_width: crate::tools::global_edit::Minimums::of(board, project).track,
+            nets,
         }
     }
 }
@@ -1170,6 +1197,18 @@ fn new_of_kind(
             cx.set(id, &mut item, desc, value)
                 .map_err(|e| refusal(given, desc.name, &item, e))?,
         );
+    }
+    // The router draws a track on a net at its net class's width, unless a width is given.
+    if !properties.contains_key("Width") {
+        match &mut item {
+            BoardItem::Track(t) if t.net.is_some() => {
+                t.width = defaults.track_width_on(t.net.as_deref());
+            }
+            BoardItem::Arc(a) if a.track.net.is_some() => {
+                a.track.width = defaults.track_width_on(a.track.net.as_deref());
+            }
+            _ => {}
+        }
     }
     // The text tool drops a text with nothing to print (`NoPrintableChars`).
     if let BoardItem::Text(text) = &item

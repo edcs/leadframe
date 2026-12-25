@@ -4,18 +4,19 @@
 
 //! One open board: the model, its shared history and what is known of its file.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
-use lf_board::net_settings::NetSettings;
+use lf_board::effective_shape::board_net_settings;
+use lf_board::net_settings::{CompiledNetSettings, NetSettings};
 use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, Flashing, ItemId, ProjectSettings};
 use lf_commit::{Change, History, SetupChange};
 use lf_connectivity::Connectivity;
 use lf_geom::EdaAngle;
-use lf_inspect::Inspector;
+use lf_inspect::{Inspector, item_net};
 use lf_library::Libraries;
 use lf_pcb_io::{FootprintTexts, WriteError, read_board, read_board_reporting, save_board};
 use lf_project::ProjectFile;
@@ -226,6 +227,10 @@ impl Document {
         if let Some(max_error) = project_view.as_ref().and_then(project_max_error) {
             board.design_settings.legacy.max_error = max_error;
         }
+        // The board reads its nets' classes (a via's drill) from the project.
+        if let Some(view) = &project_view {
+            board.set_project_net_settings(view.net_settings.clone());
+        }
         // `BOARD::BuildConnectivity`, as KiCad does when it loads a board: nets spread through
         // copper. The board isn't marked as changed, but the copy the index takes and the round
         // trip below see the new nets, and a save writes them.
@@ -335,7 +340,34 @@ impl Document {
             self.footprint_texts = FootprintTexts::default();
         }
         let (nets, variables) = index_settings(self.project_view.as_ref());
-        if layers || board.is_some_and(|(b, a)| b.design_settings != a.design_settings) {
+        // When the net classes change, everything that reads a net's class follows: a via
+        // without a drill of its own, which changes what copper joins, and the fills of zones
+        // near copper whose clearance changed.
+        let classes_changed = self.project_view.is_some()
+            && self
+                .board
+                .project_net_settings()
+                .is_none_or(|old| old.settings() != &nets);
+        let mut drills = false;
+        if classes_changed {
+            let old = self
+                .board
+                .project_net_settings()
+                .cloned()
+                .unwrap_or_else(|| CompiledNetSettings::new(board_net_settings(&self.board)));
+            self.board.set_project_net_settings(nets.clone());
+            drills = self
+                .board
+                .items()
+                .any(|(_, item)| matches!(item, BoardItem::Via(via) if via.drill() <= 0));
+            if drills && !layers {
+                self.connectivity = Connectivity::build(&self.board);
+                self.connectivity
+                    .set_threads(lf_connectivity::default_threads());
+            }
+            self.mark_clearance_changes(&old);
+        }
+        if layers || drills || board.is_some_and(|(b, a)| b.design_settings != a.design_settings) {
             // Shapes are measured with the design settings: index the board again.
             let inspector = Inspector::with_text_variables(
                 &self.board,
@@ -361,6 +393,39 @@ impl Document {
             } else {
                 inspector.set_text_variables(&self.board, variables);
             }
+        }
+    }
+
+    /// Marks stale the fills of zones that a change of net classes leaves out of date: those
+    /// near copper of a net whose clearance changed, and those of that net, as an edit of that
+    /// copper would.
+    fn mark_clearance_changes(&mut self, old: &CompiledNetSettings) {
+        let Some(new) = self.board.project_net_settings() else {
+            return;
+        };
+        let mut nets: HashMap<&str, bool> = HashMap::new();
+        let changes: Vec<Change> = self
+            .board
+            .items()
+            .filter(|(_, item)| {
+                item_net(item).is_some_and(|net| {
+                    *nets.entry(net).or_insert_with(|| {
+                        old.effective_class(net).clearance != new.effective_class(net).clearance
+                    })
+                })
+            })
+            .map(|(id, item)| Change {
+                id: *id,
+                before: Some(item.clone()),
+                after: Some(item.clone()),
+            })
+            .collect();
+        if !changes.is_empty() {
+            self.stale_zones.extend(stale_zones::damaged_zones(
+                &self.board,
+                &self.zones,
+                &changes,
+            ));
         }
     }
 

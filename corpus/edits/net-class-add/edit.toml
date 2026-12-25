@@ -1,0 +1,22 @@
+# Board Setup's Net Classes page gains a class, Power, on the styled empty board, whose project
+# is a short version 3 file with no classes of its own. KiCad's API adds it (`SetNetClasses`,
+# merged, at priority 0, the first row) and the next save writes the project. Leadframe adds
+# its row above the Default class's on Board Setup's Net Classes page.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.SetNetClasses"
+merge_mode = "MMM_MERGE"
+
+[[kicad.net_classes]]
+name = "Power"
+priority = 0
+board = { clearance = { value_nm = 300000 }, track_width = { value_nm = 500000 }, via_stack = { copper_layers = [{ size = { x_nm = 800000, y_nm = 800000 } }], drill = { diameter = { x_nm = 400000, y_nm = 400000 } } } }
+
+[[leadframe]]
+command = "set_board_setup"
+page = "net_classes"
+fields = { classes = [{ name = "Power", clearance = 0.3, track_width = 0.5, via_size = 0.8, via_hole = 0.4 }, { name = "Default" }] }

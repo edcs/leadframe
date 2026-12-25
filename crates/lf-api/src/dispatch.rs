@@ -1003,7 +1003,7 @@ impl Document {
                 let list = net_list_with(
                     &self.board,
                     self.unconnected_engine()?,
-                    |n| inspector.net_classes(n),
+                    inspector.compiled_net_settings(),
                     net.as_deref(),
                     name_contains.as_deref(),
                 );

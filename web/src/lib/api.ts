@@ -3781,9 +3781,17 @@ export type NetClassValues = "net_class";
  */
 export type NetInfo = {
   /**
-   * The net's classes, as the project assigns or matches them, lowest priority first; `["Default"]` when none applies.
+   * The colour its classes give it, as CSS; `null` when none does.
+   */
+  class_color?: string | null;
+  /**
+   * The net's classes, as the project assigns or matches them, highest priority first (the first wins a value), `Default` last when it fills a value none of them sets; `["Default"]` when none applies.
    */
   classes: string[];
+  /**
+   * The net's own colour, as CSS (`rgb(r, g, b)` or `rgba(r, g, b, a)`); `null` for none.
+   */
+  color?: string | null;
   name: string;
   /**
    * Each pad on the net as `REF.PAD`, such as `U3.2`, sorted. Only when one net was asked for.

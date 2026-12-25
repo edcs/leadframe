@@ -424,6 +424,7 @@ impl Replica {
         if let Some(names) = nets {
             put_nets_in_order(&mut board, &names);
         }
+        give_net_settings(&mut board, &net_settings);
         // The server's nets have spread already, so the engine is built, not loaded.
         self.connectivity = Connectivity::build(&board);
         // The scene draws a pad's or via's copper where the engine has it.
@@ -600,11 +601,20 @@ impl Replica {
             self.board.nets.retain(|net| !gone.contains(&net.name));
         }
         let project_changed = project.is_some();
+        let mut drills = false;
         if let Some((variables, net_settings)) = project {
             self.text_variables = variables;
+            if net_settings != self.net_settings {
+                give_net_settings(&mut self.board, &net_settings);
+                // A via without a drill of its own takes its net class's.
+                drills = self
+                    .board
+                    .items()
+                    .any(|(_, item)| matches!(item, BoardItem::Via(via) if via.drill() <= 0));
+            }
             self.net_settings = net_settings;
         }
-        if old_setup.is_some() {
+        if old_setup.is_some() || drills {
             // The board's setup changed what everything is drawn and joined with: the engine and
             // the scene are built again, as from a snapshot, keeping the camera.
             self.rebuild();
@@ -1186,6 +1196,15 @@ fn project_settings(
             .map_err(|e| format!("the project's net settings must be an object: {e}"))?,
     };
     Ok((variables, net_settings))
+}
+
+/// Gives the board the project's net settings, as the server's board has them, so a via
+/// without a drill of its own takes its net class's. A board that carries its own classes
+/// (an old board with no project) reads those instead, as the server's does.
+fn give_net_settings(board: &mut Board, net_settings: &NetSettings) {
+    if !board.design_settings.net_settings.legacy_loaded {
+        board.set_project_net_settings(net_settings.clone());
+    }
 }
 
 fn parse_net_settings(json: &str) -> Result<NetSettings, String> {

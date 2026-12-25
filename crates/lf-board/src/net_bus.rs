@@ -2,7 +2,7 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Bus patterns as a net class pattern expands them.
+//! Bus patterns as a net class pattern expands them, and as a net name names a bus.
 
 fn is_super_sub_overbar(c: char) -> bool {
     c == '_' || c == '^' || c == '~'
@@ -20,7 +20,7 @@ fn is_escaped(s: &[char], pos: usize) -> bool {
 }
 
 /// `ParseBusVector`: the members of a vector bus such as `D[0..7]`, or `None`.
-pub(crate) fn parse_bus_vector(bus: &str) -> Option<Vec<String>> {
+pub fn parse_bus_vector(bus: &str) -> Option<Vec<String>> {
     let s: Vec<char> = bus.chars().collect();
     let len = s.len();
     let mut i = 0;
@@ -192,7 +192,13 @@ fn escape_spaces(member: &str) -> String {
 }
 
 /// `ParseBusGroup`: the members of a bus group such as `USB{D+ D-}`, or `None`.
-pub(crate) fn parse_bus_group(group: &str) -> Option<Vec<String>> {
+pub fn parse_bus_group(group: &str) -> Option<Vec<String>> {
+    parse_bus_group_with_prefix(group).map(|(members, _)| members)
+}
+
+/// `ParseBusGroup` with `aPrefixEnd`: the members, and how many characters of `group` come
+/// before its `{` as the source spells them.
+pub fn parse_bus_group_with_prefix(group: &str) -> Option<(Vec<String>, usize)> {
     let s: Vec<char> = group.chars().collect();
     let len = s.len();
     let mut i = 0;
@@ -236,6 +242,7 @@ pub(crate) fn parse_bus_group(group: &str) -> Option<Vec<String>> {
     if brace_nesting != 0 {
         return None;
     }
+    let prefix_end = i;
 
     // The members.
     i += 1;
@@ -277,7 +284,7 @@ pub(crate) fn parse_bus_group(group: &str) -> Option<Vec<String>> {
             if !tmp.is_empty() {
                 members.push(escape_net_name(&escape_spaces(&tmp)));
             }
-            return Some(members);
+            return Some((members, prefix_end));
         }
         if s[i] == '\\' && i + 1 < len && s[i + 1] == ' ' {
             i += 1;
@@ -301,7 +308,7 @@ pub(crate) fn parse_bus_group(group: &str) -> Option<Vec<String>> {
 
 /// `ForEachBusMember`: a vector bus's members, a group's members expanded in turn, or the
 /// pattern itself.
-pub(crate) fn for_each_bus_member(pattern: &str, f: &mut dyn FnMut(&str)) {
+pub fn for_each_bus_member(pattern: &str, f: &mut dyn FnMut(&str)) {
     if let Some(members) = parse_bus_vector(pattern) {
         for m in &members {
             f(m);
@@ -316,7 +323,7 @@ pub(crate) fn for_each_bus_member(pattern: &str, f: &mut dyn FnMut(&str)) {
 }
 
 /// `ConvertToNewOverbarNotation`: `~NAME~` becomes `~{NAME}`.
-pub(crate) fn convert_to_new_overbar_notation(old: &str) -> String {
+pub fn convert_to_new_overbar_notation(old: &str) -> String {
     // The legacy empty-string token.
     if old == "~" {
         return old.to_string();

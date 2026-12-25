@@ -265,9 +265,9 @@ impl Via {
         self.padstack.drill.size = Vector2I::new(drill, drill);
     }
 
-    /// `PCB_VIA::GetDrillValue`: the local drill, or the net class's. The class is the
-    /// board's default one; `default_class` is its via drill and microvia drill when it has
-    /// them.
+    /// `PCB_VIA::GetDrillValue`: the local drill, or the net class's. `default_class` is the
+    /// via drill and microvia drill of the via's net's effective class
+    /// (`effective_shape::net_class_drills`) when they are known.
     pub fn drill_value(&self, default_class: (Option<i32>, Option<i32>)) -> i32 {
         if self.padstack.drill.size.x > 0 {
             return self.padstack.drill.size.x;

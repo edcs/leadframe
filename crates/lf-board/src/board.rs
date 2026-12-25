@@ -8,6 +8,7 @@ use std::fmt;
 use lf_sexpr::Node;
 
 use crate::board_index::{IndexCell, holds_links};
+use crate::net_settings::{CompiledNetSettings, NetSettings};
 use crate::{
     Arena, BoardDesignSettings, BoardItem, EmbeddedFile, ItemId, LayerTable, NetInfo, PageInfo,
     TitleBlock,
@@ -150,6 +151,28 @@ pub struct Board {
     items: Arena,
     /// Who owns and who names each item: see [`Board::index`].
     pub(crate) index: IndexCell,
+    /// The project's net settings: see [`Board::project_net_settings`].
+    project_nets: ProjectNets,
+}
+
+/// The net settings of the project a board is loaded with (`BOARD::GetProject`'s
+/// `NET_SETTINGS`). They belong to the project, not the board file, so they take no part in
+/// comparing boards.
+#[derive(Clone, Default)]
+struct ProjectNets(Option<std::sync::Arc<CompiledNetSettings>>);
+
+impl PartialEq for ProjectNets {
+    fn eq(&self, _: &ProjectNets) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for ProjectNets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectNets")
+            .field("set", &self.0.is_some())
+            .finish()
+    }
 }
 
 impl Board {
@@ -169,7 +192,21 @@ impl Board {
             children: Vec::new(),
             items: Arena::new(),
             index: IndexCell::default(),
+            project_nets: ProjectNets::default(),
         }
+    }
+
+    /// Gives the board its project's net settings, which say the class of each net (and so
+    /// the drill of a via that has none of its own).
+    pub fn set_project_net_settings(&mut self, settings: NetSettings) {
+        self.project_nets = ProjectNets(Some(std::sync::Arc::new(CompiledNetSettings::new(
+            settings,
+        ))));
+    }
+
+    /// The net settings [`Board::set_project_net_settings`] gave, if any.
+    pub fn project_net_settings(&self) -> Option<&CompiledNetSettings> {
+        self.project_nets.0.as_deref()
     }
 
     /// The part of the board Board Setup changes.

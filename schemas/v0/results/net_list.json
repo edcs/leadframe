@@ -3,12 +3,26 @@
     "NetInfo": {
       "description": "One net.",
       "properties": {
+        "class_color": {
+          "description": "The colour its classes give it, as CSS; `null` when none does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "classes": {
-          "description": "The net's classes, as the project assigns or matches them, lowest priority first; `[\"Default\"]` when none applies.",
+          "description": "The net's classes, as the project assigns or matches them, highest priority first (the first wins a value), `Default` last when it fills a value none of them sets; `[\"Default\"]` when none applies.",
           "items": {
             "type": "string"
           },
           "type": "array"
+        },
+        "color": {
+          "description": "The net's own colour, as CSS (`rgb(r, g, b)` or `rgba(r, g, b, a)`); `null` for none.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "type": "string"

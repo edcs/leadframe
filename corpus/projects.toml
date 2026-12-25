@@ -673,6 +673,42 @@ path = "corpus/edits/edit-tracks-net-class/before.kicad_pro"
 path = "corpus/edits/empty-styled.kicad_pro"
 
 [[project]]
+path = "corpus/edits/net-class-add/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-add/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-default-track-width/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-default-track-width/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-demo-add/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-demo-add/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-demo-default-track-width/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-demo-default-track-width/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-demo-pattern-add/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-demo-pattern-add/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-pattern-add/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/net-class-pattern-add/before.kicad_pro"
+
+[[project]]
 path = "corpus/edits/place-footprint-styled/before.kicad_pro"
 
 [[project]]

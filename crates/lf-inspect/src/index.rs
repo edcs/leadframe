@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use lf_board::net_settings::{CompiledNetSettings, NetSettings};
+use lf_board::net_settings::{CompiledNetSettings, EffectiveClass, NetSettings};
 use lf_board::threads::{map_in_blocks, sort_in_runs, threads};
 use lf_board::{
     Board, BoardChild, BoardItem, Flashing, Footprint, ItemId, LayerSet, PadAttrib, PcbLayerId,
@@ -1061,10 +1061,19 @@ impl Inspector {
         self.nets.settings()
     }
 
-    /// `GetEffectiveNetClass` for a net: the names of its classes, with the patterns compiled
-    /// once.
+    /// The project's net settings, with their patterns compiled.
+    pub fn compiled_net_settings(&self) -> &CompiledNetSettings {
+        &self.nets
+    }
+
+    /// `GetEffectiveNetClass` for a net, with the patterns compiled once.
+    pub fn effective_class(&self, net: &str) -> EffectiveClass {
+        self.nets.effective_class(net)
+    }
+
+    /// The names of a net's classes: its effective class's constituents.
     pub fn net_classes(&self, net: &str) -> Vec<String> {
-        self.nets.effective_classes(net)
+        self.nets.effective_class(net).constituents
     }
 
     /// Replaces the project's text variables and measures the board's text again with them.

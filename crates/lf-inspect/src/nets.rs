@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
+use lf_board::css_color::css;
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
 use lf_board::{Board, BoardItem, FieldId, Footprint, ItemId, PcbLayerId};
 use lf_connectivity::{ConnectedOptions, Connectivity, End, Unconnected};
@@ -24,9 +25,14 @@ use crate::query::{DEFAULT_LIMIT, MAX_LIMIT, kind_name};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NetInfo {
     pub name: String,
-    /// The net's classes, as the project assigns or matches them, lowest priority first;
+    /// The net's classes, as the project assigns or matches them, highest priority first
+    /// (the first wins a value), `Default` last when it fills a value none of them sets;
     /// `["Default"]` when none applies.
     pub classes: Vec<String>,
+    /// The net's own colour, as CSS (`rgb(r, g, b)` or `rgba(r, g, b, a)`); `null` for none.
+    pub color: Option<String>,
+    /// The colour its classes give it, as CSS; `null` when none does.
+    pub class_color: Option<String>,
     /// How many pads carry the net.
     pub pads: usize,
     /// How many tracks carry it, arc tracks included.
@@ -62,22 +68,16 @@ struct Counts {
 pub fn net_list(board: &Board, nets: &NetSettings, net: Option<&str>) -> NetList {
     let compiled = CompiledNetSettings::new(nets.clone());
     let connectivity = Connectivity::build(board);
-    net_list_with(
-        board,
-        &connectivity,
-        |n| compiled.effective_classes(n),
-        net,
-        None,
-    )
+    net_list_with(board, &connectivity, &compiled, net, None)
 }
 
-/// [`net_list`], with the missing connections `connectivity` has, each net's classes from
-/// `classes`, and optionally only the nets whose names contain `contains`, ignoring case (a net
+/// [`net_list`], with the missing connections `connectivity` has, each net's classes and colours
+/// from `classes`, and optionally only the nets whose names contain `contains`, ignoring case (a net
 /// search). `net` and `contains` both given must both hold.
 pub fn net_list_with(
     board: &Board,
     connectivity: &Connectivity,
-    classes: impl Fn(&str) -> Vec<String>,
+    classes: &CompiledNetSettings,
     net: Option<&str>,
     contains: Option<&str>,
 ) -> NetList {
@@ -127,17 +127,22 @@ pub fn net_list_with(
     }
     let nets = counts
         .into_iter()
-        .map(|(name, mut c)| NetInfo {
-            name: name.to_string(),
-            classes: classes(name),
-            pads: c.pads,
-            tracks: c.tracks,
-            vias: c.vias,
-            unconnected: connectivity.unconnected_on(name).len(),
-            pad_refs: net.is_some().then(|| {
-                c.pad_refs.sort();
-                c.pad_refs
-            }),
+        .map(|(name, mut c)| {
+            let class = classes.effective_class(name);
+            NetInfo {
+                name: name.to_string(),
+                color: classes.net_color(name).map(css),
+                class_color: class.pcb_color().map(css),
+                classes: class.constituents,
+                pads: c.pads,
+                tracks: c.tracks,
+                vias: c.vias,
+                unconnected: connectivity.unconnected_on(name).len(),
+                pad_refs: net.is_some().then(|| {
+                    c.pad_refs.sort();
+                    c.pad_refs
+                }),
+            }
         })
         .collect();
     NetList { nets }
@@ -509,13 +514,7 @@ mod tests {
         let (board, settings) = demo();
         let compiled = CompiledNetSettings::new(settings);
         let connectivity = Connectivity::build(&board);
-        let all = net_list_with(
-            &board,
-            &connectivity,
-            |n| compiled.effective_classes(n),
-            None,
-            None,
-        );
+        let all = net_list_with(&board, &connectivity, &compiled, None, None);
         let some = all
             .nets
             .iter()
@@ -524,13 +523,7 @@ mod tests {
             .name
             .clone();
         let part = some[1..some.len() - 1].to_uppercase();
-        let found = net_list_with(
-            &board,
-            &connectivity,
-            |n| compiled.effective_classes(n),
-            None,
-            Some(&part),
-        );
+        let found = net_list_with(&board, &connectivity, &compiled, None, Some(&part));
         assert!(found.nets.iter().any(|n| n.name == some));
         assert!(
             found
@@ -545,7 +538,7 @@ mod tests {
         let none = net_list_with(
             &board,
             &connectivity,
-            |_| vec![],
+            &compiled,
             None,
             Some("no such net anywhere"),
         );

@@ -9,7 +9,6 @@
 //! file as read, with the settings merged over it, in nlohmann's JSON layout
 //! ([`to_kicad_json`]). [`ProjectFile::needs_write`] says whether KiCad's save would write it.
 
-mod bus;
 mod defaults;
 mod drc;
 mod file;

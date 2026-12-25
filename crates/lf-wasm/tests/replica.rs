@@ -519,7 +519,7 @@ fn a_snapshot_carries_net_settings() {
         .load_snapshot("(kicad_pcb)", 1, "{}", settings, "")
         .unwrap();
     assert_eq!(
-        replica.net_settings().effective_classes("GND"),
+        replica.net_settings().effective_class("GND").constituents,
         ["POWER", "Default"]
     );
     assert!(

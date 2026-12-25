@@ -1,9 +1,10 @@
 // Ported from KiCad: common/project/project_file.cpp, common/project/net_settings.cpp, pcbnew/netclass.h @ 717864d
-// Deliberate differences: only the parts of a project file a board needs are modelled. Lengths are in internal units (the file gives millimetres). Nothing writes a project file.
+// Deliberate differences: only the parts of a project file a board needs are modelled. Lengths are in internal units (the file gives millimetres); schematic widths are in mils, as the file gives them. A class's colours are eight bits a channel. Nothing here writes a project file: lf-project does.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
 
+use crate::css_color::{Rgba, UNSPECIFIED};
 use crate::net_settings::NetSettings;
 
 /// `NETCLASS`: the routing rules shared by a group of nets. A field is `None` when the class
@@ -30,6 +31,13 @@ pub struct NetClass {
     pub bus_width: Option<i32>,
     /// `GetTuningProfile`; empty when the class has none.
     pub tuning_profile: String,
+    /// `GetPcbColor( true )`: the colour the board draws the class's nets in,
+    /// `COLOR4D::UNSPECIFIED` (transparent black) for none.
+    pub pcb_color: Rgba,
+    /// `GetSchematicColor( true )`, as `pcb_color`.
+    pub schematic_color: Rgba,
+    /// `GetLineStyleOpt`: the schematic wire style, `0` solid to `4` dash-dot-dot.
+    pub line_style: Option<i32>,
 }
 
 impl NetClass {
@@ -42,6 +50,53 @@ impl NetClass {
 
     /// `NETCLASS::Default`, the name of the class every net belongs to.
     pub const DEFAULT_NAME: &'static str = "Default";
+
+    /// `NETCLASS( Default, true )` as `NET_SETTINGS` makes it: every value at its default, and
+    /// the priority that ranks it after every other class.
+    pub fn new_default() -> NetClass {
+        let mut nc = NetClass::new(Self::DEFAULT_NAME);
+        nc.description = "This is the default net class.".to_string();
+        nc.priority = Some(i32::MAX);
+        nc.fill_defaults();
+        nc
+    }
+
+    /// `NETCLASS( name, true )`'s values for every value the class leaves unset: what the
+    /// default class has when a file leaves a value out.
+    pub fn fill_defaults(&mut self) {
+        let mm = lf_geom::mm_to_iu;
+        let fill = |v: &mut Option<i32>, d: i32| {
+            v.get_or_insert(d);
+        };
+        fill(&mut self.clearance, mm(0.2));
+        fill(&mut self.via_drill, mm(0.3));
+        fill(&mut self.microvia_drill, mm(0.1));
+        fill(&mut self.track_width, mm(0.2));
+        fill(&mut self.via_diameter, mm(0.6));
+        fill(&mut self.microvia_diameter, mm(0.3));
+        fill(&mut self.diff_pair_width, mm(0.2));
+        fill(&mut self.diff_pair_gap, mm(0.25));
+        fill(&mut self.diff_pair_via_gap, mm(0.25));
+        fill(&mut self.wire_width, 6);
+        fill(&mut self.bus_width, 12);
+        fill(&mut self.line_style, 0);
+    }
+
+    /// `EqualsByPersistedFields`: every value but the description, which no project file
+    /// holds. A priority the file doesn't give is `NETCLASS`'s `-1`.
+    pub fn equals_by_persisted_fields(&self, other: &NetClass) -> bool {
+        let strip = |c: &NetClass| NetClass {
+            description: String::new(),
+            priority: Some(c.priority.unwrap_or(-1)),
+            ..c.clone()
+        };
+        strip(self) == strip(other)
+    }
+
+    /// `HasPcbColor`: the default class never has one.
+    pub fn has_pcb_color(&self) -> bool {
+        !self.is_default() && self.pcb_color != UNSPECIFIED
+    }
 
     pub fn is_default(&self) -> bool {
         self.name == Self::DEFAULT_NAME

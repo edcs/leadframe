@@ -1,15 +1,16 @@
-// Ported from KiCad: common/project/project_file.cpp (the PARAM_LAMBDA getters and setters of PROJECT_FILE::PROJECT_FILE), common/project/board_project_settings.cpp (PARAM_LAYER_PRESET, PARAM_VIEWPORT, PARAM_VIEWPORT3D, PARAM_LAYER_PAIRS), common/settings/layer_settings_utils.cpp, common/project/net_settings.cpp (NET_SETTINGS::NET_SETTINGS's lambdas, saveNetclass, readNetClass, getInPcbUnits, getInSchUnits, addSinglePatternAssignment), common/netclass.cpp (NETCLASS::NETCLASS), common/gal/color4d.cpp (to_json, from_json, ToCSSString), common/project/component_class_settings.cpp (saveAssignment, loadAssignment), common/project/tuning_profiles.cpp (TUNING_PROFILES::TUNING_PROFILES's lambdas), pcbnew/board_design_settings.cpp (BOARD_DESIGN_SETTINGS::BOARD_DESIGN_SETTINGS's lambdas), pcbnew/router/pns_meander.cpp (MEANDER_SETTINGS::MEANDER_SETTINGS), common/widgets/ui_common.cpp (SeverityFromString, SeverityToString), common/template_fieldnames.cpp (TEMPLATES::parse, TEMPLATE_FIELDNAME::Parse, TEMPLATES::AddTemplateFieldName), common/mdw/client/mdw_library_sources.cpp (WithoutCredentials, StripCredentials), mdw/runtime/src/mdw_strings.cpp (MdwUrlWithoutSecrets), common/remote_provider_utils.cpp (RemoteProviderJsonString), common/mdw/client/mdw_file_lock.cpp (MdwUnknownKeys) @ 717864d
-// Deliberate differences: each setter and getter pair is one function from the JSON read to the JSON stored. A setter that throws part way (nlohmann's `get` of the wrong type) stops where KiCad's would, keeping what it had set. A colour is read from `rgb()`, `rgba()` or `#rrggbb`; a colour name, which wxWidgets looks up in its colour database, is taken as unreadable. Field name templates in their string form are read by a small tokenizer rather than the DSN lexer.
+// Ported from KiCad: common/project/project_file.cpp (the PARAM_LAMBDA getters and setters of PROJECT_FILE::PROJECT_FILE), common/project/board_project_settings.cpp (PARAM_LAYER_PRESET, PARAM_VIEWPORT, PARAM_VIEWPORT3D, PARAM_LAYER_PAIRS), common/settings/layer_settings_utils.cpp, common/project/net_settings.cpp (NET_SETTINGS::NET_SETTINGS's lambdas, saveNetclass, readNetClass, getInPcbUnits, getInSchUnits, addSinglePatternAssignment), common/netclass.cpp (NETCLASS::NETCLASS), common/project/component_class_settings.cpp (saveAssignment, loadAssignment), common/project/tuning_profiles.cpp (TUNING_PROFILES::TUNING_PROFILES's lambdas), pcbnew/board_design_settings.cpp (BOARD_DESIGN_SETTINGS::BOARD_DESIGN_SETTINGS's lambdas), pcbnew/router/pns_meander.cpp (MEANDER_SETTINGS::MEANDER_SETTINGS), common/widgets/ui_common.cpp (SeverityFromString, SeverityToString), common/template_fieldnames.cpp (TEMPLATES::parse, TEMPLATE_FIELDNAME::Parse, TEMPLATES::AddTemplateFieldName), common/mdw/client/mdw_library_sources.cpp (WithoutCredentials, StripCredentials), mdw/runtime/src/mdw_strings.cpp (MdwUrlWithoutSecrets), common/remote_provider_utils.cpp (RemoteProviderJsonString), common/mdw/client/mdw_file_lock.cpp (MdwUnknownKeys) @ 717864d
+// Deliberate differences: each setter and getter pair is one function from the JSON read to the JSON stored. A setter that throws part way (nlohmann's `get` of the wrong type) stops where KiCad's would, keeping what it had set. Field name templates in their string form are read by a small tokenizer rather than the DSN lexer.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The `PARAM_LAMBDA` parameters: what each stores, given what it reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lf_board::css_color::{UNSPECIFIED, css, read_colour};
 use lf_board::layer::PcbLayerId;
+use lf_board::net_bus::for_each_bus_member;
 use serde_json::{Map, Value, json};
 
-use crate::bus::for_each_bus_member;
 use crate::drc::Exclusion;
 use crate::json::{float, get_double, get_int};
 use crate::params::{iu_to_mm, mm_to_iu, sch_iu_to_mils, sch_mils_to_iu};
@@ -730,86 +731,6 @@ pub(crate) fn ipc2581_custom_sections(
 
 // ---------------------------------------------------------------------------------------------
 // NET_SETTINGS
-
-/// A colour as `(red, green, blue, alpha)`, each 0 to 255.
-type Rgba = (i64, i64, i64, i64);
-
-/// `COLOR4D::UNSPECIFIED`.
-const UNSPECIFIED: Rgba = (0, 0, 0, 0);
-
-/// A `COLOR4D` made with its default constructor: opaque black.
-const BLACK: Rgba = (0, 0, 0, 255);
-
-/// `( %d , %d , %d` read the way `sscanf` reads it: the integers and what follows.
-fn scan_ints(mut s: &str, count: usize) -> Option<(Vec<i64>, &str)> {
-    let mut out = Vec::new();
-    s = s.trim_start().strip_prefix('(')?;
-    for n in 0..count {
-        s = s.trim_start();
-        if n > 0 {
-            s = s.strip_prefix(',')?.trim_start();
-        }
-        let end = s
-            .char_indices()
-            .find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+'))))
-            .map_or(s.len(), |(i, _)| i);
-        out.push(s[..end].parse().ok()?);
-        s = &s[end..];
-    }
-    Some((out, s))
-}
-
-/// `wxColour::Set( wxString )` for the forms KiCad writes.
-fn parse_colour(s: &str) -> Option<Rgba> {
-    let clip = |v: i64| v.clamp(0, 255);
-    // Byte-wise, so a file's non-ASCII text can't split a character.
-    if s.as_bytes()
-        .get(..3)
-        .is_some_and(|b| b.eq_ignore_ascii_case(b"rgb"))
-    {
-        if let Some(after) = s[3..].strip_prefix(['a', 'A']) {
-            let (v, rest) = scan_ints(after, 3)?;
-            let rest = rest.trim_start().strip_prefix(',')?;
-            let rest = rest.strip_suffix(')')?.trim();
-            let a: f64 = rest.trim_start().parse().ok()?;
-            let alpha = (a * 255.0).round() as i64;
-            return Some((clip(v[0]), clip(v[1]), clip(v[2]), clip(alpha)));
-        }
-        let (v, rest) = scan_ints(&s[3..], 3)?;
-        rest.trim_start().strip_prefix(')')?;
-        return Some((clip(v[0]), clip(v[1]), clip(v[2]), 255));
-    }
-    if let Some(hex) = s.strip_prefix('#')
-        && s.chars().count() == 7
-    {
-        let end = hex
-            .find(|c: char| !c.is_ascii_hexdigit())
-            .unwrap_or(hex.len());
-        let tmp = u64::from_str_radix(&hex[..end], 16).ok()?;
-        return Some((
-            ((tmp >> 16) & 0xff) as i64,
-            ((tmp >> 8) & 0xff) as i64,
-            (tmp & 0xff) as i64,
-            255,
-        ));
-    }
-    None
-}
-
-/// `COLOR4D::ToCSSString`.
-fn css(c: Rgba) -> String {
-    if c.3 == 255 {
-        format!("rgb({}, {}, {})", c.0, c.1, c.2)
-    } else {
-        format!("rgba({}, {}, {}, {:.3})", c.0, c.1, c.2, c.3 as f64 / 255.0)
-    }
-}
-
-/// `json.get<COLOR4D>()` of a string: a default (black) colour that `SetFromWxString` sets when
-/// it can.
-fn read_colour(s: &str) -> Rgba {
-    parse_colour(s).unwrap_or(BLACK)
-}
 
 /// A net class in the form `saveNetclass` writes.
 struct NetClassJson {

@@ -1,0 +1,23 @@
+# Board Setup's Net Classes page changes the Default class's track width to 0.5 mm on the
+# complex hierarchy demo, whose version 3 project has the classes Default and power. KiCad's
+# API sets it on the Default class in place (`SetNetClasses`, merged, given the Default class's
+# own priority) and the next save writes the project, migrated. Leadframe sets the Default
+# row's track width; power's row, given by name, keeps the class as it is.
+source = "vendor/kicad/demos/complex_hierarchy/complex_hierarchy.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.SetNetClasses"
+merge_mode = "MMM_MERGE"
+
+[[kicad.net_classes]]
+name = "Default"
+priority = 2147483647
+board = { track_width = { value_nm = 500000 } }
+
+[[leadframe]]
+command = "set_board_setup"
+page = "net_classes"
+fields = { classes = [{ name = "power" }, { name = "Default", track_width = 0.5 }] }

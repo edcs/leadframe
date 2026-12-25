@@ -178,6 +178,12 @@ project at once (`SETTINGS_MANAGER::SaveProject`); the save after it finds nothi
 write. KiCad also copies the project's text variables into the board as `(property ...)` nodes
 when it saves (`BOARD::SynchronizeProperties`), so `text-variable-add`'s board changes too.
 
+A request with a `project` field of its own (`SetNetClassAssignments`, which refuses one
+without it, and `SetNetClasses`) gets the open board's project the same way. The `net-class-*`
+pairs change net classes through those two requests; KiCad saves them with the board. A class
+`SetNetClasses` is given takes the request's `priority`, unset meaning 0, so a pair that edits
+the Default class in place gives it the Default class's own, 2147483647.
+
 KiCad's save writes the project when its settings no longer match what it read, not only when
 a setting changed (`JSON_SETTINGS::SaveToFile`, which also skips a write whose bytes equal the
 file's). A save that changes nothing writes out most corpus projects whole, such as the short

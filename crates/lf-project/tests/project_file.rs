@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/common/test_project_file.cpp (NoRewriteWhenUnchanged, WorkspaceLibrarySourcesKeepUnknownKeys, Ipc2581ExplicitEmptySectionsRoundTrips, AliasMigrationPreservesNonemptyDefinitions, LegacyFieldNameTemplatesSurviveMigration), qa/tests/common/test_nested_settings.cpp (DefaultFillDoesNotChurnExistingFile, RemovedKeyInDeepNestedMapIsDroppedFromFile, MigratedSaveDropsRenamedKey, AbsentDefaultIsModifiedWhenNotResetIfMissing), qa/tests/pcbnew/test_board_design_settings.cpp (MigratedSaveDropsRenamedKeys, LoadTimeConvertedKeysDropOnSave, OneMalformedPresetDoesNotDropTheRest, AnAbsurdPresetPitchIsClampedOnLoad) @ 717864d
+// Ported from KiCad: qa/tests/common/test_project_file.cpp (NoRewriteWhenUnchanged, WorkspaceLibrarySourcesKeepUnknownKeys, Ipc2581ExplicitEmptySectionsRoundTrips, AliasMigrationPreservesNonemptyDefinitions, LegacyFieldNameTemplatesSurviveMigration), qa/tests/common/test_nested_settings.cpp (DefaultFillDoesNotChurnExistingFile, RemovedKeyInDeepNestedMapIsDroppedFromFile, MigratedSaveDropsRenamedKey, AbsentDefaultIsModifiedWhenNotResetIfMissing), qa/tests/common/test_net_settings.cpp (RemovedChainNetclassIsDroppedFromProjectFile), qa/tests/pcbnew/test_board_design_settings.cpp (MigratedSaveDropsRenamedKeys, LoadTimeConvertedKeysDropOnSave, OneMalformedPresetDoesNotDropTheRest, AnAbsurdPresetPitchIsClampedOnLoad) @ 717864d
 // Deliberate differences: KiCad's tests drive its settings classes through C++ members, a settings manager and files on disk; these drive `ProjectFile` through its JSON tree and text. The nested settings tests use test-only settings classes; these use the real nested settings of a project file that behave the same way (`net_settings` for a map that drops removed keys and for default fill, `board.design_settings` for a migration that renames keys and for a setting kept when the file omits it). A project file holds no legacy `.pro` import, so the legacy field name test gives the field names in the string form that import leaves.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -222,6 +222,31 @@ fn removed_key_in_deep_nested_map_is_dropped_from_file() {
     let colours = &saved["net_settings"]["net_colors"];
     assert!(colours.get("GND").is_some());
     assert!(colours.get("VCC").is_none());
+}
+
+/// `RemovedChainNetclassIsDroppedFromProjectFile`: a chain taken out of either chain map
+/// leaves the saved file, which the merge over the file as read would otherwise bring back.
+#[test]
+fn removed_chain_netclass_is_dropped_from_project_file() {
+    let seed = parse(r#"{"meta":{"version":4}}"#, "chains.kicad_pro").to_text();
+    let mut js: Value = serde_json::from_str(&seed).unwrap();
+    js["net_settings"]["net_chain_classes"] = json!({ "CHAIN_A": "DDR", "CHAIN_B": "DDR" });
+    js["net_settings"]["net_chain_netclasses"] =
+        json!({ "CHAIN_A": "HighSpeed", "CHAIN_B": "Power" });
+    let mut p = parse(&to_kicad_json(&js), "chains.kicad_pro");
+    for map in ["net_chain_classes", "net_chain_netclasses"] {
+        let chains = p.settings_mut()["net_settings"][map]
+            .as_object_mut()
+            .unwrap();
+        assert_eq!(chains.len(), 2);
+        chains.remove("CHAIN_B");
+    }
+    let saved = written(&p);
+    for map in ["net_chain_classes", "net_chain_netclasses"] {
+        let chains = &saved["net_settings"][map];
+        assert!(chains.get("CHAIN_A").is_some(), "{map}");
+        assert!(chains.get("CHAIN_B").is_none(), "{map}");
+    }
 }
 
 #[test]

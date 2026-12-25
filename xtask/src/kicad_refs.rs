@@ -482,7 +482,8 @@ fn touched_ids(requests: &[Value]) -> Vec<String> {
     ids
 }
 
-/// The request as sent: the open board as its document where it names none, and each
+/// The request as sent: the open board as its document where it names none, its project as
+/// the project where it names none, and each
 /// `UpdateItems` item laid over the item as it is.
 fn expand(api: &mut KicadApi, document: &Value, request: &Value) -> anyhow::Result<Value> {
     let mut request = request.clone();
@@ -501,6 +502,13 @@ fn expand(api: &mut KicadApi, document: &Value, request: &Value) -> anyhow::Resu
         }
     } else if api.has_field(&kind, "document")? && !object.contains_key("document") {
         object.insert("document".into(), document.clone());
+    }
+    // A request that names its project outright (`SetNetClassAssignments`, `SetNetClasses`)
+    // gets the open board's.
+    if api.has_field(&kind, "project")? && !object.contains_key("project") {
+        let mut target = json!({"type": "DOCTYPE_PROJECT"});
+        fill_project(&mut target, document)?;
+        object.insert("project".into(), target["project"].take());
     }
     if let Some(target) = object.get_mut("document") {
         fill_project(target, document)?;
