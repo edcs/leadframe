@@ -324,7 +324,7 @@ impl Document {
             *self.project.settings_mut() = tree.clone();
         }
         // A board with no project file reads what it read when it was opened until a setting
-        // differs, as a save then writes no project either.
+        // differs, and again once an undo takes the settings back to those it opened with.
         self.project_view = if self.project_on_disk.is_none() && !self.project.changed() {
             self.view_without_project.clone()
         } else {
