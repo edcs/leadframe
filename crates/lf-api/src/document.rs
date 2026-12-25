@@ -36,14 +36,15 @@ pub struct Document {
     /// The board as it is now. Change it through the document's commands: a change made
     /// directly leaves the connectivity engine and the query index behind.
     pub board: Board,
-    /// The sibling `.kicad_pro` as read and since changed, or KiCad's default project when there
-    /// is none. A save writes it when KiCad's would.
+    /// The sibling `.kicad_pro` as read and since changed, or KiCad's default project (with what
+    /// an old board file holds of it) when there is none. A save writes it when KiCad's would.
     project: ProjectFile,
     /// The SHA-256 of the `.kicad_pro` as it was read or last written; `None` when there was
     /// none.
     pub project_on_disk: Option<[u8; 32]>,
-    /// What the board reads from its project: the `.kicad_pro`'s settings, or failing that a
-    /// legacy `.pro`'s text variables, when there is either.
+    /// What the board reads from its project when there is a project file: the `.kicad_pro`'s
+    /// settings, or the project a legacy `.pro` migrates into (its text variables, with what an
+    /// old board file holds of the project).
     pub(crate) project_view: Option<ProjectSettings>,
     /// What the board read from its project when it was opened with no `.kicad_pro`, for when
     /// the project's settings are put back as they were (an undo of every change to them).
@@ -211,14 +212,24 @@ impl Document {
             on_disk: project_on_disk,
             view: mut project_view,
         } = read_project(path)?;
-        // `BOARD::SetProject`: a board file's own net classes replace the project's. With no
-        // project file, that is the project as loaded, which a save writes only once a setting
-        // changes.
+        // `BOARD::SetProject`: a board file's own net classes replace the project's, and with
+        // no project file, its own design settings are the project's too. With no project
+        // file, that is the project as loaded, which the first save writes.
+        let legacy_settings = board.design_settings.legacy.loaded && project_on_disk.is_none();
+        if legacy_settings {
+            project.take_board_design_settings(&board.design_settings.legacy);
+        }
         if board.design_settings.net_settings.legacy_loaded {
             project.take_board_net_classes(&board.design_settings.net_settings);
-            if project_on_disk.is_none() {
-                project.saved();
-            } else {
+            if project_on_disk.is_some() {
+                project_view = Some(project.view());
+            }
+        }
+        if project_on_disk.is_none() {
+            project.saved();
+            // With a legacy `.pro`, the board reads the project KiCad migrates it into: its
+            // text variables, with the board's own classes and design settings.
+            if project_view.is_some() {
                 project_view = Some(project.view());
             }
         }
@@ -246,14 +257,21 @@ impl Document {
         let (nets, variables) = index_settings(project_view.as_ref());
         let index = QueryIndex::start(&board, connectivity.flashing(), nets, variables, hook);
         // The round trip is of the file, whose maximum error a save leaves as it was. A board
-        // file's own net classes, which a save drops from it, aren't lost when they moved into
-        // a project file, which a save writes.
+        // file's own net classes and design settings, which a save drops from it, aren't lost
+        // when they moved into the project file, which a save writes.
         let max_error =
             std::mem::replace(&mut board.design_settings.legacy.max_error, file_max_error);
-        let moved_classes = (board.design_settings.net_settings.legacy_loaded
-            && project_on_disk.is_some())
-        .then(|| std::mem::take(&mut board.design_settings.net_settings));
+        let moved_classes = board
+            .design_settings
+            .net_settings
+            .legacy_loaded
+            .then(|| std::mem::take(&mut board.design_settings.net_settings));
+        let moved_settings =
+            legacy_settings.then(|| std::mem::take(&mut board.design_settings.legacy));
         let lossy = lossy_reason(&board);
+        if let Some(settings) = moved_settings {
+            board.design_settings.legacy = settings;
+        }
         board.design_settings.legacy.max_error = max_error;
         if let Some(classes) = moved_classes {
             board.design_settings.net_settings = classes;
@@ -707,15 +725,18 @@ impl Document {
     /// What a save writes to the project file, or `None` when it leaves the file alone. As KiCad's
     /// `JSON_SETTINGS::SaveToFile`: an existing file is written when `flushToStore` finds the
     /// settings changed and the text differs from the file's bytes. A board with no project
-    /// file gets one once a project setting changes. A file from a newer KiCad is never
-    /// written: a save that would write it is refused.
+    /// file gets one on every save, as KiCad's `SavePcbFile` gives it one. A file from a newer
+    /// KiCad is never written: a save that would write it is refused, where KiCad's explicit
+    /// save writes it anyway.
     fn project_to_write(&self, path: &Path) -> Result<Option<ProjectWrite>, ApiError> {
         let project = &self.project;
         let disk = read_if_present(path)?;
         let wanted = match &disk {
             Some(_) if project.is_future_format() => project.changed(),
             Some(_) => project.needs_write(),
-            None => project.changed(),
+            // `SavePcbFile` with `aChangeProject`, and the API's `SaveBoard`: with no project
+            // file, every save writes one (`SaveProjectAs`).
+            None => true,
         };
         if !wanted {
             return Ok(None);

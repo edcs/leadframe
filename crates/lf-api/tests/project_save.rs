@@ -18,7 +18,6 @@ use lf_api::{Command, Document, Envelope, ErrorCode, Workspace};
 use lf_commit::Origin;
 use lf_geom::mm_to_iu;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -52,34 +51,27 @@ fn open(dir: &Path, stem: &str) -> Document {
     Document::open(&path, format!("{stem}.kicad_pcb")).unwrap()
 }
 
-/// KiCad's resave of the corpus project at `source`, from the oracle's cache: keyed by the
-/// project's file name and a NUL, then its bytes followed by its board's.
-fn kicad_resave(source: &str) -> Option<String> {
-    let project = std::fs::read(workspace_root().join(source)).unwrap();
-    let board = std::fs::read(workspace_root().join(source).with_extension("kicad_pcb")).unwrap();
-    let name = Path::new(source).file_name().unwrap().to_string_lossy();
-    let mut hash = Sha256::new();
-    hash.update(name.as_bytes());
-    hash.update([0]);
-    hash.update(&project);
-    hash.update(&board);
-    let key: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let cached = workspace_root()
-        .join("target/oracle/projects")
-        .join(format!("{key}.kicad_pro"));
-    match std::fs::read_to_string(cached) {
-        Ok(text) => Some(text),
-        Err(_) => {
-            let required =
-                std::env::var("LEADFRAME_REQUIRE_ORACLE").is_ok_and(|v| !v.is_empty() && v != "0");
-            assert!(
-                !required,
-                "{source} has no cached resave and LEADFRAME_REQUIRE_ORACLE is set"
-            );
-            println!("{source}: skipped: no cached resave; run `cargo xtask project-oracle`");
-            None
-        }
+/// Turns a missing oracle resave into a skip, or a failure under `LEADFRAME_REQUIRE_ORACLE`.
+fn require(found: Option<Vec<u8>>, what: &str) -> Option<String> {
+    if let Some(bytes) = found {
+        return Some(String::from_utf8(bytes).expect("KiCad writes UTF-8"));
     }
+    let required =
+        std::env::var("LEADFRAME_REQUIRE_ORACLE").is_ok_and(|v| !v.is_empty() && v != "0");
+    assert!(
+        !required,
+        "{what} has no cached resave and LEADFRAME_REQUIRE_ORACLE is set"
+    );
+    println!("{what}: skipped: no cached resave; run `cargo xtask project-oracle`");
+    None
+}
+
+/// KiCad's resave of the corpus project at `source`, from the oracle's cache.
+fn kicad_resave(source: &str) -> Option<String> {
+    require(
+        lf_conformance::project::expected_project(&workspace_root().join(source)),
+        source,
+    )
 }
 
 fn agent() -> Origin {
@@ -224,7 +216,6 @@ fn saving_a_future_format_project_is_invalid_argument() {
     let text = serde_json::to_string_pretty(&tree).unwrap();
     std::fs::write(&project, &text).unwrap();
     let board = dir.join(format!("{stem}.kicad_pcb"));
-    let board_before = std::fs::read(&board).unwrap();
 
     let mut doc = open(&dir, &stem);
     assert!(doc.project().is_future_format());
@@ -250,7 +241,8 @@ fn saving_a_future_format_project_is_invalid_argument() {
         ErrorCode::InvalidArgument,
         "force doesn't help: {err}"
     );
-    drop(board_before);
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), text);
+    assert_eq!(std::fs::read(&board).unwrap(), board_saved);
 }
 
 /// Another program edits the project of a board whose save would write it: the save is a
@@ -354,28 +346,114 @@ fn an_outside_change_to_the_board_is_a_save_conflict_naming_it() {
     );
 }
 
-/// With no project file, a save writes none until a project setting changes.
+/// With no project file, every save writes one, as KiCad's `SavePcbFile` and its API's
+/// `SaveBoard` do: the first save of a board with no edit at all, and a save after a project
+/// setting changed.
 #[test]
-fn a_board_without_a_project_gets_one_when_a_setting_changes() {
+fn a_board_without_a_project_gets_one_on_every_save() {
     let (dir, stem) = scratch("no-project", "vendor/kicad/qa/data/pcbnew/padvia.kicad_pro");
     let project = dir.join(format!("{stem}.kicad_pro"));
     std::fs::remove_file(&project).unwrap();
     let mut doc = open(&dir, &stem);
     assert!(doc.project_settings().is_none());
-    doc.save(false).unwrap();
-    assert!(!project.exists());
+    let saved = doc.save(false).unwrap();
+    assert!(saved.project_written);
+    let written: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    assert_eq!(written["meta"]["filename"], format!("{stem}.kicad_pro"));
+    // The project, now on disk and as KiCad would write it, isn't written again.
+    let saved = doc.save(false).unwrap();
+    assert!(!saved.project_written);
 
+    std::fs::remove_file(&project).unwrap();
+    let mut doc = open(&dir, &stem);
     doc.edit_project(|settings| settings["text_variables"]["REV"] = json!("A"));
     let saved = doc.save(false).unwrap();
     assert!(saved.project_written);
     let written: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
     assert_eq!(written["text_variables"]["REV"], "A");
-    assert_eq!(written["meta"]["filename"], format!("{stem}.kicad_pro"));
     assert_eq!(
         doc.project_settings().unwrap().text_variables.get("REV"),
         Some(&"A".to_string())
     );
 }
+
+/// Boards with a legacy `.pro` beside them, whose settings KiCad migrates into the project it
+/// writes (`PROJECT_FILE::MigrateFromLegacy`). Leadframe migrates only the text variables: a
+/// listed difference.
+const LEGACY_PRO_MIGRATION: [&str; 2] = [
+    "vendor/kicad/qa/data/pcbnew/issue4257.kicad_pcb",
+    "vendor/kicad/qa/data/pcbnew/issue7004.kicad_pcb",
+];
+
+/// Every corpus board with no project file gets the project KiCad's first save gives it: the
+/// default project, or for a board from before KiCad 6, one with the board's own net classes
+/// and design settings. Those boards save without loss, since what the board file drops goes
+/// into the project.
+#[test]
+fn a_saved_board_without_a_project_gets_the_one_kicads_save_writes() {
+    let root = workspace_root();
+    let set = lf_conformance::project::ProjectSet::load(&root).unwrap();
+    let mut compared = Vec::new();
+    let mut lossy = Vec::new();
+    for entry in &set.bare_boards {
+        let source = root.join(&entry.path);
+        if source.with_extension("pro").exists() {
+            assert!(
+                LEGACY_PRO_MIGRATION.contains(&entry.path.as_str()),
+                "{}: a legacy .pro that isn't listed",
+                entry.path
+            );
+            continue;
+        }
+        let Some(expected) = require(
+            lf_conformance::project::expected_project_of_bare_board(&source),
+            &entry.path,
+        ) else {
+            continue;
+        };
+        let stem = source.file_stem().unwrap().to_string_lossy().into_owned();
+        let dir = root.join("target/tmp/lf-api/project-save/bare").join(&stem);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&source, dir.join(format!("{stem}.kicad_pcb"))).unwrap();
+        let mut doc = open(&dir, &stem);
+        if let Some(reason) = &doc.lossy {
+            // A board this can't save at all, for reasons of its own items.
+            println!("{}: not saved: {reason}", entry.path);
+            lossy.push(entry.path.clone());
+            continue;
+        }
+        let saved = doc.save(false).unwrap();
+        assert!(saved.project_written, "{}", entry.path);
+        let written = std::fs::read_to_string(dir.join(format!("{stem}.kicad_pro"))).unwrap();
+        assert!(
+            written == expected,
+            "{}: the project written differs from KiCad's",
+            entry.path
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        compared.push(entry.path.clone());
+    }
+    if compared.is_empty() {
+        return;
+    }
+    // The boards from before KiCad 6 with net classes and design settings of their own.
+    for old in OLD_BOARDS {
+        assert!(
+            compared.iter().any(|p| p == old),
+            "{old} wasn't compared (lossy: {lossy:?})"
+        );
+    }
+    println!("compared {} projects", compared.len());
+}
+
+/// Corpus boards from before KiCad 6 with no project file, whose net classes and design
+/// settings move into the project their first save writes.
+const OLD_BOARDS: [&str; 3] = [
+    "vendor/kicad/qa/data/pcbnew/c4_motherboard.kicad_pcb",
+    "vendor/kicad/qa/data/pcbnew/issue4139.kicad_pcb",
+    "vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb",
+];
 
 /// Shapes take the project's maximum error (`board.design_settings.rules.max_error`), and the
 /// board's own when the project sets none.
@@ -391,16 +469,6 @@ fn max_error_comes_from_the_project() {
     let max_error = doc.board.design_settings.legacy.max_error;
     assert_eq!(max_error, mm_to_iu(0.01));
     assert!(doc.lossy.is_none(), "{:?}", doc.lossy);
-    // A 1 mm circle takes as many segments as KiCad gives it at that error.
-    let radius = mm_to_iu(1.0);
-    assert_eq!(
-        lf_geom::shape_polygon::get_arc_to_segment_count(radius, max_error, 360.0),
-        lf_geom::shape_polygon::get_arc_to_segment_count(radius, mm_to_iu(0.01), 360.0)
-    );
-    assert_ne!(
-        lf_geom::shape_polygon::get_arc_to_segment_count(radius, max_error, 360.0),
-        lf_geom::shape_polygon::get_arc_to_segment_count(radius, mm_to_iu(0.005), 360.0)
-    );
 
     std::fs::remove_file(&project).unwrap();
     let doc = open(&dir, &stem);

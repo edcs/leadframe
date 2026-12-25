@@ -464,6 +464,10 @@ pub struct LegacyDesignSettings {
     pub dimension_units_mode: i32,
     /// `m_DimensionPrecision` (`DIM_PRECISION`).
     pub dimension_precision: i32,
+    /// `BOARD::m_LegacyDesignSettingsLoaded`: the file's setup held one of the tokens that set
+    /// these, so a project the board is loaded with takes them, rather than the board taking
+    /// the project's.
+    pub loaded: bool,
 }
 
 impl Default for LegacyDesignSettings {
@@ -507,6 +511,7 @@ impl Default for LegacyDesignSettings {
             text_upright: [false; LAYER_CLASS_COUNT],
             dimension_units_mode: 3,
             dimension_precision: 4,
+            loaded: false,
         }
     }
 }

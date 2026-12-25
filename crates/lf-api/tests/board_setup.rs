@@ -274,19 +274,28 @@ fn kicads_variable_name_checks_apply() {
     assert_eq!(variables(&mut ws), json!([{"name": "REV", "value": "B"}]));
 }
 
+/// With no project file, every save writes one, as KiCad's does: the plain save writes the
+/// default project, a change taken back writes nothing new, and a save after a change writes
+/// it.
 #[test]
-fn a_board_without_a_project_gets_one_on_the_first_save_after_a_project_change() {
+fn a_board_without_a_project_gets_one_on_every_save() {
     let (mut ws, dir) = opened("empty", "no_project");
     let project = dir.join("empty.kicad_pro");
-    ok(&mut ws, json!({"command": "save"}));
-    assert!(!project.exists(), "a plain save makes no project");
+    let saved = ok(&mut ws, json!({"command": "save"}));
+    assert!(saved["project_path"].is_string(), "{saved}");
+    let plain = std::fs::read_to_string(&project).unwrap();
+    assert_eq!(
+        plain,
+        lf_project::ProjectFile::new("empty.kicad_pro").to_text(),
+        "a plain save writes the default project"
+    );
 
     // A change taken back is no change, as KiCad counts it.
     set_variables(&mut ws, json!([{"name": "REV", "value": "A"}])).unwrap();
     ok(&mut ws, json!({"command": "undo"}));
     let saved = ok(&mut ws, json!({"command": "save"}));
     assert!(saved.get("project_path").is_none(), "{saved}");
-    assert!(!project.exists());
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), plain);
 
     ok(&mut ws, json!({"command": "redo"}));
     let saved = ok(&mut ws, json!({"command": "save"}));
@@ -312,7 +321,7 @@ fn a_board_without_a_project_gets_one_on_the_first_save_after_a_project_change()
 
 /// A legacy `.pro`'s text variables move into the project as the board opens, as KiCad's
 /// migration moves them: the page lists them, a change keeps them unless the grid drops them,
-/// and a save writes a project only once a setting changed.
+/// and every save writes them into the project.
 #[test]
 fn a_legacy_project_s_variables_are_the_page_s() {
     let (_, dir) = opened("empty", "legacy_pro");
@@ -329,11 +338,9 @@ fn a_legacy_project_s_variables_are_the_page_s() {
     );
     let project = dir.join("empty.kicad_pro");
     let saved = ok(&mut ws, json!({"command": "save"}));
-    assert!(saved.get("project_path").is_none(), "{saved}");
-    assert!(
-        !project.exists(),
-        "the migrated project is the project as loaded"
-    );
+    assert!(saved["project_path"].is_string(), "{saved}");
+    let tree: Value = serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    assert_eq!(tree["text_variables"], json!({"BOARD": "Mine"}));
 
     set_variables(
         &mut ws,
@@ -760,6 +767,41 @@ const LEGACY_BOARD: &str = "(kicad_pcb (version 20260206) (generator \"pcbnew\")
     (net_class \"Wide\" \"wide\" (clearance 0.3) (via_dia 1.6) (via_drill 1.0) (add_net \"POWER\"))
     (via (at 10 10) (size 1.6) (layers \"F.Cu\" \"B.Cu\") (net \"POWER\")
       (uuid \"00000000-0000-4000-8000-000000000001\")))";
+
+/// An old board with net classes of its own and a legacy `.pro` beside it reads its own
+/// classes, as KiCad's migrated project holds them, and the `.pro`'s text variables: a via with
+/// no drill takes its net's class's, and the net lists its class.
+#[test]
+fn an_old_board_with_a_legacy_pro_reads_its_own_classes() {
+    let ws = legacy_opened("legacy_pro_classes");
+    let dir = ws.documents()[0].path.parent().unwrap().to_path_buf();
+    std::fs::write(dir.join("legacy.pro"), "[text_variables]\n1=BOARD:Mine\n").unwrap();
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "legacy.kicad_pcb"}),
+    );
+    let via = "00000000-0000-4000-8000-000000000001";
+    assert_eq!(property(&mut ws, via, "Hole"), "1");
+    assert_eq!(net_entry(&mut ws, "POWER")["classes"], json!(["Wide"]));
+    assert_eq!(
+        variables(&mut ws),
+        json!([{"name": "BOARD", "value": "Mine"}])
+    );
+    // The first save writes the classes into the project.
+    ok(&mut ws, json!({"command": "save"}));
+    let tree: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("legacy.kicad_pro")).unwrap())
+            .unwrap();
+    let names: Vec<&str> = tree["net_settings"]["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Default", "Wide"]);
+    assert_eq!(tree["text_variables"], json!({"BOARD": "Mine"}));
+}
 
 /// Undoing a class change on a board with no project file gives the board its own classes
 /// back: a via's drill and the net's classes are as they were opened.

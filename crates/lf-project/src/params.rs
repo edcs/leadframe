@@ -54,7 +54,7 @@ pub(crate) fn ki_round(v: f64, min: i64, max: i64) -> i64 {
 }
 
 /// `1.0 / pcbIUScale.MM_PER_IU`, the inverse scale of a `PARAM_SCALED` in millimetres.
-fn inv_scale() -> f64 {
+pub(crate) fn inv_scale() -> f64 {
     1.0 / (1.0 / 1e6)
 }
 

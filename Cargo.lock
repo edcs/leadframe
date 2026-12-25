@@ -1108,6 +1108,7 @@ dependencies = [
  "getrandom 0.3.4",
  "lf-board",
  "lf-commit",
+ "lf-conformance",
  "lf-connectivity",
  "lf-geom",
  "lf-inspect",

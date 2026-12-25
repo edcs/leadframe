@@ -254,6 +254,123 @@ impl ProjectFile {
         json::set(store, "net_settings.netclass_patterns", patterns);
     }
 
+    /// `BOARD::SetProject` for a board whose file held design settings
+    /// (`m_LegacyDesignSettingsLoaded`, a board from before KiCad 6) and no project file: the
+    /// design settings aren't loaded from the project (`SetParent( &project, false )`), so a save
+    /// stores the board's own: what its file set, and the constructor's values for the rest.
+    /// The settings keep the file name their constructor gave them, which a load from the
+    /// project would have dropped.
+    pub fn take_board_design_settings(&mut self, board: &lf_board::LegacyDesignSettings) {
+        use lf_board::LayerClass as C;
+        let mm = |iu: i32| json::float(f64::from(iu) / crate::params::inv_scale());
+        let store = self.settings_mut();
+        let mut set = |path: &str, value: Value| {
+            json::set(store, &format!("board.design_settings.{path}"), value);
+        };
+        set("meta.filename", json!("board_design_settings.json"));
+        set("rules.min_clearance", mm(board.min_clearance));
+        set("rules.min_track_width", mm(board.track_min_width));
+        set(
+            "rules.min_via_annular_width",
+            mm(board.vias_min_annular_width),
+        );
+        set("rules.min_via_diameter", mm(board.vias_min_size));
+        set(
+            "rules.min_through_hole_diameter",
+            mm(board.min_through_drill),
+        );
+        set("rules.min_microvia_diameter", mm(board.micro_vias_min_size));
+        set("rules.min_microvia_drill", mm(board.micro_vias_min_drill));
+        set("rules.min_hole_to_hole", mm(board.hole_to_hole_min));
+        set(
+            "rules.min_copper_edge_clearance",
+            mm(board.copper_edge_clearance),
+        );
+        set("rules.max_error", mm(board.max_error));
+        if let Some(clearance) = board.zone_clearance {
+            set("defaults.zones.min_clearance", mm(clearance));
+        }
+        // `PCB_PARSER`'s lists hold the net class's slot first; the lambdas store them as
+        // they are, through `IUTomm`.
+        let iu_mm = |iu: i32| json::float(crate::params::iu_to_mm(i64::from(iu)));
+        set(
+            "track_widths",
+            Value::Array(board.track_width_list.iter().map(|w| iu_mm(*w)).collect()),
+        );
+        set(
+            "via_dimensions",
+            Value::Array(
+                board
+                    .vias_dimensions_list
+                    .iter()
+                    .map(|(diameter, drill)| {
+                        json!({"diameter": iu_mm(*diameter), "drill": iu_mm(*drill)})
+                    })
+                    .collect(),
+            ),
+        );
+        set(
+            "diff_pair_dimensions",
+            Value::Array(
+                board
+                    .diff_pair_dimensions_list
+                    .iter()
+                    .map(|(width, gap, via_gap)| {
+                        json!({"width": iu_mm(*width), "gap": iu_mm(*gap), "via_gap": iu_mm(*via_gap)})
+                    })
+                    .collect(),
+            ),
+        );
+        for (class, name) in [
+            (C::Silk, "silk"),
+            (C::Copper, "copper"),
+            (C::Fab, "fab"),
+            (C::Others, "other"),
+        ] {
+            let i = class as usize;
+            set(
+                &format!("defaults.{name}_line_width"),
+                mm(board.line_thickness[i]),
+            );
+            set(
+                &format!("defaults.{name}_text_size_h"),
+                mm(board.text_size[i].0),
+            );
+            set(
+                &format!("defaults.{name}_text_size_v"),
+                mm(board.text_size[i].1),
+            );
+            set(
+                &format!("defaults.{name}_text_thickness"),
+                mm(board.text_thickness[i]),
+            );
+            set(
+                &format!("defaults.{name}_text_italic"),
+                json!(board.text_italic[i]),
+            );
+            set(
+                &format!("defaults.{name}_text_upright"),
+                json!(board.text_upright[i]),
+            );
+        }
+        set(
+            "defaults.board_outline_line_width",
+            mm(board.line_thickness[C::Edges as usize]),
+        );
+        set(
+            "defaults.courtyard_line_width",
+            mm(board.line_thickness[C::Courtyard as usize]),
+        );
+        set(
+            "defaults.dimension_units",
+            json!(board.dimension_units_mode),
+        );
+        set(
+            "defaults.dimension_precision",
+            json!(board.dimension_precision),
+        );
+    }
+
     /// The text KiCad's `SaveToFile` writes: the file as read, with the settings merged over
     /// it.
     pub fn to_text(&self) -> String {

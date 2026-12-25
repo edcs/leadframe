@@ -2550,10 +2550,27 @@ fn snapshot_with_classes(doc: &Document, replica: &mut Replica) {
 /// server's drill throughout.
 #[test]
 fn the_replica_reads_an_old_boards_classes_where_the_server_does() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replica-legacy-classes");
+    replica_reads_old_classes("replica-legacy-classes", None);
+}
+
+/// The same with a legacy `.pro` beside the board: the board reads the project the `.pro`
+/// migrates into, which holds the board's own classes, so the via's drill is its class's.
+#[test]
+fn the_replica_reads_an_old_boards_classes_beside_a_legacy_pro_where_the_server_does() {
+    replica_reads_old_classes(
+        "replica-legacy-classes-pro",
+        Some("[text_variables]\n1=BOARD:Mine\n"),
+    );
+}
+
+fn replica_reads_old_classes(name: &str, pro: Option<&str>) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("legacy.kicad_pcb"), LEGACY_CLASSES_BOARD).unwrap();
+    if let Some(pro) = pro {
+        std::fs::write(dir.join("legacy.pro"), pro).unwrap();
+    }
     let mut pair = Pair::open(dir.to_str().unwrap(), "legacy.kicad_pcb");
     snapshot_with_classes(&pair.ws.documents()[0], &mut pair.replica);
     let drill = |board: &lf_board::Board| {

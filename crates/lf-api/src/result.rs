@@ -137,7 +137,8 @@ pub struct BoardInfo {
     /// Why saving would lose data, when it would.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lossy_reason: Option<String>,
-    /// True when the sibling `.kicad_pro` was found and read.
+    /// True when the board reads a project file: its sibling `.kicad_pro`, or a legacy `.pro`
+    /// that KiCad migrates.
     pub project_loaded: bool,
     /// What the reader left out of the file or changed when it opened it, by kind, as KiCad's
     /// own reader does. Empty for most boards. Saving is allowed, and writes the board without

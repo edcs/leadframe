@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE::GetWidth, GetStroke, SetWidth), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (unbakeLinear, formatBoardLayers, formatLayers, the teardrop case of format( const ZONE* ), the layers, island area and clearance of format( const ZONE* ), the zone layer connections and primitives of format( const PAD* ) and format( const PCB_VIA* ), format( const PCB_REFERENCE_IMAGE* ), the 3D models of format( const FOOTPRINT* ), formatSetup, WriteEmbeddedFiles, formatNetChains), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLayer, the `*.Cu` layer mask, the teardrop UUID loop in parseZONE) @ 717864d
+// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE::GetWidth, GetStroke, SetWidth), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (unbakeLinear, formatBoardLayers, formatLayers, the teardrop case of format( const ZONE* ), the layers, island area and clearance of format( const ZONE* ), the zone layer connections and primitives of format( const PAD* ), the zone layer connections and drill of format( const PCB_VIA* ), format( const PCB_REFERENCE_IMAGE* ), the 3D models of format( const FOOTPRINT* ), formatSetup, WriteEmbeddedFiles, formatNetChains), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLayer, the `*.Cu` layer mask, the teardrop UUID loop in parseZONE) @ 717864d
 // Deliberate differences: KiCad has no such function; its save and load do these things one item at a time. Here they are gathered so a caller can tell what a save changes on purpose from what it would lose. Teardrop zones get their UUIDs in board-children order, then by footprint; a reader meets them in the written order, which differs only when two teardrops share a layer and every vertex.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -44,7 +44,9 @@ use crate::parse::zone::teardrop_uuid_name;
 ///   standard name; it writes no `hide` (pcb_io_kicad_sexpr.cpp:788-835). `parseLayer` reads
 ///   that back, so a nameless layer gets its standard name, `user` reads as undefined and every
 ///   layer is visible. Layers enabled but not written are gone.
-/// - **The setup.** See `normalise_setup`: legacy via tenting and the default stackup.
+/// - **A via's drill.** A via with no drill of its own is written with its net class's.
+/// - **The setup.** See `normalise_setup`: legacy via tenting, the mark of legacy design
+///   settings, and the default stackup.
 /// - **Zones, pads and vias.** See `normalise_zone`, `normalise_pad` and `normalise_via`:
 ///   layers the board hasn't enabled, the island area outside its mode, a rule area's
 ///   clearance, zone layer connections and proxy primitive widths.
@@ -75,6 +77,18 @@ pub fn normalise_as_saved_keeping_keys(board: &Board) -> Board {
     let cu_stack = board.layers.cu_stack();
     let enabled: Vec<PcbLayerId> = board.layers.iter().map(|(id, _)| id).collect();
     let mut moved_files = Vec::new();
+    // `format( const PCB_VIA* )` writes a via with no drill of its own with its net class's.
+    let class_drills: BTreeMap<ItemId, i32> = board
+        .items()
+        .filter_map(|(id, item)| match item {
+            BoardItem::Via(via) if via.drill() == lf_board::pcb_track::UNDEFINED_DRILL_DIAMETER => {
+                let drills =
+                    lf_board::effective_shape::net_class_drills(&board, via.net.as_deref());
+                Some((*id, via.drill_value(drills)))
+            }
+            _ => None,
+        })
+        .collect();
     // The transform of the footprint each footprint drawing belongs to.
     let footprint_of: BTreeMap<ItemId, TransformTrs> = board
         .items()
@@ -106,7 +120,12 @@ pub fn normalise_as_saved_keeping_keys(board: &Board) -> Board {
                 }
                 normalise_pad(pad, &cu_stack);
             }
-            Some(BoardItem::Via(via)) => normalise_via(via, copper_count, &cu_stack),
+            Some(BoardItem::Via(via)) => {
+                if let Some(drill) = class_drills.get(id) {
+                    via.set_drill(*drill);
+                }
+                normalise_via(via, copper_count, &cu_stack)
+            }
             Some(BoardItem::Zone(zone)) => normalise_zone(zone, &enabled),
             Some(BoardItem::ReferenceImage(image)) => {
                 // Written with `%g` (six significant digits) when they aren't the default.
@@ -361,11 +380,14 @@ fn normalise_layers(board: &mut Board) {
 /// - **Legacy via tenting.** `parseSetup` turns an old file's `viasonmask` plot parameter into
 ///   via tenting (`GetLegacyPlotViaOnMaskLayer`, parser.cpp), and `PCB_PLOT_PARAMS::Format`
 ///   never writes it, so it reads back unset.
+/// - **The mark of legacy design settings** (`m_LegacyDesignSettingsLoaded`). Only the old
+///   setup tokens set it, and a save writes none of them.
 /// - **The default stackup.** `parseSetup` builds the default stackup for a board whose file
 ///   has no `stackup`. A file without a `setup` section never reaches that, but the saved file
 ///   has one, so the board reads back with the default stackup.
 fn normalise_setup(board: &mut Board) {
     board.design_settings.plot_params.plot_via_on_mask_layer = None;
+    board.design_settings.legacy.loaded = false;
     if !board.design_settings.has_stackup {
         let bds = &mut board.design_settings;
         let source = bds.stackup.clone();
