@@ -331,12 +331,25 @@ impl Document {
         }
         let board = setup.board.as_ref();
         let layers = board.is_some_and(|(before, after)| before.layers != after.layers);
-        if layers {
-            // The copper layers decide what joins what, and each footprint child's text is
-            // written for the board's layers.
+        // A via's layers take in the mask of each side it isn't tented on, which the board's
+        // tenting decides for a via without its own.
+        let tenting = board.is_some_and(|(before, after)| {
+            let tents = |s: &lf_board::BoardSetup| {
+                (
+                    s.design_settings.tent_vias_front,
+                    s.design_settings.tent_vias_back,
+                )
+            };
+            tents(before) != tents(after)
+        });
+        if layers || tenting {
+            // The copper layers decide what joins what.
             self.connectivity = Connectivity::build(&self.board);
             self.connectivity
                 .set_threads(lf_connectivity::default_threads());
+        }
+        if layers {
+            // Each footprint child's text is written for the board's layers.
             self.footprint_texts = FootprintTexts::default();
         }
         let (nets, variables) = index_settings(self.project_view.as_ref());
@@ -368,7 +381,7 @@ impl Document {
                 .board
                 .items()
                 .any(|(_, item)| matches!(item, BoardItem::Via(via) if via.drill() <= 0));
-            if drills && !layers {
+            if drills && !layers && !tenting {
                 self.connectivity = Connectivity::build(&self.board);
                 self.connectivity
                     .set_threads(lf_connectivity::default_threads());
