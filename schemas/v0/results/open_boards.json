@@ -27,7 +27,7 @@
           "type": "string"
         },
         "project_loaded": {
-          "description": "True when the sibling `.kicad_pro` was found and read.",
+          "description": "True when the board reads a project file: its sibling `.kicad_pro`, or a legacy `.pro` that KiCad migrates.",
           "type": "boolean"
         },
         "revision": {

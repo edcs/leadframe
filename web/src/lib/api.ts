@@ -726,7 +726,7 @@ export type BoardInfo = {
    */
   path: string;
   /**
-   * True when the sibling `.kicad_pro` was found and read.
+   * True when the board reads a project file: its sibling `.kicad_pro`, or a legacy `.pro` that KiCad migrates.
    */
   project_loaded: boolean;
   revision: number;
@@ -2828,7 +2828,7 @@ export type Geometry = {
 };
 
 /**
- * Read one page of Board Setup, by KiCad's page title in snake case: `text_variables`. Gives `fields`, by the panel's labels in snake case. Pages that hold design rules, zones, teardrops, length tuning or embedded files aren't edited yet and are refused, naming what they wait for. Changes nothing. Errors: `invalid_argument` (a page that isn't there or isn't edited yet).
+ * Read one page of Board Setup, by KiCad's page title in snake case, such as `text_variables` or `net_classes`. Gives `fields`, by the panel's labels in snake case. The pages that wait for design rule checks (Constraints, the rule families, Custom Rules, Violation Severity), zones, teardrops, length tuning or embedded files aren't offered yet and are refused, naming what they wait for. Changes nothing. Errors: `invalid_argument` (a page that isn't there or isn't offered yet).
  */
 export type GetBoardSetupCommand = {
   /**
