@@ -125,7 +125,7 @@ file = "changes.txt"                     # go in this file beside edit.toml
 
 [[kicad]]
 save_widgets = "Board Setup"   # what this window shows, one widget a line, goes in this file
-file = "shown.txt"             # beside the step's file
+file = "shown.txt"             # beside edit.toml, or check.toml for a setup check
 
 [[kicad]]
 save_chooser = "0603"   # the first `rows` footprints the footprint chooser lists for this
