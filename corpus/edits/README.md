@@ -255,6 +255,12 @@ has none, and the board gains one. The finish list opens with its current item, 
 the pointer; a click on ENIG, near the top of the long list, didn't take, so the pair picks
 Immersion gold, near None. Drill Chart's Apply IPC-6012 Class 2 fills both tolerance rows.
 
+KiCad's API doesn't set component classes either, so `setup-component-classes` uses the board
+editor, typing "Com" in the page tree. Each assignment's add condition button is drawn by KiCad
+and isn't on the accessibility bus, so the pair clicks it from the Custom Assignments label, a
+row lower for each condition added, and picks the condition from the menu it opens. A click on
+the side list's text doesn't open it, so the pair clicks the list's arrow.
+
 ## Place pairs
 
 The `place-footprint*` pairs place a footprint from the stock library on `empty.kicad_pcb`, as

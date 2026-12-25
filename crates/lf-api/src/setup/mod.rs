@@ -12,6 +12,7 @@
 
 pub mod board_editor_layers;
 pub mod board_finish;
+pub mod component_classes;
 pub mod defaults;
 pub mod drill_chart;
 pub mod formatting;
@@ -80,6 +81,7 @@ pub const PAGES: &[Page] = &[
     page::<pre_defined_sizes::PreDefinedSizes>(),
     page::<microvia_stacks::MicroviaStacks>(),
     page::<net_classes::NetClasses>(),
+    page::<component_classes::ComponentClasses>(),
 ];
 
 /// What KiCad's pages that aren't offered wait for.

@@ -2409,3 +2409,261 @@ fn the_drill_chart_page_round_trips() {
     ok(&mut ws, json!({"command": "undo"}));
     assert_eq!(page(&mut ws, "drill_chart"), before);
 }
+
+#[test]
+fn the_component_classes_page_round_trips_through_the_project() {
+    let (mut ws, dir) = opened("empty-styled", "component_classes_round_trip");
+    let before = page(&mut ws, "component_classes");
+    assert_eq!(
+        before,
+        json!({"assign_component_class_per_sheet": false, "custom_assignments": []})
+    );
+    let (_, set) = execute(
+        &mut ws,
+        json!({"command": "set_board_setup", "page": "component_classes", "fields": {
+            "assign_component_class_per_sheet": true,
+            "custom_assignments": [
+                {"component_class": "Passives", "conditions_operator": "ANY", "conditions": [
+                    {"type": "REFERENCE", "primary": " R1, R2 "},
+                    {"type": "FOOTPRINT_FIELD", "primary": "Value", "secondary": " 10k "},
+                    {"type": "SIDE", "primary": "Front"},
+                    {"type": "REFERENCE", "primary": "C'3\""},
+                    {"type": "CUSTOM", "primary": " A.Type == 'Footprint' "}
+                ]},
+                {"component_class": "Everything"}
+            ]
+        }}),
+    )
+    .unwrap();
+    let setup = set
+        .unwrap()
+        .setup
+        .expect("the change set carries the setup");
+    assert!(setup.board.is_none(), "a project-only page");
+
+    // The panel trims each box and drops quotes from all but a custom expression. The project
+    // keeps conditions by type, so they come back in its order, as KiCad reads them.
+    let after = page(&mut ws, "component_classes");
+    assert_eq!(
+        after,
+        json!({"assign_component_class_per_sheet": true, "custom_assignments": [
+            {"component_class": "Passives", "conditions_operator": "ANY", "conditions": [
+                {"type": "CUSTOM", "primary": "A.Type == 'Footprint'"},
+                {"type": "FOOTPRINT_FIELD", "primary": "Value", "secondary": "10k"},
+                {"type": "REFERENCE", "primary": "R1, R2"},
+                {"type": "REFERENCE", "primary": "C3"},
+                {"type": "SIDE", "primary": "Front"}
+            ]},
+            {"component_class": "Everything", "conditions_operator": "ALL", "conditions": []}
+        ]})
+    );
+
+    let tree = saved_project(&mut ws, &dir.join("empty-styled.kicad_pro"));
+    assert_eq!(
+        tree["component_class_settings"],
+        json!({
+            "assignments": [
+                {"component_class": "Passives", "conditions_operator": "ANY", "conditions": {
+                    "CUSTOM": {"primary": "A.Type == 'Footprint'"},
+                    "FOOTPRINT_FIELD": {"primary": "Value", "secondary": "10k"},
+                    "REFERENCE": {"primary": "R1, R2"},
+                    "REFERENCE-1": {"primary": "C3"},
+                    "SIDE": {"primary": "Front"}
+                }},
+                {"component_class": "Everything", "conditions_operator": "ALL",
+                 "conditions": null}
+            ],
+            "meta": {"version": 0},
+            "sheet_component_classes": {"enabled": true}
+        })
+    );
+
+    // The same values again change nothing.
+    let at = revision(&mut ws);
+    set_page(
+        &mut ws,
+        "component_classes",
+        json!({"custom_assignments": after["custom_assignments"]}),
+    )
+    .unwrap();
+    assert_eq!(revision(&mut ws), at);
+
+    // A field left out keeps its value.
+    set_page(
+        &mut ws,
+        "component_classes",
+        json!({"assign_component_class_per_sheet": false}),
+    )
+    .unwrap();
+    assert_eq!(
+        page(&mut ws, "component_classes")["custom_assignments"],
+        after["custom_assignments"]
+    );
+    ok(&mut ws, json!({"command": "undo"}));
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(page(&mut ws, "component_classes"), before);
+}
+
+#[test]
+fn the_component_classes_checks_give_kicad_s_messages() {
+    let (mut ws, _) = opened("empty-styled", "component_classes_checks");
+    let assign = |class: &str, conditions: Value| {
+        json!({"custom_assignments": [
+            {"component_class": "Fine", "conditions": [{"type": "REFERENCE", "primary": "R1"}]},
+            {"component_class": class, "conditions": conditions}
+        ]})
+    };
+    let message = "component_classes: custom_assignments[1]: Error with conditions for component \
+                   class assignment";
+    // No class name: KiCad's rule source is empty.
+    assert_eq!(
+        refused(&mut ws, "component_classes", assign("", json!([]))),
+        format!("{message} ")
+    );
+    // A quote ends the class name's string in the rule KiCad compiles.
+    assert_eq!(
+        refused(&mut ws, "component_classes", assign("A\"B", json!([]))),
+        format!("{message} A\"B")
+    );
+    // A custom expression keeps its quotes, and they break the rule the same way.
+    assert_eq!(
+        refused(
+            &mut ws,
+            "component_classes",
+            assign(
+                "C",
+                json!([{"type": "CUSTOM", "primary": "A.Reference == \"R1\""}])
+            )
+        ),
+        format!("{message} C")
+    );
+    // A text variable the rule can't resolve.
+    assert_eq!(
+        refused(
+            &mut ws,
+            "component_classes",
+            assign(
+                "C",
+                json!([{"type": "FOOTPRINT", "primary": "${LIB}:R_0603"}])
+            )
+        ),
+        format!("{message} C")
+    );
+    assert_eq!(
+        refused(&mut ws, "component_classes", assign("${NAME}", json!([]))),
+        format!("{message} ${{NAME}}")
+    );
+    // A component class selector is left for the rule, as KiCad leaves it.
+    set_page(
+        &mut ws,
+        "component_classes",
+        assign(
+            "C",
+            json!([{"type": "CUSTOM", "primary": "A.hasComponentClass('${CLASS:Power}')"}]),
+        ),
+    )
+    .unwrap();
+    // A condition whose boxes are all empty adds nothing to the rule, which then always applies.
+    set_page(
+        &mut ws,
+        "component_classes",
+        assign(
+            "C",
+            json!([{"type": "ROTATION", "primary": "Any"}, {"type": "SHEET_NAME"}]),
+        ),
+    )
+    .unwrap();
+
+    // What the panel's controls can't hold.
+    assert!(
+        refused(
+            &mut ws,
+            "component_classes",
+            assign("C", json!([{"type": "SIDE", "primary": "Top"}]))
+        )
+        .contains("Any, Front or Back"),
+    );
+    assert!(
+        refused(
+            &mut ws,
+            "component_classes",
+            assign(
+                "C",
+                json!([{"type": "REFERENCE", "primary": "R1", "secondary": "R2"}])
+            )
+        )
+        .contains("FOOTPRINT_FIELD"),
+    );
+    assert!(
+        refused(
+            &mut ws,
+            "component_classes",
+            assign("C", json!([{"type": "PAD"}]))
+        )
+        .contains("SHEET_NAME"),
+    );
+    assert!(
+        refused(
+            &mut ws,
+            "component_classes",
+            json!({"custom_assignments": [{"component_class": "C", "conditions_operator": "SOME"}]})
+        )
+        .contains("ALL or ANY"),
+    );
+    assert!(
+        refused(
+            &mut ws,
+            "component_classes",
+            json!({"custom_assignments": [{"conditions": []}]})
+        )
+        .contains("component_class"),
+    );
+}
+
+#[test]
+fn component_class_keys_leadframe_doesn_t_model_survive_a_change() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/edits");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-board-setup/component_classes_unknown_keys");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(
+        src.join("empty-styled.kicad_pcb"),
+        dir.join("empty-styled.kicad_pcb"),
+    )
+    .unwrap();
+    let mut project: Value =
+        serde_json::from_str(&std::fs::read_to_string(src.join("empty-styled.kicad_pro")).unwrap())
+            .unwrap();
+    project["component_class_settings"] = json!({
+        "assignments": [],
+        "generated_classes": {"prefix": "SHEET_"},
+        "meta": {"version": 0},
+        "sheet_component_classes": {"enabled": false, "hierarchical": true}
+    });
+    std::fs::write(
+        dir.join("empty-styled.kicad_pro"),
+        serde_json::to_string_pretty(&project).unwrap(),
+    )
+    .unwrap();
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "empty-styled.kicad_pcb"}),
+    );
+    set_page(
+        &mut ws,
+        "component_classes",
+        json!({"assign_component_class_per_sheet": true,
+               "custom_assignments": [{"component_class": "Power"}]}),
+    )
+    .unwrap();
+    let tree = saved_project(&mut ws, &dir.join("empty-styled.kicad_pro"));
+    let settings = &tree["component_class_settings"];
+    assert_eq!(settings["generated_classes"], json!({"prefix": "SHEET_"}));
+    assert_eq!(
+        settings["sheet_component_classes"],
+        json!({"enabled": true, "hierarchical": true})
+    );
+    assert_eq!(settings["assignments"][0]["component_class"], "Power");
+}

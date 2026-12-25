@@ -19,3 +19,4 @@ mod params;
 
 pub use file::{ProjectError, ProjectFile};
 pub use json::to_kicad_json;
+pub use lambdas::{CONDITION_NAMES, save_component_class_assignment};

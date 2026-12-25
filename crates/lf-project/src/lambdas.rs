@@ -996,7 +996,8 @@ pub(crate) fn sheet_component_classes(current: &Value, input: Option<&Value>, _:
     json!({ "enabled": enabled })
 }
 
-const CONDITION_NAMES: [&str; 7] = [
+/// `COMPONENT_CLASS_ASSIGNMENT_DATA::GetConditionName` of each condition type, in the enum's order.
+pub const CONDITION_NAMES: [&str; 7] = [
     "REFERENCE",
     "FOOTPRINT",
     "SIDE",
@@ -1031,6 +1032,24 @@ fn component_class_assignment(v: &Value) -> Option<Value> {
             conditions.push((type_name, primary, secondary));
         }
     }
+    Some(save_component_class_assignment(
+        class,
+        op == "ALL",
+        conditions
+            .iter()
+            .map(|(t, p, s)| (*t, p.as_str(), s.as_str())),
+    ))
+}
+
+/// `COMPONENT_CLASS_SETTINGS::saveAssignment`: an assignment as the project file stores it. Each
+/// condition is its type's name (`GetConditionName`) with its primary and secondary data; an
+/// empty one is left out, and a repeated type takes a `-1`, `-2`... suffix.
+pub fn save_component_class_assignment<'a>(
+    class: &str,
+    match_all: bool,
+    conditions: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> Value {
+    let op = if match_all { "ALL" } else { "ANY" };
     let mut conditions_json = Value::Null;
     for (type_name, primary, secondary) in conditions {
         let mut condition = Value::Null;
@@ -1051,9 +1070,7 @@ fn component_class_assignment(v: &Value) -> Option<Value> {
         }
         conditions_json[unique] = condition;
     }
-    Some(
-        json!({"component_class": class, "conditions_operator": op, "conditions": conditions_json}),
-    )
+    json!({"component_class": class, "conditions_operator": op, "conditions": conditions_json})
 }
 
 /// `component_class_settings.assignments`.
