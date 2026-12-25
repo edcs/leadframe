@@ -184,6 +184,16 @@ pairs change net classes through those two requests; KiCad saves them with the b
 `SetNetClasses` is given takes the request's `priority`, unset meaning 0, so a pair that edits
 the Default class in place gives it the Default class's own, 2147483647.
 
+KiCad's API sets neither the Defaults nor the Formatting page of Board Setup, so `setup-defaults`
+and `setup-formatting` are made by the board editor (`driver = "gui"`): File > Board Setup...,
+then the page. The dialog opens with the focus in its search box, and a search reads every page
+in the background, after which OK stores every page's settings: the board gains a stackup and
+an empty `(zone_defaults)` whichever page changed. So the pairs press Tab to reach the page tree
+and type the start of a page's title, which the tree's type-ahead selects, and only the pages
+shown store anything. The Defaults page's grid is drawn by KiCad and isn't on the accessibility
+bus, so `setup-defaults` changes the dimension fields only; the project KiCad saves still holds
+every grid value as the panel stores it.
+
 KiCad's save writes the project when its settings no longer match what it read, not only when
 a setting changed (`JSON_SETTINGS::SaveToFile`, which also skips a write whose bytes equal the
 file's). A save that changes nothing writes out most corpus projects whole, such as the short

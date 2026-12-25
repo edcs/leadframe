@@ -1,0 +1,48 @@
+# Board Setup's Formatting page on the styled empty board: dashed lines get a 10.5 dash and a
+# 2 gap (ratios of the line width, kept in the board's plot options), footprint fields stop
+# taking the board's defaults and barcodes start. The board editor's dialog makes the change
+# (KiCad's API can set neither), and the save writes the board and the project.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# The dialog opens with the focus in its search box, and a search builds every page, which
+# then all store their settings at OK. Tab moves to the page tree, whose type-ahead picks the
+# page alone.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Form"
+
+[[kicad]]
+fill = "Dash length:"
+text = "10.5"
+
+[[kicad]]
+fill = "Gap length:"
+text = "2"
+
+[[kicad]]
+check = "Apply board defaults to footprint fields"
+value = false
+
+[[kicad]]
+check = "Apply board defaults to footprint barcodes"
+value = true
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "formatting"
+fields = { dash_length = 10.5, gap_length = 2.0, apply_board_defaults_to_footprint_fields = false, apply_board_defaults_to_footprint_barcodes = true }

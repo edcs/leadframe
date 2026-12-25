@@ -787,3 +787,313 @@ fn undoing_a_class_change_on_a_board_without_a_project_restores_its_own_classes(
     ok(&mut ws, json!({"command": "redo"}));
     assert_eq!(property(&mut ws, via, "Hole"), "0.9");
 }
+
+// ---------------------------------------------------------------------------------------------
+// The defaults and formatting pages
+
+fn page(ws: &mut Workspace, page: &str) -> Value {
+    ok(ws, json!({"command": "get_board_setup", "page": page}))["fields"].clone()
+}
+
+fn set_page(ws: &mut Workspace, page: &str, fields: Value) -> Result<Value, ApiError> {
+    run(
+        ws,
+        json!({"command": "set_board_setup", "page": page, "fields": fields}),
+    )
+}
+
+/// The saved project, read back.
+fn saved_project(ws: &mut Workspace, path: &Path) -> Value {
+    ok(ws, json!({"command": "save"}));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn the_defaults_page_reads_kicads_defaults_and_round_trips() {
+    let (mut ws, dir) = opened("empty-styled", "defaults_round_trip");
+    let fields = page(&mut ws, "defaults");
+    // The short project sets none of them, so they are the `BOARD_DESIGN_SETTINGS`
+    // constructor's, which keeps nothing upright (KiCad leaves a parameter the project lacks
+    // as it was).
+    assert_eq!(
+        fields["silk_layers"],
+        json!({"line_thickness": 0.1, "text_width": 1.0, "text_height": 1.0,
+               "text_thickness": 0.1, "italic": false, "keep_upright": false})
+    );
+    assert_eq!(
+        fields["copper_layers"],
+        json!({"line_thickness": 0.2, "text_width": 1.5, "text_height": 1.5,
+               "text_thickness": 0.3, "italic": false, "keep_upright": false})
+    );
+    // The panel's Edge Cuts and Courtyards rows have a line thickness only.
+    assert_eq!(fields["edge_cuts"], json!({"line_thickness": 0.05}));
+    assert_eq!(fields["courtyards"], json!({"line_thickness": 0.05}));
+    assert_eq!(fields["fab_layers"]["text_thickness"], 0.15);
+    assert_eq!(fields["other_layers"]["line_thickness"], 0.1);
+    assert_eq!(fields["units"], "Automatic");
+    assert_eq!(fields["units_format"], "1234");
+    assert_eq!(fields["precision"], "0.0000");
+    assert_eq!(fields["text_position"], "Outside");
+    assert_eq!(fields["keep_text_aligned"], true);
+    assert_eq!(fields["suppress_trailing_zeroes"], true);
+    assert_eq!(fields["arrow_length"], 1.27);
+    assert_eq!(fields["extension_line_offset"], 0.5);
+
+    set_page(
+        &mut ws,
+        "defaults",
+        json!({
+            "silk_layers": {"text_height": 1.5, "italic": true},
+            "edge_cuts": {"line_thickness": 0.15},
+            "units": "Millimeters",
+            "units_format": "1234 (mm)",
+            "precision": "0.00",
+            "text_position": "Inline",
+            "keep_text_aligned": false,
+            "suppress_trailing_zeroes": false,
+            "arrow_length": 1.5,
+            "extension_line_offset": 0.25
+        }),
+    )
+    .unwrap();
+    let after = page(&mut ws, "defaults");
+    assert_eq!(after["silk_layers"]["text_height"], 1.5);
+    assert_eq!(
+        after["silk_layers"]["text_width"], 1.0,
+        "a cell left out keeps its value"
+    );
+    assert_eq!(after["silk_layers"]["italic"], true);
+    assert_eq!(after["edge_cuts"], json!({"line_thickness": 0.15}));
+    assert_eq!(after["units"], "Millimeters");
+    assert_eq!(after["units_format"], "1234 (mm)");
+    assert_eq!(after["precision"], "0.00");
+    assert_eq!(after["text_position"], "Inline");
+    assert_eq!(after["keep_text_aligned"], false);
+    assert_eq!(after["suppress_trailing_zeroes"], false);
+    assert_eq!(after["arrow_length"], 1.5);
+    assert_eq!(after["extension_line_offset"], 0.25);
+    assert_eq!(after["copper_layers"], fields["copper_layers"]);
+
+    // The same values again change nothing.
+    let r = set_page(&mut ws, "defaults", json!({"units": "Millimeters"})).unwrap();
+    assert_eq!(r["revision"], 1);
+
+    // The file holds the lengths as KiCad stores them: the grid's in millimetres, the arrow
+    // length and extension offset as whole internal units.
+    let tree = saved_project(&mut ws, &dir.join("empty-styled.kicad_pro"));
+    let defaults = &tree["board"]["design_settings"]["defaults"];
+    assert_eq!(defaults["silk_text_size_v"], json!(1.5));
+    assert_eq!(defaults["silk_text_italic"], json!(true));
+    assert_eq!(defaults["board_outline_line_width"], json!(0.15));
+    assert_eq!(defaults["dimension_units"], json!(2));
+    assert_eq!(defaults["dimension_precision"], json!(2));
+    assert_eq!(defaults["dimensions"]["units_format"], json!(2));
+    assert_eq!(defaults["dimensions"]["text_position"], json!(1));
+    assert_eq!(defaults["dimensions"]["arrow_length"], json!(1500000));
+    assert_eq!(defaults["dimensions"]["extension_offset"], json!(250000));
+
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(page(&mut ws, "defaults"), fields);
+    ok(&mut ws, json!({"command": "redo"}));
+    assert_eq!(page(&mut ws, "defaults"), after);
+}
+
+#[test]
+fn the_defaults_panel_s_checks_give_kicads_messages() {
+    let (mut ws, _) = opened("empty-styled", "defaults_checks");
+    let refused = |ws: &mut Workspace, fields: Value| {
+        let e = set_page(ws, "defaults", fields.clone()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument, "{fields}");
+        e.message
+    };
+    assert_eq!(
+        refused(&mut ws, json!({"silk_layers": {"line_thickness": 0.001}})),
+        "defaults: Silk Layers: Incorrect line width.\nIt must be between 0.005 mm and 100 mm"
+    );
+    assert_eq!(
+        refused(&mut ws, json!({"copper_layers": {"text_height": 300}})),
+        "defaults: Copper Layers: Text size is incorrect.\nSize must be between 0.001 mm and 250 mm"
+    );
+    assert_eq!(
+        refused(&mut ws, json!({"fab_layers": {"text_thickness": 0.3}})),
+        "defaults: Fab Layers: Text thickness is too large.\nIt will be truncated to 0.25 mm"
+    );
+    assert_eq!(
+        refused(&mut ws, json!({"other_layers": {"text_thickness": 0.001}})),
+        "defaults: Other Layers: Text thickness is too small.\nIt will be truncated to 0.005 mm"
+    );
+    // Every row's errors, in the grid's order, as the panel lists them.
+    assert_eq!(
+        refused(
+            &mut ws,
+            json!({"courtyards": {"line_thickness": 200}, "silk_layers": {"text_width": 0}})
+        ),
+        "defaults: Silk Layers: Text size is incorrect.\nSize must be between 0.001 mm and 250 mm\
+         \n\nCourtyards: Incorrect line width.\nIt must be between 0.005 mm and 100 mm"
+    );
+    // The disabled cells, the choices and the shapes.
+    for fields in [
+        json!({"edge_cuts": {"text_height": 1}}),
+        json!({"courtyards": {"italic": true}}),
+        json!({"units": "Feet"}),
+        json!({"precision": 3}),
+        json!({"silk_layers": {"text_height": "big"}}),
+        json!({"silk_layers": 1}),
+        json!({"silk_layers": {"colour": 1}}),
+        json!({"arrow_length": "long"}),
+        json!({"keep_aligned_with_dimension": true}),
+    ] {
+        refused(&mut ws, fields);
+    }
+    assert_eq!(ws.documents()[0].revision(), 0, "a refusal changes nothing");
+}
+
+#[test]
+fn the_formatting_page_round_trips_through_the_board_and_the_project() {
+    let (mut ws, dir) = opened("empty-styled", "formatting_round_trip");
+    let fields = page(&mut ws, "formatting");
+    assert_eq!(
+        fields,
+        json!({
+            "dash_length": 12.0,
+            "gap_length": 3.0,
+            "apply_board_defaults_to_footprint_fields": true,
+            "apply_board_defaults_to_footprint_text": true,
+            "apply_board_defaults_to_non_copper_footprint_shapes": true,
+            "apply_board_defaults_to_footprint_dimensions": false,
+            "apply_board_defaults_to_footprint_barcodes": false
+        })
+    );
+    let (_, set) = execute(
+        &mut ws,
+        json!({"command": "set_board_setup", "page": "formatting", "fields": {
+            "dash_length": 10.5,
+            "gap_length": 2.0,
+            "apply_board_defaults_to_footprint_fields": false,
+            "apply_board_defaults_to_footprint_barcodes": true
+        }}),
+    )
+    .unwrap();
+    let setup = set
+        .unwrap()
+        .setup
+        .expect("the change set carries the setup");
+    assert!(
+        setup
+            .board
+            .as_deref()
+            .is_some_and(|b| b.contains("(dashed_line_dash_ratio 10.5")),
+        "{:?}",
+        setup.board
+    );
+    assert_eq!(
+        setup.project.as_ref().unwrap()["board"]["design_settings"]["defaults"]["apply_defaults_to_fp_barcodes"],
+        true
+    );
+    let after = page(&mut ws, "formatting");
+    assert_eq!(after["dash_length"], 10.5);
+    assert_eq!(after["gap_length"], 2.0);
+    assert_eq!(after["apply_board_defaults_to_footprint_fields"], false);
+    assert_eq!(after["apply_board_defaults_to_footprint_text"], true);
+    assert_eq!(after["apply_board_defaults_to_footprint_barcodes"], true);
+
+    let tree = saved_project(&mut ws, &dir.join("empty-styled.kicad_pro"));
+    let defaults = &tree["board"]["design_settings"]["defaults"];
+    assert_eq!(defaults["apply_defaults_to_fp_fields"], json!(false));
+    assert_eq!(defaults["apply_defaults_to_fp_barcodes"], json!(true));
+    let board = std::fs::read_to_string(dir.join("empty-styled.kicad_pcb")).unwrap();
+    assert!(board.contains("(dashed_line_dash_ratio 10.5)"), "{board}");
+    assert!(board.contains("(dashed_line_gap_ratio 2)"), "{board}");
+
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(page(&mut ws, "formatting"), fields);
+    ok(&mut ws, json!({"command": "redo"}));
+    assert_eq!(page(&mut ws, "formatting"), after);
+
+    for fields in [
+        json!({"dash_length": "long"}),
+        json!({"apply_board_defaults_to_footprint_text": 1}),
+        json!({"apply_defaults_to_fp_text": true}),
+    ] {
+        let e = set_page(&mut ws, "formatting", fields.clone()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument, "{fields}");
+    }
+}
+
+/// `empty-styled` with the `Resistor_SMD` fixture library in its project's table.
+fn opened_with_library(name: &str) -> (Workspace, PathBuf) {
+    let (mut ws, dir) = opened("empty-styled", name);
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/Resistor_SMD.pretty");
+    std::fs::write(
+        dir.join("fp-lib-table"),
+        format!(
+            "(fp_lib_table\n\t(version 7)\n\t(lib (name \"Resistor_SMD\") (type \"KiCad\") \
+             (uri \"{}\") (options \"\") (descr \"\"))\n)\n",
+            data.display()
+        ),
+    )
+    .unwrap();
+    ws.set_libraries(std::sync::Arc::new(lf_library::Libraries::new(
+        lf_library::LibraryConfig {
+            settings_dir: None,
+            install_footprint_dir: None,
+            template_dir: None,
+            env: Default::default(),
+            notice: None,
+        },
+    )));
+    (ws, dir)
+}
+
+/// The text sizes of a placed footprint's Reference field and of its `${REFERENCE}` text, in
+/// internal units.
+fn placed_text_heights(ws: &Workspace) -> (i32, i32) {
+    use lf_board::BoardItem;
+    let board = &ws.documents()[0].board;
+    let (_, fp) = board.footprints().next().expect("a footprint");
+    let reference = fp
+        .fields
+        .iter()
+        .find_map(|f| match board.item(f) {
+            Some(BoardItem::Field(f)) if f.name() == "Reference" => {
+                Some(f.text.text.attributes.size.y)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let text = fp
+        .drawings
+        .iter()
+        .find_map(|d| match board.item(d) {
+            Some(BoardItem::Text(t)) => Some(t.text.attributes.size.y),
+            _ => None,
+        })
+        .unwrap();
+    (reference, text)
+}
+
+/// With footprint fields and text taking the board's defaults, a footprint placed after the
+/// defaults change takes the new silk and fab text heights.
+#[test]
+fn a_placed_footprint_takes_the_pages_text_heights() {
+    let (mut ws, _) = opened_with_library("defaults_place");
+    set_page(
+        &mut ws,
+        "formatting",
+        json!({"apply_board_defaults_to_footprint_fields": true,
+               "apply_board_defaults_to_footprint_text": true}),
+    )
+    .unwrap();
+    set_page(
+        &mut ws,
+        "defaults",
+        json!({"silk_layers": {"text_height": 1.5}, "fab_layers": {"text_height": 0.8}}),
+    )
+    .unwrap();
+    ok(
+        &mut ws,
+        json!({"command": "place_footprint", "library": "Resistor_SMD",
+               "name": "R_0603_1608Metric", "x": 10.0, "y": 10.0}),
+    );
+    assert_eq!(placed_text_heights(&ws), (1_500_000, 800_000));
+}

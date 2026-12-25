@@ -30,6 +30,14 @@ const LEFT_ALONE: &[&str] = &[
     "vendor/kicad/qa/data/pcbnew/odbpp/two_board_islands.kicad_pro",
     "vendor/kicad/qa/data/pcbnew/padvia.kicad_pro",
     "vendor/kicad/qa/data/pcbnew/stitch_fp_rulearea.kicad_pro",
+    "corpus/edits/net-class-add/after.kicad_pro",
+    "corpus/edits/net-class-default-track-width/after.kicad_pro",
+    "corpus/edits/net-class-demo-add/after.kicad_pro",
+    "corpus/edits/net-class-demo-default-track-width/after.kicad_pro",
+    "corpus/edits/net-class-demo-pattern-add/after.kicad_pro",
+    "corpus/edits/net-class-pattern-add/after.kicad_pro",
+    "corpus/edits/setup-defaults/after.kicad_pro",
+    "corpus/edits/setup-formatting/after.kicad_pro",
     "corpus/edits/text-variable-add/after.kicad_pro",
 ];
 

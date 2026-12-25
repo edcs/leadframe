@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::ApplyDefaultSettings), pcbnew/pcb_text.cpp, pcb_textbox.cpp, pcb_shape.cpp, pcb_dimension.cpp and pcb_barcode.cpp (StyleFromSettings), pcbnew/board_design_settings.cpp (the `defaults.*` parameters: line widths, text styles, dimension settings and `apply_defaults_to_fp_*`) @ 717864d
+// Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::ApplyDefaultSettings), pcbnew/pcb_text.cpp, pcb_textbox.cpp, pcb_shape.cpp, pcb_dimension.cpp and pcb_barcode.cpp (StyleFromSettings), pcbnew/board_design_settings.cpp (the `defaults.*` parameters: line widths, text styles, dimension settings, the arrow length and extension offset, and `apply_defaults_to_fp_*`) @ 717864d
 // Deliberate differences: a text's size and thickness are stored at the library size, the board size over the footprint's scale, as Leadframe's other text setters store them. A restyled text in an outline font loses its render cache, as KiCad's does, and Leadframe can't lay its glyphs out again yet. A text's side is `IsBackLayer` of its layer, not `BOARD::IsBackLayer`, as for a text read from a file.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -40,6 +40,10 @@ pub struct ItemStyles {
     pub dimension_text_position: i32,
     /// `m_DimensionKeepTextAligned`.
     pub dimension_keep_text_aligned: bool,
+    /// `m_DimensionArrowLength`, which the dimension tools give a new dimension.
+    pub dimension_arrow_length: i32,
+    /// `m_DimensionExtensionOffset`, likewise.
+    pub dimension_extension_offset: i32,
 }
 
 impl ItemStyles {
@@ -62,6 +66,10 @@ impl ItemStyles {
             dimension_suppress_zeroes: true,
             dimension_text_position: 0,
             dimension_keep_text_aligned: true,
+            // `DEFAULT_DIMENSION_ARROW_LENGTH` (50 mils) and
+            // `DEFAULT_DIMENSION_EXTENSION_OFFSET` (0.5 mm).
+            dimension_arrow_length: mm_to_iu(1.27),
+            dimension_extension_offset: mm_to_iu(0.5),
         };
         if let Some(json) = project.map(|p| &p.design_defaults) {
             styles.read_project(json);
@@ -140,6 +148,24 @@ impl ItemStyles {
             .and_then(Value::as_bool)
         {
             self.dimension_keep_text_aligned = v;
+        }
+        // `PARAM<int>`s: whole internal units, as the file holds them; a fraction is cut off,
+        // as nlohmann's `get<int>` cuts it.
+        let int = |key: &str| {
+            let v = dims.and_then(|d| d.get(key))?;
+            match v.as_i64() {
+                Some(n) => i32::try_from(n).ok(),
+                None => v
+                    .as_f64()
+                    .filter(|f| f.abs() <= f64::from(i32::MAX))
+                    .map(|f| f as i32),
+            }
+        };
+        if let Some(v) = int("arrow_length") {
+            self.dimension_arrow_length = v;
+        }
+        if let Some(v) = int("extension_offset") {
+            self.dimension_extension_offset = v;
         }
     }
 }

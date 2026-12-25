@@ -10,6 +10,8 @@
 //! every page (finding it, checking the field names, copying the project's text variables into
 //! the board's properties as KiCad does when the dialog closes) is here.
 
+pub mod defaults;
+pub mod formatting;
 pub mod net_classes;
 pub mod text_variables;
 
@@ -60,6 +62,8 @@ const fn page<P: SetupPage>() -> Page {
 
 /// Every page offered, in the dialog's order.
 pub const PAGES: &[Page] = &[
+    page::<defaults::Defaults>(),
+    page::<formatting::Formatting>(),
     page::<text_variables::TextVariables>(),
     page::<net_classes::NetClasses>(),
 ];
@@ -127,6 +131,26 @@ pub fn fields_of<'a>(
         )));
     }
     Ok(map)
+}
+
+/// The object at `path` in a settings tree, made (and a value that isn't an object replaced)
+/// where it isn't one.
+pub fn object_at<'a>(tree: &'a mut Value, path: &[&str]) -> &'a mut Map<String, Value> {
+    let mut node = tree;
+    for key in path {
+        if !node.is_object() {
+            *node = Value::Object(Map::new());
+        }
+        node = node
+            .as_object_mut()
+            .unwrap()
+            .entry(*key)
+            .or_insert_with(|| Value::Object(Map::new()));
+    }
+    if !node.is_object() {
+        *node = Value::Object(Map::new());
+    }
+    node.as_object_mut().unwrap()
 }
 
 /// The project's text variables in a settings tree, as `PROJECT::GetTextVars` gives them.

@@ -2599,3 +2599,41 @@ fn the_replica_reads_an_old_boards_classes_where_the_server_does() {
     pair.edit(Command::Redo).expect("the redo is taken");
     agree(&pair, "after the redo", 0.9);
 }
+
+/// The formatting page's dash and gap ratios are the board's: after the change, its undo and
+/// its redo, the replica's board has the server's.
+#[test]
+fn the_replica_follows_the_formatting_pages_dash_ratios() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "nets.kicad_pcb");
+    let doc = pair.doc();
+    let (text, nets) = snapshot_of(&doc.board);
+    let (variables, net_settings) = project_of(doc);
+    let revision = doc.revision();
+    pair.replica
+        .load_snapshot(&text, revision, &variables, &net_settings, &nets)
+        .unwrap();
+    let ratios = |board: &lf_board::Board| {
+        let plot = &board.design_settings.plot_params;
+        (plot.dashed_line_dash_ratio, plot.dashed_line_gap_ratio)
+    };
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "formatting",
+        "fields": {"dash_length": 6.0, "gap_length": 1.5}
+    }))
+    .unwrap();
+    for (step, want) in [
+        (command, (6.0, 1.5)),
+        (Command::Undo, (12.0, 3.0)),
+        (Command::Redo, (6.0, 1.5)),
+    ] {
+        let set = pair.run(step).expect("a change set");
+        assert!(
+            pair.replica
+                .apply_change_set(&serde_json::to_string(&set).unwrap())
+                .unwrap()
+        );
+        assert_eq!(ratios(&pair.doc().board), want);
+        assert_eq!(ratios(pair.replica.board()), want);
+        pair.assert_agree("formatting");
+    }
+}
