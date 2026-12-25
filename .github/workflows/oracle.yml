@@ -262,3 +262,12 @@ jobs:
       # The reference edits, the chooser's search pairs among them, read the fetched library.
       - name: Run the reference edits on the fetched library
         run: cargo test --release -j 8 -p lf-conformance --test edit_pairs -- --test-threads=8
+
+      # An agent makes a new board over MCP, sets up its stackup and net classes, places
+      # footprints from the fetched library, routes them and saves; kicad-cli's DRC finds nothing
+      # unconnected and its resave of the board is the same file.
+      - name: Run the new board acceptance test on the fetched library
+        run: cargo test --release -j 8 -p lf-server --test new_board_acceptance
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
+          LEADFRAME_KICAD_CLI: kicad-cli-nightly
