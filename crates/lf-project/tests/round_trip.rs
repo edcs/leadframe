@@ -63,6 +63,7 @@ const BOARD_SETTINGS: &[&str] = &[
     "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_fail.kicad_pro",
     "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_pass.kicad_pro",
     "vendor/kicad/qa/data/pcbnew/line_ending_zone_flood/line_ending_zone_flood.kicad_pro",
+    "corpus/edits/old-board-migrated.kicad_pro",
     "corpus/edits/old-board-setup.kicad_pro",
 ];
 

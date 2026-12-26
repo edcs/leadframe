@@ -37,10 +37,12 @@ pub fn read_board_project(board_path: &Path) -> Result<Option<ProjectSettings>, 
     }
     let legacy = board_path.with_extension("pro");
     if legacy.is_file() {
-        let text = std::fs::read_to_string(&legacy)
+        let bytes = std::fs::read(&legacy)
             .map_err(|e| ReadError::Io(format!("{}: {e}", legacy.display())))?;
+        let folder = board_path.parent().unwrap_or(board_path).to_string_lossy();
+        let config = lf_project::LegacyConfig::parse_bytes(&bytes).with_project_dir(&folder);
         let mut project = lf_project::ProjectFile::new("project.kicad_pro");
-        project.migrate_from_legacy(&lf_project::LegacyConfig::parse(&text));
+        project.migrate_from_legacy(&config);
         return Ok(Some(project.view()));
     }
     Ok(None)

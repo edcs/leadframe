@@ -1,5 +1,5 @@
 // Ported from KiCad: common/project/project_file.cpp (PROJECT_FILE::MigrateFromLegacy), common/settings/json_settings.cpp (JSON_SETTINGS::LoadFromFile's migrateFromLegacy, fromLegacy, fromLegacyString), thirdparty/nlohmann_json (json_pointer::get_unchecked, which `Set` of a `legacy` key runs into) @ 717864d, with what those call outside KiCad: wxWidgets src/common/fileconf.cpp (wxFileConfig::Parse, SetPath, DeleteEntry, DoReadLong, FilterInEntryName, FilterInValue), src/common/config.cpp (wxConfigBase::Read, DoReadDouble, DoReadBool), src/common/string.cpp (wxString::ToCDouble, ToLong) and src/common/arrstr.cpp (wxSplit), which aren't vendored
-// Deliberate differences: `wxConfigBase::Read` expands environment variables in a value; here no value is expanded, so the project doesn't depend on the environment the server runs in. A hexadecimal number, which `strtod` reads, is read as the `0` before the `x`.
+// Deliberate differences: `wxConfigBase::Read` expands environment variables (`$NAME`, `${NAME}`, `$(NAME)`) in every value it reads. Only `KIPRJMOD`, which KiCad itself sets to the project's folder, is expanded here; any other is left as written, as if unset, since the server's environment isn't the one KiCad runs in. A hexadecimal number, which `strtod` reads, is read as the `0` before the `x`. A file with a UTF-16 or UTF-32 byte order mark, which `wxConvAuto` decodes, is read as Latin-1.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A KiCad 5 `.pro` file, read as `wxFileConfig` reads it, and migrated into a project as
@@ -15,6 +15,8 @@ use crate::json;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LegacyConfig {
     root: Group,
+    /// The project's folder, which KiCad sets as `KIPRJMOD` before it reads the file.
+    project_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,7 +84,28 @@ impl LegacyConfig {
                 }
             }
         }
-        LegacyConfig { root: cursor.root }
+        LegacyConfig {
+            root: cursor.root,
+            project_dir: None,
+        }
+    }
+
+    /// [`LegacyConfig::parse`] of a file's bytes, decoded as `wxConvAuto` decodes them: UTF-8
+    /// (without its byte order mark), or Latin-1 when they aren't UTF-8.
+    pub fn parse_bytes(bytes: &[u8]) -> LegacyConfig {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => LegacyConfig::parse(text),
+            Err(_) => {
+                LegacyConfig::parse(&bytes.iter().map(|&b| char::from(b)).collect::<String>())
+            }
+        }
+    }
+
+    /// The config read for the project in `dir`, absolute: `SETTINGS_MANAGER::LoadProject`
+    /// sets `KIPRJMOD` to it before the migration reads the values, which expand it.
+    pub fn with_project_dir(mut self, dir: &str) -> LegacyConfig {
+        self.project_dir = Some(dir.to_string());
+        self
     }
 
     /// The value of `key` in the group at `path` (`""` for the root, else `/a/b`), as
@@ -173,6 +196,8 @@ struct Cursor {
     root: Group,
     /// The current group's path from the root, by the names its groups hold.
     path: Vec<String>,
+    /// `KIPRJMOD`'s value, when the project's folder is known.
+    project_dir: Option<String>,
 }
 
 impl Cursor {
@@ -198,23 +223,16 @@ impl Cursor {
         group
     }
 
-    /// `wxFileConfig::SetPath`: an absolute path, or one relative to the current group, whose
-    /// missing groups are made. `..` goes up a level, and empty parts and `.` are skipped.
+    /// `wxFileConfig::SetPath`: an absolute path, or one relative to the current group, split
+    /// as [`split_path`] splits it, whose missing groups are made.
     fn set_path(&mut self, path: &str) {
-        let mut parts: Vec<String> = if path.is_empty() || path.starts_with('/') {
+        let parts = if path.is_empty() {
             Vec::new()
+        } else if path.starts_with('/') {
+            split_path(path)
         } else {
-            self.path.clone()
+            split_path(&format!("/{}/{path}", self.path.join("/")))
         };
-        for part in path.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    parts.pop();
-                }
-                name => parts.push(name.to_string()),
-            }
-        }
         let mut names = Vec::with_capacity(parts.len());
         let mut group = &mut self.root;
         for part in parts {
@@ -237,9 +255,12 @@ impl Cursor {
         self.path = names;
     }
 
-    fn read(&self, key: &str) -> Option<&str> {
+    /// `wxConfigBase::Read( key, wxString* )`: the value, with `KIPRJMOD` expanded
+    /// ([`expand_env_vars`]).
+    fn read(&self, key: &str) -> Option<String> {
         let group = self.current();
-        group.entry(key).ok().map(|i| group.entries[i].1.as_str())
+        let value = &group.entries[group.entry(key).ok()?].1;
+        Some(expand_env_vars(value, self.project_dir.as_deref()))
     }
 
     /// `wxFileConfig::DeleteEntry( key, true )`: a group left empty is deleted, and its parent
@@ -271,7 +292,7 @@ impl Cursor {
     /// `wxConfigBase::Read( key, double* )`. A value only partly a number stores the part read
     /// and reads as missing, as `wxString::ToCDouble` does.
     fn read_double(&self, key: &str, val: &mut f64) -> bool {
-        let Some((x, whole)) = self.read(key).and_then(strtod) else {
+        let Some((x, whole)) = self.read(key).as_deref().and_then(strtod) else {
             return false;
         };
         *val = x;
@@ -371,27 +392,118 @@ fn strtol(s: &str) -> Option<(i64, bool)> {
     Some((value, end == t.len()))
 }
 
-/// `wxSplit( str, sep )` with its default escape, a backslash: a separator after a backslash
-/// is kept in place of the backslash.
+/// `wxSplit( str, sep )` with its default escape, a backslash: a backslash before the
+/// separator or another backslash makes that character plain and is dropped; before anything
+/// else, or at the end, it stays. A string that isn't empty always ends with a token.
 fn wx_split(s: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
-    let mut prev = '\0';
-    for c in s.chars() {
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
         if c == sep {
-            if prev == '\\' {
-                current.pop();
-                current.push(sep);
-            } else {
-                out.push(std::mem::take(&mut current));
+            out.push(std::mem::take(&mut current));
+        } else if c == '\\' {
+            let Some(next) = chars.next() else {
+                current.push(c);
+                break;
+            };
+            if next != sep && next != '\\' {
+                current.push(c);
             }
+            current.push(next);
         } else {
             current.push(c);
         }
-        prev = c;
     }
-    if !current.is_empty() || prev == sep {
+    if !s.is_empty() {
         out.push(current);
+    }
+    out
+}
+
+/// `wxSplitPath`: the parts of a `/`-separated path. `..` drops the part before it, and empty
+/// parts are skipped. A `.` part is skipped, but the `.` stays at the start of the next part,
+/// so `a/./b` is `a` and `.b`.
+fn split_path(path: &str) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut chars = path.chars();
+    loop {
+        let c = chars.next();
+        if c.is_none() || c == Some('/') {
+            if current == "." {
+                // ignored, and kept
+            } else if current == ".." {
+                parts.pop();
+                current.clear();
+            } else if !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
+            }
+            if c.is_none() {
+                break;
+            }
+        } else if let Some(c) = c {
+            current.push(c);
+        }
+    }
+    parts
+}
+
+/// `wxExpandEnvVars` with only `KIPRJMOD` set (to `project_dir`, when known): `$NAME`,
+/// `${NAME}` and `$(NAME)`, a name being letters, digits and `_`, become the variable's value;
+/// any other is left as written. A backslash before `$` or `%` is dropped.
+fn expand_env_vars(s: &str, project_dir: Option<&str>) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut n = 0;
+    while n < chars.len() {
+        match chars[n] {
+            '$' => {
+                let bracket = match chars.get(n + 1) {
+                    Some('(') => {
+                        n += 1;
+                        Some(')')
+                    }
+                    Some('{') => {
+                        n += 1;
+                        Some('}')
+                    }
+                    _ => None,
+                };
+                let mut m = n + 1;
+                while m < chars.len() && (chars[m].is_alphanumeric() || chars[m] == '_') {
+                    m += 1;
+                }
+                let name: String = chars[n + 1..m].iter().collect();
+                let value = project_dir.filter(|_| name == "KIPRJMOD");
+                if let Some(value) = value {
+                    out.push_str(value);
+                } else {
+                    if bracket.is_some() {
+                        out.push(chars[n - 1]);
+                    }
+                    out.push(chars[n]);
+                    out.push_str(&name);
+                }
+                if let Some(bracket) = bracket
+                    && chars.get(m) == Some(&bracket)
+                {
+                    if value.is_none() {
+                        out.push(bracket);
+                    }
+                    m += 1;
+                }
+                n = m;
+            }
+            '\\' if matches!(chars.get(n + 1), Some('$' | '%')) => {
+                out.push(chars[n + 1]);
+                n += 2;
+            }
+            c => {
+                out.push(c);
+                n += 1;
+            }
+        }
     }
     out
 }
@@ -410,7 +522,7 @@ impl Migration {
     /// `fromLegacyString`: the value of `key` in the current group, set at `dest`. False when
     /// there is none.
     fn legacy_string(&mut self, key: &str, dest: &str) -> bool {
-        let Some(value) = self.cfg.read(key).map(str::to_string) else {
+        let Some(value) = self.cfg.read(key) else {
             return false;
         };
         self.set(dest, json!(value));
@@ -456,7 +568,7 @@ impl Migration {
         let mut libs = Vec::new();
         for i in 1.. {
             let key = format!("PinnedItems{i}");
-            let Some(lib) = self.cfg.read(&key).map(str::to_string) else {
+            let Some(lib) = self.cfg.read(&key) else {
                 break;
             };
             libs.push(json!(lib));
@@ -490,7 +602,7 @@ impl Migration {
             let Some(entry) = self.cfg.read(&i.to_string()) else {
                 break;
             };
-            if let [name, value] = &wx_split(entry, ':')[..] {
+            if let [name, value] = &wx_split(&entry, ':')[..] {
                 vars[name.as_str()] = json!(value);
             }
         }
@@ -780,7 +892,7 @@ impl Migration {
             let Some(entry) = self.cfg.read(&i.to_string()) else {
                 break;
             };
-            if let [uuid, name] = &wx_split(entry, ':')[..] {
+            if let [uuid, name] = &wx_split(&entry, ':')[..] {
                 sheets.push(json!([uuid, name]));
             }
         }
@@ -817,6 +929,7 @@ impl ProjectFile {
             cfg: Cursor {
                 root: config.root.clone(),
                 path: Vec::new(),
+                project_dir: config.project_dir.clone(),
             },
             doc: json!({}),
         };
