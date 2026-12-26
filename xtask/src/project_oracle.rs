@@ -329,6 +329,81 @@ fn new_project_inner(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The old board `migrated-project` pairs with the project KiCad migrates from its `.pro`.
+const MIGRATED_SOURCE: &str = "vendor/kicad/qa/data/pcbnew/issue4257";
+
+/// The stem of that pair in `corpus/edits`.
+pub const MIGRATED_STEM: &str = "old-board-migrated";
+
+/// `cargo xtask migrated-project`: KiCad's project manager migrates issue4257's legacy `.pro`
+/// into `corpus/edits/old-board-migrated.kicad_pro`, beside a copy of the board, which isn't
+/// resaved: an old board with a project file whose design settings are the `.pro`'s.
+///
+/// `OpenDocument` of the project with no `.kicad_pro` loads it as `LoadProject` does, with no
+/// board: `PROJECT_FILE::LoadFromFile` migrates the `.pro` (`MigrateFromLegacy`) and no board
+/// attaches its design settings. A plain save would find nothing changed, so `SetTextVariables`
+/// saves it twice, first with a variable added and then with the variables it read, which
+/// leaves what a forced save writes.
+pub fn migrated_project(root: &Path) -> Result<(), String> {
+    migrated_project_inner(root).map_err(|e| format!("{e:#}"))
+}
+
+fn migrated_project_inner(root: &Path) -> anyhow::Result<()> {
+    let work = root.join("target/tmp/migrated-project");
+    fs::remove_dir_all(&work).ok();
+    let config = work.join("config");
+    let dir = work.join("project");
+    for d in [&config, &dir] {
+        fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+    }
+    let source = root.join(MIGRATED_SOURCE);
+    fs::copy(
+        source.with_extension("pro"),
+        dir.join(format!("{MIGRATED_STEM}.pro")),
+    )?;
+    let pro = dir.join(format!("{MIGRATED_STEM}.kicad_pro"));
+    let mut api = KicadApi::start_server(None, "migrated-project", Some(&config))?;
+    let opened = api.request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.OpenDocument",
+        "type": "DOCTYPE_PROJECT",
+        "path": pro.to_string_lossy(),
+    }))?;
+    let document = opened
+        .get("document")
+        .cloned()
+        .context("OpenDocument gave no document")?;
+    let read = api.request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.GetTextVariables",
+        "document": document,
+    }))?;
+    let variables =
+        json!({"variables": read.get("variables").cloned().unwrap_or_else(|| json!({}))});
+    let mut added = variables.clone();
+    added["variables"]["MIGRATED_PROJECT"] = json!("1");
+    for variables in [added, variables] {
+        api.request(&json!({
+            "@type": "type.googleapis.com/kiapi.common.commands.SetTextVariables",
+            "document": document,
+            "variables": variables,
+            "merge_mode": "MMM_REPLACE",
+        }))?;
+    }
+    drop(api);
+    let text = fs::read(&pro).with_context(|| format!("reading {}", pro.display()))?;
+    let edits = root.join("corpus/edits");
+    fs::write(edits.join(format!("{MIGRATED_STEM}.kicad_pro")), &text)?;
+    fs::copy(
+        source.with_extension("kicad_pcb"),
+        edits.join(format!("{MIGRATED_STEM}.kicad_pcb")),
+    )?;
+    fs::remove_dir_all(&work).ok();
+    println!(
+        "migrated-project: wrote corpus/edits/{MIGRATED_STEM}.kicad_pro and .kicad_pcb with {}",
+        oracle::installed_package().map_err(|e| anyhow!(e))?
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

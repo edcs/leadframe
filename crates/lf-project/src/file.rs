@@ -64,6 +64,9 @@ pub struct ProjectFile {
     touched: bool,
     /// The board's own design settings were taken, which KiCad's next save stores.
     board_settings_unstored: bool,
+    /// The file's `board.design_settings` before the design settings' load changed it, for a
+    /// board whose settings are never loaded from the project.
+    unloaded_board_original: Option<Value>,
 }
 
 /// The project file of KiCad's default project template, as `EnsureDefaultProjectTemplate`
@@ -164,6 +167,7 @@ impl ProjectFile {
             }
         }
 
+        let unloaded_board_original = json::get(&original, "board.design_settings").cloned();
         if with_board {
             let (failed, bom) = load_design_settings(&mut store, &mut original, &defaults);
             migration_failed |= failed;
@@ -181,6 +185,7 @@ impl ProjectFile {
             bom_mismatch,
             touched: false,
             board_settings_unstored: false,
+            unloaded_board_original,
         }
     }
 
@@ -204,6 +209,7 @@ impl ProjectFile {
             bom_mismatch: false,
             touched: false,
             board_settings_unstored: false,
+            unloaded_board_original: None,
         }
     }
 
@@ -294,6 +300,13 @@ impl ProjectFile {
         use lf_board::LayerClass as C;
         let mm = |iu: i32| json::float(f64::from(iu) / crate::params::inv_scale());
         self.board_settings_unstored = true;
+        // The design settings' `LoadFromFile` never ran, so the tree a save starts from keeps
+        // what it would have converted (the legacy courtyard severities, an older schema's
+        // keys). Only its save's clearing of the subtrees it owns applies.
+        if let Some(file) = self.unloaded_board_original.take() {
+            json::set(&mut self.original, "board.design_settings", file);
+            clear_owned_subtrees(&BOARD_DESIGN_SETTINGS, &mut self.original);
+        }
         let constructed = json::get(&self.defaults, "board.design_settings")
             .and_then(Value::as_object)
             .cloned()
@@ -564,14 +577,20 @@ fn load_nested(
     let stored = load_and_store(section, &internals, &current, &current, &mut bom_mismatch);
 
     // The settle (`SaveToFile( force )`), or the first save's store after a failed migration.
+    clear_owned_subtrees(section, original);
+    merge_into_parent(store, section.path, &stored);
+    (migration_failed, bom_mismatch)
+}
+
+/// `NESTED_SETTINGS::SaveToFile`'s clearing, in the tree a save starts from, of each subtree a
+/// parameter of `section` owns (`ClearUnknownKeys`), so the merge leaves only what it stores.
+fn clear_owned_subtrees(section: &Section, original: &mut Value) {
     for param in section.params.iter().filter(|p| p.clear_unknown) {
         let path = format!("{}.{}", section.path, param.path);
         if json::contains(original, &path) {
             json::set(original, &path, json!({}));
         }
     }
-    merge_into_parent(store, section.path, &stored);
-    (migration_failed, bom_mismatch)
 }
 
 /// `BOARD_DESIGN_SETTINGS::LoadFromFile`: the legacy courtyard severities translated in the

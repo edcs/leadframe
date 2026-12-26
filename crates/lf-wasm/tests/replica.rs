@@ -2629,15 +2629,26 @@ fn replica_reads_old_classes(name: &str, pro: Option<&str>) {
 /// with it, and again after a change to the project and its undo.
 #[test]
 fn the_replica_reads_an_old_boards_settings_beside_a_project_file() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replica-old-board-setup");
+    replica_reads_old_settings("old-board-setup");
+}
+
+/// The same beside the project KiCad's project manager migrated from the board's legacy `.pro`,
+/// whose design settings the board's replace.
+#[test]
+fn the_replica_reads_an_old_boards_settings_beside_a_migrated_project_file() {
+    replica_reads_old_settings("old-board-migrated");
+}
+
+fn replica_reads_old_settings(stem: &str) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("replica-{stem}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/edits");
     for ext in ["kicad_pcb", "kicad_pro"] {
-        let file = format!("old-board-setup.{ext}");
+        let file = format!("{stem}.{ext}");
         std::fs::copy(corpus.join(&file), dir.join(&file)).unwrap();
     }
-    let mut pair = Pair::open(dir.to_str().unwrap(), "old-board-setup.kicad_pcb");
+    let mut pair = Pair::open(dir.to_str().unwrap(), &format!("{stem}.kicad_pcb"));
     snapshot_with_classes(&pair.ws.documents()[0], &mut pair.replica);
     let agree = |pair: &Pair, what: &str| {
         let (variables, net_settings) = read_from_project(pair.doc());

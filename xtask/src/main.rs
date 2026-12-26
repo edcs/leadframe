@@ -59,6 +59,9 @@ fn main() -> ExitCode {
             report("project-oracle", project_oracle::run(root, &args))
         }
         Some("new-project") => report("new-project", project_oracle::new_project(root)),
+        Some("migrated-project") => {
+            report("migrated-project", project_oracle::migrated_project(root))
+        }
         Some("kicad-refs") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
             report("kicad-refs", kicad_refs::run(root, &args))
@@ -78,6 +81,7 @@ fn main() -> ExitCode {
                  oracle         run kicad-cli over current-format boards into target/oracle/\n  \
                  project-oracle have KiCad resave each project of corpus/projects.toml into target/oracle/projects/ ([--only <stem>])\n  \
                  new-project    have KiCad's New Project make corpus/edits/new-board.kicad_pro and .kicad_pcb, which new_board is checked against\n  \
+                 migrated-project  have KiCad's project manager migrate issue4257's .pro into corpus/edits/old-board-migrated.kicad_pro, beside its board\n  \
                  oracle-check   check the installed kicad-nightly is the one corpus/oracle.toml records (--record: record it)\n  \
                  render-check   compare each layer as Leadframe draws it with kicad-cli's SVG plot
                 \x20               ([--set ci|tier1|tier2|all] [--board <path>]; ci is corpus/render.toml)

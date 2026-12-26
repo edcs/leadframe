@@ -892,9 +892,11 @@ fn read_project(path: &Path) -> Result<ReadProject, ApiError> {
     let mut project = ProjectFile::new(&name);
     // `PROJECT_FILE::MigrateFromLegacy`: the legacy `.pro`'s settings move into the project,
     // which is then the project as loaded.
-    let legacy = std::fs::read_to_string(path.with_extension("pro")).ok();
-    let view = legacy.map(|text| {
-        project.migrate_from_legacy(&lf_project::LegacyConfig::parse(&text));
+    let legacy = std::fs::read(path.with_extension("pro")).ok();
+    let folder = path.parent().unwrap_or(path).to_string_lossy().into_owned();
+    let view = legacy.map(|bytes| {
+        let config = lf_project::LegacyConfig::parse_bytes(&bytes).with_project_dir(&folder);
+        project.migrate_from_legacy(&config);
         project.view()
     });
     Ok(ReadProject {

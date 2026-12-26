@@ -202,3 +202,56 @@ fn a_migrated_project_is_as_loaded() {
     let project = migrated("[text_variables]\n1=BOARD:Mine\n");
     assert!(!project.changed());
 }
+
+/// KiCad sets `KIPRJMOD` to the project's folder before it reads the file, and wxWidgets
+/// expands it in every value read, in each of its three forms. No other variable is set here.
+/// A backslash before `$` (written `\\` in the file, which unescapes it) is dropped whether or
+/// not a variable follows.
+#[test]
+fn kiprjmod_expands_to_the_project_folder() {
+    let config = LegacyConfig::parse(
+        "[eeschema]\nLibDir=${KIPRJMOD}/lib\n\
+         [schematic_editor]\nPlotDirectoryName=$KIPRJMOD/plot\nNetFmtName=$(KIPRJMOD)\n\
+         PageLayoutDescrFile=${plot}/a\\\\$b\n",
+    )
+    .with_project_dir("/work/board");
+    let mut project = ProjectFile::new("board.kicad_pro");
+    project.migrate_from_legacy(&config);
+    assert_eq!(at(&project, "schematic.legacy_lib_dir"), "/work/board/lib");
+    assert_eq!(at(&project, "schematic.plot_directory"), "/work/board/plot");
+    assert_eq!(at(&project, "schematic.net_format_name"), "/work/board");
+    assert_eq!(
+        at(&project, "schematic.page_layout_descr_file"),
+        "${plot}/a$b"
+    );
+    // With no folder known, `KIPRJMOD` stays as written.
+    let project = migrated("[eeschema]\nLibDir=${KIPRJMOD}/lib\n");
+    assert_eq!(at(&project, "schematic.legacy_lib_dir"), "${KIPRJMOD}/lib");
+}
+
+/// `wxSplit`'s backslash keeps an escaped colon in the token, and stays before anything else.
+#[test]
+fn a_text_variable_splits_as_wx_split_splits_it() {
+    // The file's `\\` is one backslash in the value.
+    let project = migrated("[text_variables]\n1=a\\\\:b:c\n2=x\\\\y:z\n3=end:\n");
+    assert_eq!(
+        at(&project, "text_variables"),
+        &json!({"a:b": "c", "x\\y": "z", "end": ""})
+    );
+}
+
+/// `wxSplitPath` skips a `.` part but keeps the dot at the start of the next one.
+#[test]
+fn a_dot_in_a_group_path_reads_as_wx_split_path_reads_it() {
+    let config = LegacyConfig::parse("[a/./b]\nk=v\n[c/../d]\nk=w\n");
+    assert_eq!(config.groups("/a"), vec![".b"]);
+    assert_eq!(config.get("/a/.b", "k"), Some("v"));
+    assert_eq!(config.get("/d", "k"), Some("w"));
+}
+
+/// A file that isn't UTF-8 reads as Latin-1, as `wxConvAuto` falls back to it.
+#[test]
+fn a_file_that_isnt_utf8_reads_as_latin1() {
+    let config = LegacyConfig::parse_bytes(b"[text_variables]\n1=N:caf\xe9\n");
+    assert_eq!(config.get("/text_variables", "1"), Some("N:caf\u{e9}"));
+}

@@ -911,6 +911,67 @@ fn an_old_board_keeps_its_design_settings_beside_a_project_file() {
     assert!(saved.get("project_path").is_none(), "{saved}");
 }
 
+/// The realistic old-board case: KiCad's project manager migrated the legacy `.pro` into a
+/// `.kicad_pro`, whose design settings are the `.pro`'s, and the board was never resaved. The
+/// board's own settings replace that section when it opens, as KiCad's do, and the first save
+/// writes what KiCad's resave of the pair writes.
+#[test]
+fn an_old_board_keeps_its_design_settings_beside_a_migrated_project_file() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/edits/old-board-migrated.kicad_pro");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&source).unwrap()).unwrap();
+    let bds = &file["board"]["design_settings"];
+    assert_eq!(bds["zones_allow_external_fillets"], json!(true));
+    assert_eq!(bds["track_widths"], json!([0.25, 1.0]));
+    let (mut ws, dir) = opened("old-board-migrated", "old_board_beside_migrated_project");
+    let bds = ws.documents()[0].project().settings()["board"]["design_settings"].clone();
+    assert_eq!(bds["zones_allow_external_fillets"], json!(false));
+    assert_eq!(bds["track_widths"], json!([0.0, 1.0]));
+    assert!(ws.documents()[0].project().needs_write());
+
+    let saved = ok(&mut ws, json!({"command": "save"}));
+    assert!(saved["project_path"].is_string(), "{saved}");
+    let written = std::fs::read_to_string(dir.join("old-board-migrated.kicad_pro")).unwrap();
+    match lf_conformance::project::expected_project(&source) {
+        Some(expected) => assert!(
+            written.as_bytes() == expected.as_slice(),
+            "the project written differs from KiCad's resave"
+        ),
+        None => {
+            assert!(
+                !lf_conformance::oracle::require_oracle_from_env(),
+                "old-board-migrated has no cached resave and LEADFRAME_REQUIRE_ORACLE is set"
+            );
+            println!(
+                "old-board-migrated: skipped: no cached resave; run `cargo xtask project-oracle`"
+            );
+        }
+    }
+}
+
+/// KiCad sets `KIPRJMOD` to the project's folder before it migrates a legacy `.pro`, so a value
+/// that names it is the board's folder in the project.
+#[test]
+fn a_legacy_pro_s_kiprjmod_is_the_board_s_folder() {
+    let (_, dir) = opened("empty", "legacy_pro_kiprjmod");
+    std::fs::write(
+        dir.join("empty.pro"),
+        "[eeschema]\nLibDir=${KIPRJMOD}/lib\n",
+    )
+    .unwrap();
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "empty.kicad_pcb"}),
+    );
+    let doc = &ws.documents()[0];
+    let folder = doc.path.parent().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        doc.project().settings()["schematic"]["legacy_lib_dir"],
+        json!(format!("{folder}/lib"))
+    );
+}
+
 /// The kitchen sink with its vias' drills taken out, so each takes its class's, opened.
 fn kitchen_sink_with_class_drills(name: &str) -> Workspace {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/qa/data/pcbnew");
