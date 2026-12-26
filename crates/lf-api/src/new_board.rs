@@ -1,5 +1,5 @@
 // Ported from KiCad: kicad/tools/kicad_manager_control.cpp (KICAD_MANAGER_CONTROL::NewProject), kicad/kicad_manager_frame.cpp (KICAD_MANAGER_FRAME::CreateNewProject) @ 717864d
-// Deliberate differences: New Project asks for a folder and a project name, and offers templates; here the board's path names both, and the project is always the default template's. The project is written first, then the board, as KiCad writes them, but no schematic stub, no `.kicad_prl` and no template files are written: Leadframe edits the board. A board or a project already there is refused, where KiCad asks before writing over files and keeps an existing project file (and board) it finds. Only the board's own folder is made, as New Project's `Mkdir` makes it; a deeper missing folder is refused. The copper layer count, which New Project leaves at two, can be set in the same command, as a change after the board is opened.
+// Deliberate differences: New Project asks for a folder and a project name, and offers templates; here the board's path names both, and the project is always the default template's. The project is written first, then the schematic stub, then the board, as KiCad writes them, and the schematic stub between them (left alone when a file or link is there already), but no `.kicad_prl` and no template files are written: Leadframe edits the board. A board or a project already there is refused, where KiCad asks before writing over files and keeps an existing project file (and board) it finds. Only the board's own folder is made, as New Project's `Mkdir` makes it; a deeper missing folder is refused. The copper layer count, which New Project leaves at two, can be set in the same command, as a change after the board is opened.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `new_board`: the files KiCad's New Project writes, and the board opened from them.
@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::command::{Command, Envelope};
 use crate::dispatch::{NewBoardPlace, locate_new_board};
 use crate::document::{Document, file_error};
+use crate::edit::fresh_kiid;
 use crate::error::ApiError;
 
 /// The board stub `CreateNewProject` writes, which pcbnew opens as an empty board.
@@ -22,6 +23,20 @@ pub fn board_stub() -> String {
     format!(
         "(kicad_pcb (version {SEXPR_BOARD_FILE_VERSION}) (generator \"{GENERATOR}\") \
          (generator_version \"{GENERATOR_VERSION}\")\n)"
+    )
+}
+
+/// `SEXPR_SCHEMATIC_FILE_VERSION` (`eeschema/sch_file_versions.h`), the version the stub
+/// carries.
+const SEXPR_SCHEMATIC_FILE_VERSION: u32 = 20261130;
+
+/// The schematic stub `CreateNewProject` writes, with `uuid` as its root sheet's KIID.
+pub fn schematic_stub(uuid: &str) -> String {
+    format!(
+        "(kicad_sch\n\t(version {SEXPR_SCHEMATIC_FILE_VERSION})\n\t(generator \"eeschema\")\n\t\
+         (generator_version \"{GENERATOR_VERSION}\")\n\t(uuid {uuid})\n\t(paper \"A4\")\n\t\
+         (lib_symbols)\n\t(sheet_instances\n\t\t(path \"/\"\n\t\t\t(page \"1\")\n\t\t)\n\t)\n\t\
+         (embedded_fonts no)\n)"
     )
 }
 
@@ -77,21 +92,41 @@ fn write_files(place: &NewBoardPlace) -> Result<(), ApiError> {
         std::fs::create_dir(folder).map_err(|e| file_error(folder, &e))?;
     }
     let project = place.board.with_extension("kicad_pro");
-    let name = project
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let written = write_new(&project, &ProjectFile::new_project_text(&name)).and_then(|()| {
-        write_new(&place.board, &board_stub()).inspect_err(|_| {
-            let _ = std::fs::remove_file(&project);
-        })
-    });
+    let schematic = place.board.with_extension("kicad_sch");
+    let written = write_files_in(&project, &schematic, &place.board);
     if written.is_err()
         && let Some(folder) = &place.make_folder
     {
         let _ = std::fs::remove_dir(folder);
     }
     written
+}
+
+/// The project, the schematic stub unless a file or link is at its path, then the board. If
+/// one can't be written, what this call wrote is taken away again.
+fn write_files_in(project: &Path, schematic: &Path, board: &Path) -> Result<(), ApiError> {
+    let name = project
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    write_new(project, &ProjectFile::new_project_text(&name))?;
+    // `FileExists` in KiCad: whatever is at the path stays, a link included.
+    let stub_written = if std::fs::symlink_metadata(schematic).is_ok() {
+        false
+    } else {
+        let uuid = fresh_kiid()?.to_string();
+        if let Err(e) = write_new(schematic, &schematic_stub(&uuid)) {
+            let _ = std::fs::remove_file(project);
+            return Err(e);
+        }
+        true
+    };
+    write_new(board, &board_stub()).inspect_err(|_| {
+        let _ = std::fs::remove_file(project);
+        if stub_written {
+            let _ = std::fs::remove_file(schematic);
+        }
+    })
 }
 
 /// Writes `text` to `path`, which must not exist yet (nor be a link).
@@ -105,4 +140,50 @@ fn write_new(path: &Path, text: &str) -> Result<(), ApiError> {
         let _ = std::fs::remove_file(path);
         file_error(path, &e)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A board path that is a folder can't be written, so the board is the step that fails.
+    fn failing_board(name: &str) -> std::path::PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp/lf-api-new-board-unit")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("x.kicad_pcb")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_failed_board_write_takes_the_stub_away() {
+        let dir = failing_board("stub-removed");
+        let place = |p: &str| dir.join(p);
+        write_files_in(
+            &place("x.kicad_pro"),
+            &place("x.kicad_sch"),
+            &place("x.kicad_pcb"),
+        )
+        .unwrap_err();
+        assert!(!place("x.kicad_pro").exists());
+        assert!(!place("x.kicad_sch").exists());
+    }
+
+    #[test]
+    fn a_failed_board_write_keeps_a_stub_that_was_there() {
+        let dir = failing_board("stub-kept");
+        std::fs::write(dir.join("x.kicad_sch"), "keep").unwrap();
+        write_files_in(
+            &dir.join("x.kicad_pro"),
+            &dir.join("x.kicad_sch"),
+            &dir.join("x.kicad_pcb"),
+        )
+        .unwrap_err();
+        assert!(!dir.join("x.kicad_pro").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("x.kicad_sch")).unwrap(),
+            "keep"
+        );
+    }
 }
