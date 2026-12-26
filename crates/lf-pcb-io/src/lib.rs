@@ -21,7 +21,7 @@ pub mod writer;
 pub use format::footprint::{str_num_cmp, str_num_cmp_strict};
 pub use normalise::{normalise_as_saved, normalise_as_saved_keeping_keys};
 pub use parse::embedded_files::fill_footprint_embedded_data;
-pub use project::{parse_legacy_project, parse_project};
+pub use project::parse_project;
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::{read_board_project, read_project};
 pub use reader::{
