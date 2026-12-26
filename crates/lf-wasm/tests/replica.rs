@@ -2624,6 +2624,55 @@ fn replica_reads_old_classes(name: &str, pro: Option<&str>) {
     agree(&pair, "after the redo", 0.9);
 }
 
+/// An old board with design settings and classes of its own beside a project file: the server
+/// reads the board's own settings, as KiCad does, and the replica, given the snapshot, agrees
+/// with it, and again after a change to the project and its undo.
+#[test]
+fn the_replica_reads_an_old_boards_settings_beside_a_project_file() {
+    replica_reads_old_settings("old-board-setup");
+}
+
+/// The same beside the project KiCad's project manager migrated from the board's legacy `.pro`,
+/// whose design settings the board's replace.
+#[test]
+fn the_replica_reads_an_old_boards_settings_beside_a_migrated_project_file() {
+    replica_reads_old_settings("old-board-migrated");
+}
+
+fn replica_reads_old_settings(stem: &str) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("replica-{stem}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/edits");
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        let file = format!("{stem}.{ext}");
+        std::fs::copy(corpus.join(&file), dir.join(&file)).unwrap();
+    }
+    let mut pair = Pair::open(dir.to_str().unwrap(), &format!("{stem}.kicad_pcb"));
+    snapshot_with_classes(&pair.ws.documents()[0], &mut pair.replica);
+    let agree = |pair: &Pair, what: &str| {
+        let (variables, net_settings) = read_from_project(pair.doc());
+        assert_eq!(pair.replica.text_variables(), &variables, "{what}");
+        assert_eq!(pair.replica.net_settings(), &net_settings, "{what}");
+        assert_eq!(
+            pair.replica.board().project_net_settings().is_some(),
+            pair.doc().board.project_net_settings().is_some(),
+            "{what}: where the classes come from"
+        );
+        pair.assert_agree(what);
+    };
+    agree(&pair, "the snapshot");
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "pre_defined_sizes",
+        "fields": {"tracks": [{"width": 0.4}]}
+    }))
+    .unwrap();
+    pair.edit(command).expect("the change is taken");
+    agree(&pair, "after the change");
+    pair.edit(Command::Undo).expect("the undo is taken");
+    agree(&pair, "after the undo");
+}
+
 /// A drill chart that lists vias with no drill of their own at their class's hole: after a
 /// class change, its undo and its redo, the replica holds the chart the server rebuilt with
 /// the classes its board then has.
