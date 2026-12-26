@@ -43,8 +43,8 @@ pub struct Document {
     /// none.
     pub project_on_disk: Option<[u8; 32]>,
     /// What the board reads from its project when there is a project file: the `.kicad_pro`'s
-    /// settings, or the project a legacy `.pro` migrates into (its text variables, with what an
-    /// old board file holds of the project).
+    /// settings, or the project a legacy `.pro` migrates into (with what an old board file holds
+    /// of the project).
     pub(crate) project_view: Option<ProjectSettings>,
     /// What the board read from its project when it was opened with no `.kicad_pro`, for when
     /// the project's settings are put back as they were (an undo of every change to them).
@@ -212,23 +212,25 @@ impl Document {
             on_disk: project_on_disk,
             view: mut project_view,
         } = read_project(path)?;
-        // `BOARD::SetProject`: a board file's own net classes replace the project's, and with
-        // no project file, its own design settings are the project's too. With no project
-        // file, that is the project as loaded, which the first save writes.
-        let legacy_settings = board.design_settings.legacy.loaded && project_on_disk.is_none();
+        // `BOARD::SetProject`: a board file's own net classes replace the project's, and its
+        // own design settings are the project's (which isn't loaded into them). With a project
+        // file, that changes the project, which the first save writes, as KiCad's does. With
+        // none, it is the project as loaded, which every save writes.
+        let legacy_settings = board.design_settings.legacy.loaded;
         if legacy_settings {
             project.take_board_design_settings(&board.design_settings.legacy);
         }
-        if board.design_settings.net_settings.legacy_loaded {
+        let legacy_classes = board.design_settings.net_settings.legacy_loaded;
+        if legacy_classes {
             project.take_board_net_classes(&board.design_settings.net_settings);
-            if project_on_disk.is_some() {
-                project_view = Some(project.view());
-            }
+        }
+        if project_on_disk.is_some() && (legacy_settings || legacy_classes) {
+            project_view = Some(project.view());
         }
         if project_on_disk.is_none() {
             project.saved();
-            // With a legacy `.pro`, the board reads the project KiCad migrates it into: its
-            // text variables, with the board's own classes and design settings.
+            // With a legacy `.pro`, the board reads the project KiCad migrates it into, with
+            // the board's own classes and design settings.
             if project_view.is_some() {
                 project_view = Some(project.view());
             }
@@ -312,7 +314,7 @@ impl Document {
     }
 
     /// What the board reads from its project, when it has a project file (or a legacy `.pro`,
-    /// whose text variables only are read).
+    /// which is migrated into one).
     pub fn project_settings(&self) -> Option<&ProjectSettings> {
         self.project_view.as_ref()
     }
@@ -865,9 +867,9 @@ struct ReadProject {
     view: Option<ProjectSettings>,
 }
 
-/// The project of the board at `path`: its `.kicad_pro`, or KiCad's default project with a
-/// legacy `.pro`'s text variables (which KiCad migrates when it opens the board) when there is
-/// no `.kicad_pro`.
+/// The project of the board at `path`: its `.kicad_pro`, or when there is none, KiCad's default
+/// project, into which a legacy `.pro` beside the board is migrated as KiCad migrates it when it
+/// opens the board.
 fn read_project(path: &Path) -> Result<ReadProject, ApiError> {
     let project_path = path.with_extension("kicad_pro");
     let name = project_path
@@ -887,21 +889,18 @@ fn read_project(path: &Path) -> Result<ReadProject, ApiError> {
             view,
         });
     }
-    let legacy = std::fs::read_to_string(path.with_extension("pro"))
-        .ok()
-        .map(|text| lf_pcb_io::parse_legacy_project(&text));
     let mut project = ProjectFile::new(&name);
-    // `PROJECT_FILE::MigrateFromLegacy`: the legacy `.pro`'s text variables move into the
-    // project, which is then the project as loaded: a save writes it only once a setting
-    // changes.
-    if let Some(legacy) = legacy.as_ref().filter(|l| !l.text_variables.is_empty()) {
-        project.settings_mut()["text_variables"] = serde_json::json!(legacy.text_variables);
-        project.saved();
-    }
+    // `PROJECT_FILE::MigrateFromLegacy`: the legacy `.pro`'s settings move into the project,
+    // which is then the project as loaded.
+    let legacy = std::fs::read_to_string(path.with_extension("pro")).ok();
+    let view = legacy.map(|text| {
+        project.migrate_from_legacy(&lf_project::LegacyConfig::parse(&text));
+        project.view()
+    });
     Ok(ReadProject {
         project,
         on_disk: None,
-        view: legacy,
+        view,
     })
 }
 

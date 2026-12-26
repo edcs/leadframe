@@ -1,10 +1,9 @@
-// Ported from KiCad: common/project/project_file.cpp (MigrateFromLegacy's text_variables) @ 717864d
-// Deliberate differences: a `.kicad_pro` is read by lf-project, which ports KiCad's JSON settings framework. Of a legacy `.pro` file only the text variables are migrated; its net classes and design rules aren't. The class and assignment rules are read by `NetSettings::from_json` in lf-board.
+// Ported from KiCad: none (reading a board's project through lf-project)
+// Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Reading a project file: a `.kicad_pro` through lf-project, or a legacy `.pro`.
 
-use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
@@ -28,39 +27,6 @@ pub fn parse_project(text: &str) -> Result<ProjectSettings, ReadError> {
     Ok(file.view())
 }
 
-/// Reads project settings from the text of a legacy (KiCad 5) `.pro` file:
-/// `PROJECT_FILE::MigrateFromLegacy`'s text variables, `[text_variables]` keys `1`, `2`, ... in
-/// turn, each `name:value`, a value with a second colon being skipped as `wxSplit` leaves it in
-/// three tokens.
-pub fn parse_legacy_project(text: &str) -> ProjectSettings {
-    let mut section = String::new();
-    let mut entries: BTreeMap<String, String> = BTreeMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            section = name.trim().to_string();
-        } else if section == "text_variables"
-            && let Some((key, value)) = line.split_once('=')
-        {
-            entries.insert(key.trim().to_string(), value.to_string());
-        }
-    }
-    let mut text_variables = BTreeMap::new();
-    for index in 1.. {
-        let Some(entry) = entries.get(&index.to_string()) else {
-            break;
-        };
-        let tokens: Vec<&str> = entry.split(':').collect();
-        if let [name, value] = tokens[..] {
-            text_variables.insert(name.to_string(), value.to_string());
-        }
-    }
-    ProjectSettings {
-        text_variables,
-        ..ProjectSettings::default()
-    }
-}
-
 /// The project of the board at `board_path`: its sibling `.kicad_pro`, else a legacy `.pro`
 /// migrated as KiCad migrates it, else `None`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -73,25 +39,9 @@ pub fn read_board_project(board_path: &Path) -> Result<Option<ProjectSettings>, 
     if legacy.is_file() {
         let text = std::fs::read_to_string(&legacy)
             .map_err(|e| ReadError::Io(format!("{}: {e}", legacy.display())))?;
-        return Ok(Some(parse_legacy_project(&text)));
+        let mut project = lf_project::ProjectFile::new("project.kicad_pro");
+        project.migrate_from_legacy(&lf_project::LegacyConfig::parse(&text));
+        return Ok(Some(project.view()));
     }
     Ok(None)
-}
-
-#[cfg(test)]
-mod legacy_tests {
-    use super::*;
-
-    #[test]
-    fn a_legacy_project_gives_its_text_variables() {
-        let text = "update=x\n[text_variables]\n1=plot:plot_files/\n2=stuff:whatever you want\n3=a:b:c\n5=late:no\n[other]\n4=x:y\n";
-        let p = parse_legacy_project(text);
-        assert_eq!(
-            p.text_variables,
-            BTreeMap::from([
-                ("plot".to_string(), "plot_files/".to_string()),
-                ("stuff".to_string(), "whatever you want".to_string()),
-            ])
-        );
-    }
 }

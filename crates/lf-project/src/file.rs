@@ -62,6 +62,8 @@ pub struct ProjectFile {
     bom_mismatch: bool,
     /// `settings_mut` was called.
     touched: bool,
+    /// The board's own design settings were taken, which KiCad's next save stores.
+    board_settings_unstored: bool,
 }
 
 /// The project file of KiCad's default project template, as `EnsureDefaultProjectTemplate`
@@ -96,10 +98,8 @@ impl ProjectFile {
                 message: "a project file holds a JSON object".to_string(),
             });
         }
-        let defaults = default_tree();
         let mut original = doc.clone();
         let mut future = false;
-        let (mut migration_failed, mut bom_mismatch) = (false, false);
 
         // parseAndMigrate
         let version = json::get(&doc, "meta.version").and_then(get_int);
@@ -112,6 +112,26 @@ impl ProjectFile {
                 future = true;
             }
         }
+        // A file whose version can't be read isn't loaded successfully.
+        let mut project =
+            ProjectFile::load(doc, original, file_name, with_board, version.is_some());
+        project.future = future;
+        Ok(project)
+    }
+
+    /// The rest of `JSON_SETTINGS::LoadFromFile` and `PROJECT_FILE::LoadFromFile`, once the
+    /// file is read (or a legacy file migrated) into `doc`, the tree a save starts from being
+    /// `original`: every parameter loaded and stored back, the nested settings loaded, and,
+    /// when the load succeeded, a top-level sheet for the old single-root format.
+    pub(crate) fn load(
+        doc: Value,
+        mut original: Value,
+        file_name: &str,
+        with_board: bool,
+        success: bool,
+    ) -> ProjectFile {
+        let defaults = default_tree();
+        let (mut migration_failed, mut bom_mismatch) = (false, false);
 
         // Load, the nested settings, and the settle (`Store`).
         let mut ignored = false;
@@ -132,7 +152,7 @@ impl ProjectFile {
         let sheets_empty = json::get(&store, "schematic.top_level_sheets")
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty);
-        if version.is_some() && sheets_empty {
+        if success && sheets_empty {
             let name = stem(file_name);
             let sheet = json!([{
                 "uuid": crate::lambdas::nil_uuid(),
@@ -150,17 +170,23 @@ impl ProjectFile {
             bom_mismatch |= bom;
         }
 
-        Ok(ProjectFile {
+        ProjectFile {
             file_name: file_name.to_string(),
             loaded: store.clone(),
             store,
             original,
             defaults,
-            future,
+            future: false,
             migration_failed,
             bom_mismatch,
             touched: false,
-        })
+            board_settings_unstored: false,
+        }
+    }
+
+    /// The file's name, `<project>.kicad_pro`.
+    pub(crate) fn file_name(&self) -> &str {
+        &self.file_name
     }
 
     /// The project KiCad makes for a board with no project file: every setting at its
@@ -177,6 +203,7 @@ impl ProjectFile {
             migration_failed: false,
             bom_mismatch: false,
             touched: false,
+            board_settings_unstored: false,
         }
     }
 
@@ -209,13 +236,14 @@ impl ProjectFile {
     }
 
     /// What KiCad's `flushToStore` reports at a save: a setting changed, or the load left the
-    /// store unsettled (as a file without BOM settings does). A save writes the file when this
-    /// holds and [`ProjectFile::to_text`] differs from the file's bytes.
+    /// store unsettled (as a file without BOM settings, or a board's own design settings,
+    /// does). A save writes the file when this holds and [`ProjectFile::to_text`] differs from
+    /// the file's bytes.
     pub fn needs_write(&self) -> bool {
         if self.future {
             return false;
         }
-        self.migration_failed || self.bom_mismatch || self.changed()
+        self.migration_failed || self.bom_mismatch || self.board_settings_unstored || self.changed()
     }
 
     /// Whether a setting changed since the project was read or last saved, as an edit through
@@ -255,15 +283,25 @@ impl ProjectFile {
     }
 
     /// `BOARD::SetProject` for a board whose file held design settings
-    /// (`m_LegacyDesignSettingsLoaded`, a board from before KiCad 6) and no project file: the
-    /// design settings aren't loaded from the project (`SetParent( &project, false )`), so a save
-    /// stores the board's own: what its file set, and the constructor's values for the rest.
-    /// The settings keep the file name their constructor gave them, which a load from the
-    /// project would have dropped.
+    /// (`m_LegacyDesignSettingsLoaded`, a board from before KiCad 6): the design settings
+    /// aren't loaded from the project (`SetParent( &project, false )`), so a save stores the
+    /// board's own over the project's (`NESTED_SETTINGS::SaveToFile`'s shallow update): what
+    /// its file set, and the constructor's values for the rest. The settings keep the file name
+    /// their constructor gave them, which a load from the project would have dropped. Those
+    /// settings were never loaded, so KiCad's next save stores them and finds the project
+    /// changed: [`ProjectFile::needs_write`] holds until a save.
     pub fn take_board_design_settings(&mut self, board: &lf_board::LegacyDesignSettings) {
         use lf_board::LayerClass as C;
         let mm = |iu: i32| json::float(f64::from(iu) / crate::params::inv_scale());
+        self.board_settings_unstored = true;
+        let constructed = json::get(&self.defaults, "board.design_settings")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         let store = self.settings_mut();
+        if let Some(slot) = json::entry(store, "board.design_settings") {
+            update(slot, &constructed, false);
+        }
         let mut set = |path: &str, value: Value| {
             json::set(store, &format!("board.design_settings.{path}"), value);
         };
@@ -403,6 +441,7 @@ impl ProjectFile {
         self.loaded = self.store.clone();
         self.touched = false;
         self.migration_failed = false;
+        self.board_settings_unstored = false;
     }
 
     /// The store a save writes: normalized after an edit, named for the file.

@@ -715,6 +715,9 @@ path = "corpus/edits/net-class-pattern-add/before.kicad_pro"
 path = "corpus/edits/new-board.kicad_pro"
 
 [[project]]
+path = "corpus/edits/old-board-setup.kicad_pro"
+
+[[project]]
 path = "corpus/edits/place-footprint-styled/before.kicad_pro"
 
 [[project]]

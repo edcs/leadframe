@@ -54,14 +54,16 @@ const LEFT_ALONE: &[&str] = &[
     "corpus/edits/text-variable-add/after.kicad_pro",
 ];
 
-/// Projects whose board holds net classes in the pre-KiCad 6 form. KiCad moves them into the
-/// project when the board is loaded with it, so these are compared through the document's load
-/// and save (lf-api's `project_save` tests) rather than here.
-const BOARD_NET_CLASSES: &[&str] = &[
+/// Projects whose board holds net classes or design settings in the pre-KiCad 6 form. KiCad
+/// moves them into the project when the board is loaded with it, so these are compared through
+/// the document's load and save (lf-api's `project_save` and `board_setup` tests) rather than
+/// here.
+const BOARD_SETTINGS: &[&str] = &[
     "vendor/kicad/qa/data/pcbnew/issue18839.kicad_pro",
     "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_fail.kicad_pro",
     "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_pass.kicad_pro",
     "vendor/kicad/qa/data/pcbnew/line_ending_zone_flood/line_ending_zone_flood.kicad_pro",
+    "corpus/edits/old-board-setup.kicad_pro",
 ];
 
 fn relative(path: &Path) -> String {
@@ -88,7 +90,7 @@ fn first_difference(a: &str, b: &str) -> String {
 #[test]
 fn the_left_alone_list_names_projects_in_the_set() {
     let set: Vec<String> = project_set().iter().map(|p| relative(p)).collect();
-    for path in LEFT_ALONE.iter().chain(BOARD_NET_CLASSES) {
+    for path in LEFT_ALONE.iter().chain(BOARD_SETTINGS) {
         assert!(
             set.iter().any(|p| p == path),
             "{path} isn't in the project set"
@@ -105,9 +107,9 @@ fn every_cached_project_round_trips() {
 
     for path in project_set() {
         let name = relative(&path);
-        if BOARD_NET_CLASSES.contains(&name.as_str()) {
+        if BOARD_SETTINGS.contains(&name.as_str()) {
             println!(
-                "{name}: compared by lf-api's project_save tests: its board's net classes move into the project"
+                "{name}: compared through lf-api's document: its board's own settings move into the project"
             );
             continue;
         }

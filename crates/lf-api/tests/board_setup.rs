@@ -861,6 +861,56 @@ fn an_old_board_with_a_legacy_pro_reads_its_own_classes() {
     assert_eq!(tree["text_variables"], json!({"BOARD": "Mine"}));
 }
 
+/// An old board with design settings of its own beside a project file, as KiCad's New Project
+/// writes one, reads its own settings, as KiCad does (`BOARD::SetProject` doesn't load the
+/// design settings from the project when the board file held them): the pages list the
+/// board's sizes, and its rules are the project's. The first save writes them into the project
+/// as KiCad's resave of the pair does, and the next save leaves it.
+#[test]
+fn an_old_board_keeps_its_design_settings_beside_a_project_file() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/edits/old-board-setup.kicad_pro");
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        lf_project::ProjectFile::new_project_text("old-board-setup.kicad_pro"),
+        "the pair's project is the one KiCad's New Project writes"
+    );
+    let (mut ws, dir) = opened("old-board-setup", "old_board_beside_project");
+    let sizes = page(&mut ws, "pre_defined_sizes");
+    assert_eq!(sizes["tracks"], json!([{"width": 0.3}, {"width": 0.5}]));
+    assert_eq!(sizes["vias"], json!([{"diameter": 0.6, "hole": 0.3}]));
+    let rules = ws.documents()[0].project().settings()["board"]["design_settings"]["rules"].clone();
+    assert_eq!(rules["min_clearance"], json!(0.15));
+    assert_eq!(rules["min_track_width"], json!(0.2));
+    assert!(ws.documents()[0].project().needs_write());
+
+    let saved = ok(&mut ws, json!({"command": "save"}));
+    assert!(saved["project_path"].is_string(), "{saved}");
+    let written = std::fs::read_to_string(dir.join("old-board-setup.kicad_pro")).unwrap();
+    let tree: Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(
+        tree["board"]["design_settings"]["rules"]["min_clearance"],
+        json!(0.15)
+    );
+    match lf_conformance::project::expected_project(&source) {
+        Some(expected) => assert!(
+            written.as_bytes() == expected.as_slice(),
+            "the project written differs from KiCad's resave"
+        ),
+        None => {
+            assert!(
+                !lf_conformance::oracle::require_oracle_from_env(),
+                "old-board-setup has no cached resave and LEADFRAME_REQUIRE_ORACLE is set"
+            );
+            println!(
+                "old-board-setup: skipped: no cached resave; run `cargo xtask project-oracle`"
+            );
+        }
+    }
+    let saved = ok(&mut ws, json!({"command": "save"}));
+    assert!(saved.get("project_path").is_none(), "{saved}");
+}
+
 /// The kitchen sink with its vias' drills taken out, so each takes its class's, opened.
 fn kitchen_sink_with_class_drills(name: &str) -> Workspace {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/qa/data/pcbnew");
