@@ -1322,3 +1322,31 @@ fn a_blind_via_shows_its_layer_pair_without_a_net() {
     assert_eq!(names(ViaType::Through), 0);
     assert!(names(ViaType::Blind) > 0);
 }
+
+/// `draw( const PCB_VIA* )` with `GetDrillValue`: a via without its own drill draws the hole of
+/// its net's class, not the default class's.
+#[test]
+fn a_via_without_a_drill_draws_its_net_class_s_hole() {
+    let mut board = Board::new(header());
+    let nets = &mut board.design_settings.net_settings;
+    nets.default_netclass.name = "Default".into();
+    nets.default_netclass.via_drill = Some(mm(0.3));
+    nets.netclasses.push(lf_board::NetClass {
+        name: "Big".into(),
+        via_drill: Some(mm(0.5)),
+        ..Default::default()
+    });
+    nets.netclass_patterns.push(("N".into(), "Big".into()));
+    let mut via = Via::default();
+    via.position = pt(1.0, 1.0);
+    via.set_width(PcbLayerId::F_CU, mm(0.8));
+    via.net = Some("N".into());
+    board
+        .add_item(id(1), BoardItem::Via(Box::new(via)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::ViaHoles),
+        [0.75, 0.75, 1.25, 1.25]
+    );
+}

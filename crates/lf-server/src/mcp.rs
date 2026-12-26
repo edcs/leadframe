@@ -361,7 +361,7 @@ fn initialize(state: &AppState, id: Value, params: &Value) -> Response {
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "leadframe", "version": env!("CARGO_PKG_VERSION")},
             "instructions": "Drive a PCB board in the Leadframe server. Start with list_open, \
-    or open_board for a .kicad_pcb in the workspace. Coordinates are millimetres from the page's \
+    or open_board for a .kicad_pcb in the workspace, or board_setup's new_board to start one. Coordinates are millimetres from the page's \
     top-left corner, Y down; pass frame (such as {\"origin\": \"aux\", \"y_up\": true}) to work \
     from the drill/place origin with Y up instead. Angles are degrees, counter-clockwise. Use \
     find_items, list_nets, get_item, measure and board_outline to look things up. Pass expected_revision to refuse a \

@@ -76,6 +76,42 @@
           "type": "object"
         }
       ]
+    },
+    "SetupChanged": {
+      "description": "What a change set says of a change to Board Setup: each part it changed, as it is now.",
+      "properties": {
+        "board": {
+          "description": "The board's header sections (general, paper, title block, layers, setup, properties and variants) in replica text: a `kicad_pcb` with no items. A client takes its layers, design settings and properties. Left out when the board's setup didn't change.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "net_settings": {
+          "description": "The net classes and assignments the board reads now, as a snapshot gives them, in the `.kicad_pro`'s `net_settings` form; empty for a board with no project file whose project is as it was read. Left out when the project didn't change."
+        },
+        "project": {
+          "description": "The project's whole settings tree, as the `.kicad_pro` holds it, or KiCad's default project for a board with no project file. Left out when the project didn't change."
+        },
+        "project_classes": {
+          "description": "Whether the board reads its nets' classes (a via's drill) from `net_settings`, as a snapshot says: false for a board with no project file whose project is as it was read, which reads the classes its own file holds, if it is old enough to hold any. Sent with `net_settings`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "text_variables": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The text variables the board reads now, as a snapshot gives them: the project's, except for a board with no project file whose project is as it was read, which reads only a legacy `.pro`'s. Left out when the project didn't change.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -128,6 +164,17 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "setup": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SetupChanged"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The change to the board's setup and the project's settings, as `set_board_setup` and its undo make. Left out when the change made none."
     }
   },
   "required": [

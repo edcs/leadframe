@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `cargo xtask kicad-refs [--only <name>] [--check]`: KiCad makes the reference edits in
-//! `corpus/edits`.
+//! `corpus/edits`, and reads the pages Leadframe set for the Board Setup checks in
+//! `corpus/setup-checks` (`--only setup-checks`, or `--only setup-checks/<page>` for one; see
+//! `lf_conformance::setup_checks`).
 //!
 //! For each `corpus/edits/<name>/edit.toml`, a headless `kicad-cli api-server` opens a copy of
 //! the source board and saves it as `before.kicad_pcb`. A no-op `UpdateItems` of every item the
@@ -15,7 +17,10 @@
 //! steps can also select items, run the editor's actions and press keys. With
 //! `compare = "copy"`, the text KiCad copies for the selection is written to `copy.txt` in place
 //! of `after.kicad_pcb`. With `compare = "search"`, nothing is saved after the steps: the
-//! `save_chooser` step's file holds what the pair compares.
+//! `save_chooser` step's file holds what the pair compares. With `compare = "project"`, the
+//! source and its project are opened as `before.kicad_pcb` and `before.kicad_pro`, the board is
+//! saved in place after the steps, and the project KiCad writes beside it becomes
+//! `after.kicad_pro`.
 //!
 //! An `UpdateItems` item names its item by `id` and gives only the fields that change: it is
 //! laid over the item as `GetItemsById` returns it. A request's document is filled in when it
@@ -27,6 +32,7 @@ use std::path::Path;
 
 use anyhow::{Context, anyhow, bail};
 use lf_conformance::edits::{Compare, Driver, Step};
+use lf_conformance::setup_checks::{self, ShownWidget};
 use lf_conformance::{head_path, oracle};
 use serde_json::{Value, json};
 
@@ -55,6 +61,12 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         }
     }
     let build = oracle::installed_package().map_err(|e| anyhow!(e))?;
+    if let Some(only) = only
+        .as_deref()
+        .filter(|o| o.split('/').next() == Some("setup-checks"))
+    {
+        return run_setup_checks(root, only.strip_prefix("setup-checks/"), check, &build);
+    }
     let edits = root.join("corpus/edits");
     let mut names: Vec<String> = fs::read_dir(&edits)
         .with_context(|| format!("reading {}", edits.display()))?
@@ -75,12 +87,14 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         let made = make_pair(root, name, &dir).with_context(|| format!("pair {name}"))?;
         if check {
             let project = made.project.iter().map(|p| ("before.kicad_pro", p));
+            let after_project = made.after_project.iter().map(|p| ("after.kicad_pro", p));
             let tables = made.tables.iter().map(|(f, t)| (f.as_str(), t));
             let after = made.after.iter().map(|(f, t)| (*f, t));
             for (file, text) in [("before.kicad_pcb", &made.before)]
                 .into_iter()
                 .chain(after)
                 .chain(project)
+                .chain(after_project)
                 .chain(tables)
             {
                 let path = dir.join(file);
@@ -107,6 +121,9 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
             for (file, text) in &made.tables {
                 fs::write(dir.join(file), text)?;
             }
+            if let Some(text) = &made.after_project {
+                fs::write(dir.join("after.kicad_pro"), text)?;
+            }
             match &made.project {
                 Some(project) => fs::write(dir.join("before.kicad_pro"), project)?,
                 // Without `project = true` the replay must not find an old one.
@@ -123,7 +140,127 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
             differ.join("\n")
         );
     }
+    // Without `--only`, every pair and then every Board Setup check.
+    if only.is_none() {
+        run_setup_checks(root, None, check, &build)?;
+    }
     Ok(())
+}
+
+/// `--only setup-checks` (or `--only setup-checks/<name>` for one): for each check in
+/// `corpus/setup-checks`, Leadframe sets the page on a copy of the source board and saves, the
+/// board editor opens what it saved and runs the check's steps, and the files go beside
+/// `check.toml`: Leadframe's `board.kicad_pcb` and `board.kicad_pro`, the `save_widgets` step's
+/// file, and for a `resave` check the board and project KiCad saves after the steps.
+fn run_setup_checks(
+    root: &Path,
+    one: Option<&str>,
+    check: bool,
+    build: &str,
+) -> anyhow::Result<()> {
+    let mut checks = setup_checks::load_checks(&root.join("corpus"))?;
+    if let Some(one) = one {
+        if !checks.iter().any(|c| c.name == one) {
+            bail!("no check {one:?} in corpus/setup-checks");
+        }
+        checks.retain(|c| c.name == one);
+    }
+    let mut differ = Vec::new();
+    for setup in &checks {
+        let name = &setup.name;
+        let dir = root.join("corpus/setup-checks").join(name);
+        let files = make_setup_check(root, setup, &dir).with_context(|| format!("check {name}"))?;
+        if check {
+            for (file, text) in &files {
+                let committed = fs::read_to_string(dir.join(file)).unwrap_or_default();
+                if &committed != text {
+                    let line = first_difference(&committed, text);
+                    differ.push(format!("{name}: {file} differs at line {line}"));
+                }
+            }
+            println!("{name}: checked");
+        } else {
+            for (file, text) in &files {
+                fs::write(dir.join(file), text)?;
+            }
+            // A file an earlier version of the check wrote must not be compared.
+            let stale: &[&str] = match (setup.read, setup.resave) {
+                (true, false) => &[setup_checks::RESAVED_BOARD, setup_checks::RESAVED_PROJECT],
+                (false, _) => &[setup_checks::SHOWN],
+                (true, true) => &[],
+            };
+            for file in stale {
+                _ = fs::remove_file(dir.join(file));
+            }
+            record_build(&dir.join("check.toml"), build)?;
+            println!("{name}: made with {build}");
+        }
+    }
+    if !differ.is_empty() {
+        bail!(
+            "{} file(s) differ from what this KiCad makes:\n{}",
+            differ.len(),
+            differ.join("\n")
+        );
+    }
+    Ok(())
+}
+
+/// One check's files, by name: Leadframe's save, then what KiCad shows or saves.
+fn make_setup_check(
+    root: &Path,
+    setup: &setup_checks::SetupCheck,
+    dir: &Path,
+) -> anyhow::Result<Vec<(String, String)>> {
+    let (board_text, project_text) = setup_checks::leadframe_files(root, setup)?;
+    let work = kicad_ipc::scratch(root)
+        .join("setup-checks")
+        .join(&setup.name);
+    fs::remove_dir_all(&work).ok();
+    fs::create_dir_all(&work)?;
+    let board = work.join(setup_checks::BOARD);
+    fs::write(&board, &board_text)?;
+    fs::write(work.join(setup_checks::PROJECT), &project_text)?;
+    let mut session = Session::Gui(Box::new(KicadGui::start(&board)?));
+    let docs = session.api().request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.GetOpenDocuments",
+        "type": "DOCTYPE_PCB",
+    }))?;
+    let document = docs
+        .pointer("/documents/0")
+        .cloned()
+        .context("KiCad has no board open")?;
+    let mut files = vec![
+        (setup_checks::BOARD.to_string(), board_text),
+        (setup_checks::PROJECT.to_string(), project_text),
+    ];
+    files.extend(run_steps(
+        &mut session,
+        &setup.kicad,
+        dir,
+        &document,
+        &setup.name,
+    )?);
+    if setup.resave {
+        if let Session::Gui(gui) = &mut session {
+            gui.settle()?;
+        }
+        // Saved in place, with its project, as File > Save does.
+        session.api().request(&json!({
+            "@type": "type.googleapis.com/kiapi.common.commands.SaveDocument",
+            "document": document,
+        }))?;
+        for (from, to) in [
+            (setup_checks::BOARD, setup_checks::RESAVED_BOARD),
+            (setup_checks::PROJECT, setup_checks::RESAVED_PROJECT),
+        ] {
+            let path = work.join(from);
+            let text = fs::read_to_string(&path)
+                .with_context(|| format!("reading KiCad's save {}", path.display()))?;
+            files.push((to.to_string(), text));
+        }
+    }
+    Ok(files)
 }
 
 struct Made {
@@ -132,6 +269,8 @@ struct Made {
     after: Option<(&'static str, String)>,
     /// With `project = true`, the source's project, which the replay opens with `before`.
     project: Option<String>,
+    /// For a `compare = "project"` pair, the project KiCad saved after the steps.
+    after_project: Option<String>,
     /// The files `save_table` steps write, by name.
     tables: Vec<(String, String)>,
     version: String,
@@ -143,7 +282,8 @@ struct Edit {
     steps: Vec<Value>,
     driver: Driver,
     compare: Compare,
-    /// Whether the replay needs the source's project (`project = true`).
+    /// Whether the replay needs the source's project (`project = true`, or a
+    /// `compare = "project"` pair).
     project: bool,
 }
 
@@ -182,7 +322,11 @@ fn read_edit(path: &Path) -> anyhow::Result<Edit> {
     let compare = Compare::of(&edit)?;
     lf_conformance::edits::check_steps(&steps, driver, compare)?;
     let project = match edit.get("project") {
-        None => false,
+        None => compare == Compare::Project,
+        Some(Value::Bool(true)) => true,
+        Some(Value::Bool(false)) if compare == Compare::Project => {
+            bail!("a `compare = \"project\"` pair opens its project: drop `project = false`")
+        }
         Some(Value::Bool(b)) => *b,
         Some(other) => bail!("`project` is {other}; it is true or false"),
     };
@@ -203,11 +347,16 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
     let work = kicad_ipc::scratch(root).join(name);
     fs::remove_dir_all(&work).ok();
     fs::create_dir_all(&work)?;
-    let board = work.join(
-        source
-            .file_name()
-            .with_context(|| format!("{} has no file name", source.display()))?,
-    );
+    // A project pair's copy is named as the replay's, since KiCad writes the project's name
+    // into the project file.
+    let board = match edit.compare {
+        Compare::Project => work.join("before.kicad_pcb"),
+        _ => work.join(
+            source
+                .file_name()
+                .with_context(|| format!("{} has no file name", source.display()))?,
+        ),
+    };
     fs::copy(&source, &board).with_context(|| format!("copying {}", source.display()))?;
     let project = source.with_extension("kicad_pro");
     if project.is_file() {
@@ -270,18 +419,82 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         }
     }
 
+    let tables = run_steps(&mut session, &edit.steps, dir, &document, name)?;
+    if let Session::Gui(gui) = &mut session {
+        gui.settle()?;
+    }
+    let api = session.api();
+    let after = match edit.compare {
+        Compare::Board => Some((
+            "after.kicad_pcb",
+            save(api, &document, &saves.join("after.kicad_pcb"))?,
+        )),
+        Compare::Search => None,
+        Compare::Project => {
+            // The board is saved in place, with its project, as File > Save does.
+            api.request(&json!({
+                "@type": "type.googleapis.com/kiapi.common.commands.SaveDocument",
+                "document": document,
+            }))?;
+            Some((
+                "after.kicad_pcb",
+                fs::read_to_string(&board)
+                    .with_context(|| format!("reading KiCad's save {}", board.display()))?,
+            ))
+        }
+        Compare::Copy => {
+            let reply = api.request(&json!({
+                "@type": "type.googleapis.com/kiapi.common.commands.SaveSelectionToString",
+            }))?;
+            let text = reply
+                .get("contents")
+                .and_then(Value::as_str)
+                .context("SaveSelectionToString gave no contents: is anything selected?")?;
+            Some(("copy.txt", text.to_string()))
+        }
+    };
+    let after_project = match edit.compare {
+        Compare::Project => {
+            let path = board.with_extension("kicad_pro");
+            Some(
+                fs::read_to_string(&path)
+                    .with_context(|| format!("reading KiCad's saved project {}", path.display()))?,
+            )
+        }
+        _ => None,
+    };
+    Ok(Made {
+        before,
+        after,
+        project: project_text,
+        after_project,
+        tables,
+        version: api.version().to_string(),
+    })
+}
+
+/// Runs a pair's or check's `kicad` steps on the open board; returns the files the steps that
+/// save something (`save_table`, `save_widgets`, `save_chooser`) write, by name, beside `dir`'s
+/// step file.
+fn run_steps(
+    session: &mut Session,
+    steps: &[Value],
+    dir: &Path,
+    document: &Value,
+    name: &str,
+) -> anyhow::Result<Vec<(String, String)>> {
     let mut tables = Vec::new();
-    for (at, step) in edit.steps.iter().enumerate() {
-        let input_follows = edit.steps.get(at + 1).is_some_and(|next| {
+    for (at, step) in steps.iter().enumerate() {
+        let input_follows = steps.get(at + 1).is_some_and(|next| {
             Step::of(next).is_ok_and(|s| s.is_editor_input() && !matches!(s, Step::Action(_)))
         });
-        match (Step::of(step)?, &mut session) {
+        match (Step::of(step)?, &mut *session) {
             (Step::Request(request), session) => {
                 if let Session::Gui(gui) = session {
                     gui.settle()?;
                 }
                 let api = session.api();
-                let request = expand(api, &document, request)?;
+                let request = expand(api, document, request)?;
                 api.request(&request)?;
             }
             (Step::Select(ids), Session::Gui(gui)) => {
@@ -293,22 +506,28 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
             (Step::Type(text), Session::Gui(gui)) => gui.type_text(text)?,
             (Step::Window(title), Session::Gui(gui)) => gui.wait_window(title)?,
             (Step::WindowGone(title), Session::Gui(gui)) => gui.wait_gone(title)?,
-            (Step::Click { name, role, right }, Session::Gui(gui)) => {
-                gui.click(name, role, right)?
-            }
+            (
+                Step::Click {
+                    name,
+                    role,
+                    right,
+                    offset,
+                },
+                Session::Gui(gui),
+            ) => gui.click(name, role, right, offset)?,
             (Step::ClickAfter { label, role }, Session::Gui(gui)) => {
                 gui.click_after(label, role)?
             }
             (Step::ClickCanvas { x, y, right }, Session::Gui(gui)) => {
                 // Input just before, such as Ctrl+V, starts a tool for the click to end.
                 let after_input = at.checked_sub(1).is_some_and(|before| {
-                    Step::of(&edit.steps[before]).is_ok_and(|s| {
+                    Step::of(&steps[before]).is_ok_and(|s| {
                         s.is_editor_input() && !matches!(s, Step::ClickCanvas { .. })
                     })
                 });
                 gui.click_canvas(x, y, right, after_input)?
             }
-            (Step::Fill { label, text }, Session::Gui(gui)) => gui.fill(label, text)?,
+            (Step::Fill { label, text, skip }, Session::Gui(gui)) => gui.fill(label, text, skip)?,
             (Step::Check { name, value }, Session::Gui(gui)) => gui.check(name, value)?,
             (Step::Choose { label, item }, Session::Gui(gui)) => gui.choose(label, item)?,
             (Step::Menu(path), Session::Gui(gui)) => gui.menu(&path)?,
@@ -321,6 +540,11 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
             (Step::SaveTable { label, file }, Session::Gui(gui)) => {
                 let cells = gui.table(label)?;
                 tables.push((file.to_string(), cells.join("\n") + "\n"));
+            }
+            (Step::SaveWidgets { window, file }, Session::Gui(gui)) => {
+                let lines: Vec<String> =
+                    gui.widgets(window)?.iter().map(ShownWidget::line).collect();
+                tables.push((file.to_string(), lines.join("\n") + "\n"));
             }
             (Step::SaveChooser { query, rows, file }, Session::Gui(gui)) => {
                 let mut found = Vec::new();
@@ -340,34 +564,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
             (_, Session::Headless(_)) => bail!("the headless server can't run {step}"),
         }
     }
-    if let Session::Gui(gui) = &mut session {
-        gui.settle()?;
-    }
-    let api = session.api();
-    let after = match edit.compare {
-        Compare::Board => Some((
-            "after.kicad_pcb",
-            save(api, &document, &saves.join("after.kicad_pcb"))?,
-        )),
-        Compare::Search => None,
-        Compare::Copy => {
-            let reply = api.request(&json!({
-                "@type": "type.googleapis.com/kiapi.common.commands.SaveSelectionToString",
-            }))?;
-            let text = reply
-                .get("contents")
-                .and_then(Value::as_str)
-                .context("SaveSelectionToString gave no contents: is anything selected?")?;
-            Some(("copy.txt", text.to_string()))
-        }
-    };
-    Ok(Made {
-        before,
-        after,
-        project: project_text,
-        tables,
-        version: api.version().to_string(),
-    })
+    Ok(tables)
 }
 
 /// Saves a copy of the open board to `path` and returns its text.
@@ -439,7 +636,8 @@ fn touched_ids(requests: &[Value]) -> Vec<String> {
     ids
 }
 
-/// The request as sent: the open board as its document where it names none, and each
+/// The request as sent: the open board as its document where it names none, its project as
+/// the project where it names none, and each
 /// `UpdateItems` item laid over the item as it is.
 fn expand(api: &mut KicadApi, document: &Value, request: &Value) -> anyhow::Result<Value> {
     let mut request = request.clone();
@@ -458,6 +656,22 @@ fn expand(api: &mut KicadApi, document: &Value, request: &Value) -> anyhow::Resu
         }
     } else if api.has_field(&kind, "document")? && !object.contains_key("document") {
         object.insert("document".into(), document.clone());
+    } else if api.has_field(&kind, "board")? && !object.contains_key("board") {
+        // A board request that names its board outright (`SetBoardEnabledLayers`).
+        object.insert("board".into(), document.clone());
+    }
+    // A request that names its project outright (`SetNetClassAssignments`, `SetNetClasses`)
+    // gets the open board's.
+    if api.has_field(&kind, "project")? && !object.contains_key("project") {
+        let mut target = json!({"type": "DOCTYPE_PROJECT"});
+        fill_project(&mut target, document)?;
+        object.insert("project".into(), target["project"].take());
+    }
+    if let Some(target) = object.get_mut("document") {
+        fill_project(target, document)?;
+    }
+    if let Some(target) = object.get_mut("header").and_then(|h| h.get_mut("document")) {
+        fill_project(target, document)?;
     }
     if kind == UPDATE_ITEMS
         && let Some(items) = object.get_mut("items").and_then(Value::as_array_mut)
@@ -487,6 +701,32 @@ fn expand(api: &mut KicadApi, document: &Value, request: &Value) -> anyhow::Resu
         }
     }
     Ok(request)
+}
+
+/// Gives a project document (`type = "DOCTYPE_PROJECT"`) that names no project the open
+/// board's. The board's document gives the project's directory without the trailing `/` that
+/// `PROJECT::GetProjectPath` has, and a project request whose path differs from that is refused
+/// (`validateProject` in `common/api/api_handler_common.cpp`), so the `/` is added.
+fn fill_project(target: &mut Value, board: &Value) -> anyhow::Result<()> {
+    if target.get("type").and_then(Value::as_str) != Some("DOCTYPE_PROJECT")
+        || target.get("project").is_some()
+    {
+        return Ok(());
+    }
+    let name = board
+        .pointer("/project/name")
+        .and_then(Value::as_str)
+        .context("the open board's document names no project")?;
+    let mut path = board
+        .pointer("/project/path")
+        .and_then(Value::as_str)
+        .context("the open board's document gives no project path")?
+        .to_string();
+    if !path.ends_with('/') {
+        path.push('/');
+    }
+    target["project"] = json!({"name": name, "path": path});
+    Ok(())
 }
 
 /// The `Vector2` fields that place a point on the board. The API reads them as absolute, so a
@@ -758,6 +998,29 @@ mod tests {
                 .unwrap()
                 .contains("kicad_build = \"kicad-2\"\n")
         );
+    }
+
+    #[test]
+    fn a_project_document_gets_the_open_board_project() {
+        let board = json!({
+            "type": "DOCTYPE_PCB",
+            "board_filename": "before.kicad_pcb",
+            "project": {"name": "before", "path": "/work/pair"},
+        });
+        let mut target = json!({"type": "DOCTYPE_PROJECT"});
+        fill_project(&mut target, &board).unwrap();
+        assert_eq!(
+            target,
+            json!({"type": "DOCTYPE_PROJECT", "project": {"name": "before", "path": "/work/pair/"}})
+        );
+        // A board document, or a project document that names its project, is left alone.
+        let mut pcb = board.clone();
+        fill_project(&mut pcb, &board).unwrap();
+        assert_eq!(pcb, board);
+        let named = json!({"type": "DOCTYPE_PROJECT", "project": {"name": "x", "path": "/y/"}});
+        let mut kept = named.clone();
+        fill_project(&mut kept, &board).unwrap();
+        assert_eq!(kept, named);
     }
 
     #[test]

@@ -1,0 +1,39 @@
+# Four copper layers on a two-layer board with no stackup, set on Physical Stackup's "Copper
+# layers:": In1.Cu and In2.Cu come in as signal layers, and the board gets the stackup the page
+# stores, its 1.6 mm spread over a core between two 0.1 mm prepregs. KiCad's API
+# (`SetBoardEnabledLayers`) would give it no stackup, so the board editor's dialog makes the
+# change.
+source = "corpus/edits/layers-2.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks Physical Stackup, the
+# first page whose title starts with "P".
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "P"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+choose = "Copper layers:"
+item = "4"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "board_editor_layers"
+fields = { copper_layers = 4 }

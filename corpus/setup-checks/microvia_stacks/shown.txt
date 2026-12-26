@@ -1,0 +1,18 @@
+label	Via diameter:	
+text		0.3
+label	mm	
+label	Via hole:	
+text		0.15
+label	mm	
+check box	Use netclass values	unticked
+label	Start layer:	
+combo box	F.Cu	
+label	End layer:	
+combo box	GND	
+label	Type:	
+combo box	Staggered	
+label	Pitch:	
+text		0.5
+label	mm	
+check box	Copper-filled	unticked
+check box	Capped	ticked

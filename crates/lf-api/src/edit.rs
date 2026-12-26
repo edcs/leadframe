@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked) @ 717864d
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `set_properties`, `add_items` and `delete_items`: the changes that setting properties on
@@ -8,12 +8,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lf_board::eda_text::is_stroke_font_name;
+use lf_board::effective_shape::board_net_settings;
 use lf_board::footprint_defaults::ItemStyles;
+use lf_board::net_settings::CompiledNetSettings;
 use lf_board::padstack::is_back_layer;
 use lf_board::{
     Arc, Board, BoardChild, BoardItem, EdaText, Footprint, GeneratorKind, HorizAlign, ItemId, Kiid,
     LAYER_CLASS_COUNT, LayerClass, NetClass, PcbLayerId, ProjectSettings, Shape, Text, Track,
-    VertAlign, Via,
+    VertAlign, Via, ViaType,
 };
 use lf_commit::{Change, Commit};
 use lf_geom::{Vector2I, mm_to_iu};
@@ -588,9 +590,53 @@ pub struct NewItemDefaults {
     pub dimension_text_position: i32,
     /// `m_DimensionKeepTextAligned`.
     pub dimension_keep_text_aligned: bool,
+    /// The project's net classes, for the width a track on a net takes.
+    pub nets: CompiledNetSettings,
+    /// `m_TrackMinWidth`.
+    pub min_track_width: i32,
+    /// `m_ViasMinSize` and `m_MinThroughDrill`.
+    pub min_via: (i32, i32),
+    /// `m_MicroViasMinSize` and `m_MicroViasMinDrill`.
+    pub min_microvia: (i32, i32),
 }
 
 impl NewItemDefaults {
+    /// The width the router gives a track on `net` (`PNS_KICAD_IFACE_BASE::ImportSizes` with
+    /// the net class's width in use): the net's effective class's track width, but no less
+    /// than the board's minimum. A track on no net takes the current track width.
+    pub fn track_width_on(&self, net: Option<&str>) -> i32 {
+        match net.filter(|n| !n.is_empty()) {
+            Some(net) => self
+                .nets
+                .effective_class(net)
+                .track_width
+                .max(self.min_track_width),
+            None => self.track_width,
+        }
+    }
+
+    /// The diameter and hole the router gives a via on `net` (`ImportSizes` with the net
+    /// class's via size in use): the net's effective class's via diameter and hole, each no
+    /// less than the board's minimum, or for a microvia its microvia diameter and hole, no
+    /// less than the microvia minimums. A via on no net takes the current via size.
+    pub fn via_size_on(&self, net: Option<&str>, micro: bool) -> (i32, i32) {
+        let Some(net) = net.filter(|n| !n.is_empty()) else {
+            return (self.via_diameter, self.via_drill);
+        };
+        let class = self.nets.effective_class(net);
+        if micro {
+            (
+                class.microvia_diameter.max(self.min_microvia.0),
+                class.microvia_drill.max(self.min_microvia.1),
+            )
+        } else {
+            (
+                class.via_diameter.max(self.min_via.0),
+                class.via_drill.max(self.min_via.1),
+            )
+        }
+    }
+
     /// The defaults of a board and its project. With no size picked in the toolbar (the
     /// headless index 0), the current track width and via size are the default net class's
     /// (`GetCurrentTrackWidth`, `GetCurrentViaSize`, `GetCurrentViaDrill`), the project's when
@@ -598,12 +644,18 @@ impl NewItemDefaults {
     /// text styles are the project's `board.design_settings.defaults`, and the board's own
     /// (the `BOARD_DESIGN_SETTINGS` constructor's, or a legacy file's `setup`) for any it lacks.
     pub fn of(board: &Board, project: Option<&ProjectSettings>) -> NewItemDefaults {
-        let class: &NetClass = project
-            .and_then(|p| p.net_settings.classes.iter().find(|c| c.is_default()))
-            .unwrap_or(&board.design_settings.net_settings.default_netclass);
+        let nets = match project {
+            Some(p) => CompiledNetSettings::new(p.net_settings.clone()),
+            None => CompiledNetSettings::new(board_net_settings(board)),
+        };
+        let class: &NetClass = match project {
+            Some(p) => p.net_settings.default_netclass(),
+            None => &board.design_settings.net_settings.default_netclass,
+        };
         // `DEFAULT_TRACK_WIDTH`, `DEFAULT_VIA_DIAMETER` and `DEFAULT_VIA_DRILL` in netclass.cpp.
         let drill = class.via_drill.unwrap_or_else(|| mm_to_iu(0.3));
         let styles = ItemStyles::of(board, project);
+        let min = crate::tools::global_edit::Minimums::of(board, project);
         NewItemDefaults {
             track_width: class.track_width.unwrap_or_else(|| mm_to_iu(0.2)),
             via_diameter: class.via_diameter.unwrap_or_else(|| mm_to_iu(0.6)),
@@ -619,6 +671,10 @@ impl NewItemDefaults {
             dimension_suppress_zeroes: styles.dimension_suppress_zeroes,
             dimension_text_position: styles.dimension_text_position,
             dimension_keep_text_aligned: styles.dimension_keep_text_aligned,
+            min_track_width: min.track,
+            min_via: (min.via, min.drill),
+            min_microvia: (min.microvia, min.microvia_drill),
+            nets,
         }
     }
 }
@@ -1170,6 +1226,33 @@ fn new_of_kind(
             cx.set(id, &mut item, desc, value)
                 .map_err(|e| refusal(given, desc.name, &item, e))?,
         );
+    }
+    // The router draws a track on a net at its net class's width, unless a width is given.
+    if !properties.contains_key("Width") {
+        match &mut item {
+            BoardItem::Track(t) if t.net.is_some() => {
+                t.width = defaults.track_width_on(t.net.as_deref());
+            }
+            BoardItem::Arc(a) if a.track.net.is_some() => {
+                a.track.width = defaults.track_width_on(a.track.net.as_deref());
+            }
+            _ => {}
+        }
+    }
+    // Likewise a via on a net takes its net class's via size, or microvia size for a microvia,
+    // for whichever of its diameter and hole isn't given.
+    if let BoardItem::Via(via) = &mut item
+        && via.net.is_some()
+    {
+        let micro = via.via_type == ViaType::Microvia;
+        let (diameter, hole) = defaults.via_size_on(via.net.as_deref(), micro);
+        if !properties.contains_key("Diameter") {
+            // `PADSTACK::ALL_LAYERS` is F.Cu.
+            via.set_width(PcbLayerId::F_CU, diameter);
+        }
+        if !properties.contains_key("Hole") {
+            via.set_drill(hole);
+        }
     }
     // The text tool drops a text with nothing to print (`NoPrintableChars`).
     if let BoardItem::Text(text) = &item

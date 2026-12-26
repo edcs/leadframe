@@ -125,6 +125,34 @@ impl History {
         true
     }
 
+    /// `RefreshGeneratedTables` again after a commit or a redo, once the caller has given the
+    /// board what the step's setup changes outside the commit (the project's net classes, which
+    /// a drill chart reads through a via with no drill of its own). What it rebuilds joins the
+    /// latest commit, as the step's own refresh does, and is returned for the caller to report.
+    pub fn refresh_latest(&mut self, board: &mut Board) -> Vec<Change> {
+        let rebuilt = refresh_tables(board);
+        if let Some(commit) = self.undo.last_mut() {
+            fold_after(&mut commit.changes, rebuilt.clone());
+        }
+        rebuilt
+    }
+
+    /// [`History::refresh_latest`] after an undo: what it rebuilds joins `inverse`, the commit
+    /// the undo gave, and a table the undone commit changed starts its redo from it, as the
+    /// undo's own refresh does.
+    pub fn refresh_undone(&mut self, board: &mut Board, inverse: &mut Commit) -> Vec<Change> {
+        let rebuilt = refresh_tables(board);
+        if let Some(commit) = self.redo.last_mut() {
+            for extra in &rebuilt {
+                if let Some(change) = commit.changes.iter_mut().find(|c| c.id == extra.id) {
+                    change.before = extra.after.clone();
+                }
+            }
+        }
+        fold_after(&mut inverse.changes, rebuilt.clone());
+        rebuilt
+    }
+
     /// The commit applied last, which after a redo is the one that was redone, whose changes
     /// are the ones to report.
     pub fn latest(&self) -> Option<&Commit> {

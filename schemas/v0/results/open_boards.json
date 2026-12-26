@@ -1,7 +1,7 @@
 {
   "$defs": {
     "BoardInfo": {
-      "description": "An open board. Returned by `open_board`, and listed by `list_open`.",
+      "description": "An open board. Returned by `open_board` and `new_board`, and listed by `list_open`.",
       "properties": {
         "board": {
           "description": "The handle to pass as `board`: the file's path relative to the workspace directory.",
@@ -27,7 +27,7 @@
           "type": "string"
         },
         "project_loaded": {
-          "description": "True when the sibling `.kicad_pro` was found and read.",
+          "description": "True when the board reads a project file: its sibling `.kicad_pro`, or a legacy `.pro` that KiCad migrates.",
           "type": "boolean"
         },
         "revision": {

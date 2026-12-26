@@ -262,6 +262,76 @@ async fn external_edit_reloads_when_clean() {
     server.shutdown().await;
 }
 
+/// The demo's project with a class `Power` added, as another program would write it.
+fn project_with_power_class(path: &Path) -> String {
+    let mut project: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    project["net_settings"]["classes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "Power", "priority": 0, "track_width": 0.5}));
+    serde_json::to_string_pretty(&project).unwrap()
+}
+
+#[tokio::test]
+async fn external_project_edit_reloads_when_clean() {
+    let dir = scratch("external_project_edit_reloads_when_clean");
+    let server = start(&dir).await;
+    let mut a = connect(server.local_addr()).await;
+    let first = subscribe(&mut a, BOARD).await;
+    let classes = |snapshot: &Value| -> Vec<String> {
+        snapshot["net_settings"]["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(!classes(&first).contains(&"Power".to_string()));
+
+    let path = dir.join("project").join(format!("{DEMO}.kicad_pro"));
+    let text = project_with_power_class(&path);
+    let tmp = path.with_extension("kicad_pro.editor-tmp");
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+
+    let (reloaded, before) = until(&mut a, "board_reloaded").await;
+    assert_eq!(reloaded["revision"], 1, "a reload is a new revision");
+    let snapshot = before
+        .iter()
+        .find(|f| f["type"] == "snapshot")
+        .expect("a snapshot comes before board_reloaded");
+    assert!(
+        classes(snapshot).contains(&"Power".to_string()),
+        "{snapshot}"
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn external_project_edit_conflicts_when_dirty() {
+    let dir = scratch("external_project_edit_conflicts_when_dirty");
+    let server = start(&dir).await;
+    let mut a = connect(server.local_addr()).await;
+    subscribe(&mut a, BOARD).await;
+    let moved = command(&mut a, 1, move_u3(10.0)).await;
+    assert_eq!(moved["result"]["revision"], 1);
+
+    let path = dir.join("project").join(format!("{DEMO}.kicad_pro"));
+    std::fs::write(&path, project_with_power_class(&path)).unwrap();
+
+    let (conflict, before) = until(&mut a, "conflict").await;
+    assert_eq!(conflict["board"], BOARD);
+    assert_eq!(conflict["file"], format!("{DEMO}.kicad_pro"));
+    assert!(before.iter().all(|f| f["type"] != "board_reloaded"));
+    // A client that subscribes now hears of it too.
+    let mut b = connect(server.local_addr()).await;
+    let snapshot = subscribe(&mut b, BOARD).await;
+    assert_eq!(snapshot["revision"], 1, "the edits are kept");
+    let (conflict, _) = until(&mut b, "conflict").await;
+    assert_eq!(conflict["file"], format!("{DEMO}.kicad_pro"));
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn board_reloaded_carries_the_warnings_of_the_new_file() {
     let dir = scratch("board_reloaded_carries_the_warnings");
@@ -330,6 +400,7 @@ async fn external_edit_conflicts_when_dirty() {
     for ws in [&mut a, &mut b] {
         let (conflict, before) = until(ws, "conflict").await;
         assert_eq!(conflict["board"], BOARD);
+        assert_eq!(conflict["file"], BOARD);
         assert!(before.iter().all(|f| f["type"] != "board_reloaded"));
     }
     // A client that subscribes now hears of the conflict too.
@@ -341,6 +412,7 @@ async fn external_edit_conflicts_when_dirty() {
     let refused = command(&mut a, 2, json!({"board": BOARD, "command": "save"})).await;
     assert_eq!(refused["type"], "error");
     assert_eq!(refused["error"]["code"], "save_conflict");
+    assert_eq!(refused["error"]["file"], BOARD);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
 
     let forced = command(

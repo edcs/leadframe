@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_track.h (PCB_TRACK::Move, PCB_ARC::Move), pcbnew/pcb_track.cpp (the constructors, PCB_TRACK::Rotate, Mirror, Flip, PCB_ARC::Rotate, Mirror, Flip, PCB_VIA::Flip, PCB_VIA::SetLayerPair, LayerPair, SanitizeLayers, GetLayerSet, GetZoneLayerOverride, SetZoneLayerOverride, GetDrillValue, cmp_tracks), pcbnew/pcb_track_types.h, include/layer_ids.h (IsCopperLayer, IsCopperLayerLowerThan) @ 717864d
-// Deliberate differences: a via keeps its padstack, its zone-layer overrides and its teardrop parameters as plain fields, and there is no connectivity or clearance cache to invalidate. `SanitizeLayers` takes the board's copper layer count, where KiCad asks the via's board (none is zero), and `set_layer_pair` passes 32, which `BoardCopperLayerCount` reports for an item off the board. The net is held as its name, so no net code is kept. An arc holds a track and the middle point, since `PCB_ARC` adds only that to `PCB_TRACK`. A via's drill from the net class (`GetDrillValue`) reads the board's default class, because the project file's class assignments aren't part of the board model.
+// Deliberate differences: a via keeps its padstack, its zone-layer overrides and its teardrop parameters as plain fields, and there is no connectivity or clearance cache to invalidate. `SanitizeLayers` takes the board's copper layer count, where KiCad asks the via's board (none is zero), and `set_layer_pair` passes 32, which `BoardCopperLayerCount` reports for an item off the board. The net is held as its name, so no net code is kept. An arc holds a track and the middle point, since `PCB_ARC` adds only that to `PCB_TRACK`. A via's drill from the net class (`GetDrillValue`) takes the via's net's effective class from the caller (`effective_shape::net_class_drills`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
@@ -265,9 +265,9 @@ impl Via {
         self.padstack.drill.size = Vector2I::new(drill, drill);
     }
 
-    /// `PCB_VIA::GetDrillValue`: the local drill, or the net class's. The class is the
-    /// board's default one; `default_class` is its via drill and microvia drill when it has
-    /// them.
+    /// `PCB_VIA::GetDrillValue`: the local drill, or the net class's. `default_class` is the
+    /// via drill and microvia drill of the via's net's effective class
+    /// (`effective_shape::net_class_drills`) when they are known.
     pub fn drill_value(&self, default_class: (Option<i32>, Option<i32>)) -> i32 {
         if self.padstack.drill.size.x > 0 {
             return self.padstack.drill.size.x;

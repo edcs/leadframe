@@ -80,7 +80,9 @@ jobs:
         id: oracle-cache
         uses: actions/cache@v4
         with:
-          path: target/oracle
+          path: |
+            target/oracle
+            !target/oracle/projects
           key: oracle-${{ hashFiles('corpus/manifest.toml', 'corpus/render.toml', 'corpus/connectivity.toml', '.github/workflows/oracle.yml') }}-${{ steps.kicad.outputs.rpm }}
 
       - name: Generate oracle output
@@ -88,6 +90,21 @@ jobs:
         run: cargo xtask oracle
         env:
           LEADFRAME_KICAD_CLI: kicad-cli-nightly
+
+      # KiCad's resaves of the projects in corpus/projects.toml, and the projects its saves give
+      # the boards listed there without one, which the project tests compare with. Each is stored
+      # under the hash of its file's name and the files it is made from, so a cache from other
+      # inputs is restored and only the projects it lacks are resaved.
+      - name: Restore the project oracle's output
+        uses: actions/cache@v4
+        with:
+          path: target/oracle/projects
+          key: oracle-projects-${{ steps.kicad.outputs.rpm }}-${{ hashFiles('corpus/projects.toml', 'vendor/kicad/**/*.kicad_pro', 'vendor/kicad/**/*.kicad_pcb', 'vendor/kicad/**/*.pro', 'corpus/edits/**/*.kicad_pro', 'corpus/edits/**/*.kicad_pcb', '.github/workflows/oracle.yml') }}
+          restore-keys: oracle-projects-${{ steps.kicad.outputs.rpm }}-
+
+      # One headless `kicad-cli-nightly api-server` resaves the projects the cache lacks.
+      - name: Generate the project oracle's output
+        run: cargo xtask project-oracle
 
       # The render check's SVG plots stay in the cache only: they are large. So do the connectivity
       # check's reports, which it makes again in seconds.
@@ -104,6 +121,15 @@ jobs:
 
       - name: Run conformance tests
         run: cargo test -j 8 -p lf-conformance -- --skip seeded_runs_stay_consistent --skip kicad_accepts_the_result
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
+
+      # Every project in corpus/projects.toml reads and writes back as KiCad's resave, alone and
+      # through a board's load and save.
+      - name: Run the project tests against the project oracle
+        run: |
+          cargo test -j 8 -p lf-project --test round_trip -- --test-threads=8
+          cargo test -j 8 -p lf-api --test project_save -- --test-threads=8
         env:
           LEADFRAME_REQUIRE_ORACLE: "1"
 
@@ -237,3 +263,12 @@ jobs:
       # The reference edits, the chooser's search pairs among them, read the fetched library.
       - name: Run the reference edits on the fetched library
         run: cargo test --release -j 8 -p lf-conformance --test edit_pairs -- --test-threads=8
+
+      # An agent makes a new board over MCP, sets up its stackup and net classes, places
+      # footprints from the fetched library, routes them and saves; kicad-cli's DRC finds nothing
+      # unconnected and its resave of the board is the same file.
+      - name: Run the new board acceptance test on the fetched library
+        run: cargo test --release -j 8 -p lf-server --test new_board_acceptance
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
+          LEADFRAME_KICAD_CLI: kicad-cli-nightly

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Write the board to its `.kicad_pcb`. Errors: `save_conflict` (the file changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `io`.",
+  "description": "Write the board to its `.kicad_pcb`, and its `.kicad_pro` when KiCad's save would. Errors: `save_conflict` (`file` changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `invalid_argument` (a project from a newer KiCad), `io`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
@@ -24,7 +24,7 @@
     },
     "force": {
       "default": false,
-      "description": "Write over a file that changed on disk.",
+      "description": "Write over files that changed on disk.",
       "type": "boolean"
     }
   },

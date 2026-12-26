@@ -29,7 +29,7 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 
 use crate::render::{self, RenderInput, RenderRequest};
-use crate::save::{DiskState, disk_state};
+use crate::save::{DiskState, disk_state, project_disk_state};
 
 /// A JSON text frame, shared by every subscriber it goes to: cloning it shares the bytes, so
 /// a snapshot is held once however many clients it goes to.
@@ -84,6 +84,7 @@ const MAX_RETRIES: u8 = 3;
 pub struct SessionHandle {
     key: Arc<str>,
     path: Arc<PathBuf>,
+    project_path: Arc<PathBuf>,
     // Unbounded, and bounded in practice: a WebSocket client awaits each command before it
     // reads the next frame (see `ws`), so it has one request in flight, and `disk_changed`
     // queues at most one check at a time. MCP calls are one request each.
@@ -100,6 +101,7 @@ impl SessionHandle {
         let handle = SessionHandle {
             key: Arc::from(doc.key.as_str()),
             path: Arc::new(doc.path.clone()),
+            project_path: Arc::new(doc.project_path()),
             requests,
             disk_check_queued: disk_check_queued.clone(),
         };
@@ -107,6 +109,7 @@ impl SessionHandle {
             doc,
             events: broadcast::channel(BROADCAST_CAPACITY).0,
             conflict: None,
+            project_conflict: None,
             disk_check_queued,
             snapshot: None,
             retry: handle.requests.downgrade(),
@@ -127,6 +130,11 @@ impl SessionHandle {
     /// The board file, canonical.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The board's project file, beside it: it may not exist.
+    pub fn project_path(&self) -> &Path {
+        &self.project_path
     }
 
     /// Runs one command on the board. Change sets go to every subscriber.
@@ -222,7 +230,8 @@ impl SessionHandle {
         answer.await.map_err(|_| gone())?
     }
 
-    /// Asks the session to look at the board's file, which may have changed. Never blocks;
+    /// Asks the session to look at the board's file and its project file, which may have
+    /// changed. Never blocks;
     /// several calls before the session gets to it make one check.
     pub fn disk_changed(&self) {
         if !self.disk_check_queued.swap(true, Ordering::AcqRel) {
@@ -248,6 +257,8 @@ struct Session {
     /// The hash of a file on disk that differs from the document's while it has unsaved
     /// edits. Clients were told; `save` is refused until a forced save or a reload.
     conflict: Option<[u8; 32]>,
+    /// The same for the project file: the hash of the file on disk, or `None` when it is gone.
+    project_conflict: Option<Option<[u8; 32]>>,
     disk_check_queued: Arc<AtomicBool>,
     /// The last snapshot made and the revision it shows, for subscribers that come before
     /// the board changes again.
@@ -312,8 +323,7 @@ impl Session {
             board: self.doc.board.clone(),
             text_variables: self
                 .doc
-                .project
-                .as_ref()
+                .project_settings()
                 .map(|p| p.text_variables.clone())
                 .unwrap_or_default(),
             flashing: self.doc.connectivity().flashing().clone(),
@@ -334,8 +344,10 @@ impl Session {
             self.snapshot = None;
         }
         if is_save {
-            // The file is now ours; a conflict about the one it replaced is over.
+            // The files are now ours; a conflict about those it replaced is over. A project the
+            // save left alone is looked at again when the board's rename is seen.
             self.conflict = None;
+            self.project_conflict = None;
         }
         if let Some(change_set) = change_set {
             match serde_json::to_value(&change_set) {
@@ -349,7 +361,10 @@ impl Session {
     fn subscribe(&mut self) -> Result<Subscription, ApiError> {
         let mut frames = vec![self.snapshot()?];
         if self.conflict.is_some() {
-            frames.push(self.frame("conflict", Map::new()));
+            frames.push(self.conflict_frame(self.doc.key.clone()));
+        }
+        if self.project_conflict.is_some() {
+            frames.push(self.conflict_frame(self.doc.project_key()));
         }
         Ok(Subscription {
             frames,
@@ -367,48 +382,86 @@ impl Session {
         self.check_disk();
     }
 
-    /// Looks at the board's file after the watcher saw it change.
+    /// Looks at the board's file and its project file after the watcher saw one change. With
+    /// no unsaved edits, a change to either reads the board again; with some, it is a
+    /// conflict naming the file.
     fn check_disk(&mut self) {
-        let state = disk_state(&self.doc);
-        if !matches!(state, DiskState::Unreadable(_) | DiskState::Changed { .. }) {
-            self.retries = 0;
+        let board = disk_state(&self.doc);
+        let project = project_disk_state(&self.doc);
+        for (state, file) in [(&board, &self.doc.key), (&project, &self.doc.project_key())] {
+            if let DiskState::Unreadable(e) = state {
+                tracing::warn!("{file} can't be read now: {e}");
+            }
         }
-        match state {
-            DiskState::Unchanged => {
-                // Back to the file the document knows, such as after the session's own save.
-                self.conflict = None;
+        if matches!(board, DiskState::Unreadable(_)) || matches!(project, DiskState::Unreadable(_))
+        {
+            self.retry_later();
+            return;
+        }
+        if matches!(board, DiskState::Missing) {
+            tracing::debug!("{} is missing; waiting for it to return", self.doc.key);
+            self.retries = 0;
+            return;
+        }
+        // A project file that is gone is a change too: a reload reads the board without it.
+        let project_hash = match &project {
+            DiskState::Changed { hash, .. } => Some(Some(*hash)),
+            DiskState::Missing => Some(None),
+            _ => None,
+        };
+        let board = match board {
+            DiskState::Changed { hash, bytes } => Some((hash, bytes)),
+            _ => None,
+        };
+        if board.is_none() {
+            // Back to the file the document knows, such as after the session's own save.
+            self.conflict = None;
+        }
+        if project_hash.is_none() {
+            self.project_conflict = None;
+        }
+        if board.is_none() && project_hash.is_none() {
+            self.retries = 0;
+            return;
+        }
+        if self.doc.dirty {
+            self.retries = 0;
+            if let Some((hash, _)) = &board
+                && self.conflict != Some(*hash)
+            {
+                self.conflict = Some(*hash);
+                tracing::info!(
+                    "{} changed on disk while it has unsaved edits",
+                    self.doc.key
+                );
+                self.broadcast(self.conflict_frame(self.doc.key.clone()));
             }
-            DiskState::Missing => {
-                tracing::debug!("{} is missing; waiting for it to return", self.doc.key);
+            if let Some(hash) = project_hash
+                && self.project_conflict != Some(hash)
+            {
+                self.project_conflict = Some(hash);
+                let file = self.doc.project_key();
+                tracing::info!("{file} changed on disk while the board has unsaved edits");
+                self.broadcast(self.conflict_frame(file));
             }
-            DiskState::Unreadable(e) => {
-                tracing::warn!("{} can't be read now: {e}", self.doc.key);
+            return;
+        }
+        let reloaded = match board {
+            Some((_, bytes)) => self.doc.reload_from(bytes),
+            None => self.doc.reload(),
+        };
+        match reloaded {
+            Ok(()) => {
+                self.retries = 0;
+                tracing::info!("{} or its project changed on disk; reloaded", self.doc.key);
+                self.reloaded();
+            }
+            // Perhaps half written: the next change event tries again, and so does a timer, in
+            // case no event comes.
+            Err(e) => {
+                tracing::info!("{} changed on disk but not reloaded: {e}", self.doc.key);
                 self.retry_later();
             }
-            DiskState::Changed { hash, .. } if self.doc.dirty => {
-                self.retries = 0;
-                if self.conflict != Some(hash) {
-                    self.conflict = Some(hash);
-                    tracing::info!(
-                        "{} changed on disk while it has unsaved edits",
-                        self.doc.key
-                    );
-                    self.broadcast(self.frame("conflict", Map::new()));
-                }
-            }
-            DiskState::Changed { bytes, .. } => match self.doc.reload_from(bytes) {
-                Ok(()) => {
-                    self.retries = 0;
-                    tracing::info!("{} changed on disk; reloaded", self.doc.key);
-                    self.reloaded();
-                }
-                // Perhaps half written: the next change event tries again, and so does a
-                // timer, in case no event comes.
-                Err(e) => {
-                    tracing::info!("{} changed on disk but not reloaded: {e}", self.doc.key);
-                    self.retry_later();
-                }
-            },
         }
     }
 
@@ -444,6 +497,7 @@ impl Session {
     /// With no subscribers there is no one to send the snapshot to, so none is made.
     fn reloaded(&mut self) {
         self.conflict = None;
+        self.project_conflict = None;
         self.snapshot = None;
         if self.events.receiver_count() > 0 {
             match self.snapshot() {
@@ -484,14 +538,13 @@ impl Session {
             text: &text,
             text_variables: self
                 .doc
-                .project
-                .as_ref()
+                .project_settings()
                 .map_or(&empty, |p| &p.text_variables),
             net_settings: self
                 .doc
-                .project
-                .as_ref()
+                .project_settings()
                 .map_or(&no_net_settings, |p| &p.net_settings),
+            project_classes: self.doc.board.project_net_settings().is_some(),
             nets: self
                 .doc
                 .board
@@ -506,6 +559,13 @@ impl Session {
         let frame = Frame::from(json);
         self.snapshot = Some((revision, frame.clone()));
         Ok(frame)
+    }
+
+    /// A `conflict` frame naming the file that changed, as a path in the workspace.
+    fn conflict_frame(&self, file: String) -> Frame {
+        let mut fields = Map::new();
+        fields.insert("file".into(), Value::String(file));
+        self.frame("conflict", fields)
     }
 
     /// A frame of this type about this board, with these fields after `type` and `board`.
@@ -534,6 +594,9 @@ struct SnapshotFrame<'a> {
     text: &'a str,
     text_variables: &'a std::collections::BTreeMap<String, String>,
     net_settings: &'a NetSettings,
+    /// Whether the board reads its nets' classes from `net_settings`, rather than from its own
+    /// file's.
+    project_classes: bool,
     /// The board's net names, in its order.
     nets: Vec<&'a str>,
 }
@@ -555,6 +618,7 @@ mod tests {
             doc: demo(),
             events: broadcast::channel(BROADCAST_CAPACITY).0,
             conflict: None,
+            project_conflict: None,
             disk_check_queued: Arc::default(),
             snapshot: None,
             retry: mpsc::unbounded_channel().0.downgrade(),
@@ -615,6 +679,7 @@ mod tests {
             doc,
             events: broadcast::channel(BROADCAST_CAPACITY).0,
             conflict: None,
+            project_conflict: None,
             disk_check_queued: Arc::default(),
             snapshot: None,
             retry: requests.downgrade(),

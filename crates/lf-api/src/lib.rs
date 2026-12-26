@@ -18,8 +18,10 @@ pub mod document;
 pub mod edit;
 pub mod error;
 pub mod library;
+pub mod new_board;
 pub mod result;
 pub mod schema;
+pub mod setup;
 mod stale_zones;
 pub mod tools;
 pub mod view;
@@ -30,18 +32,23 @@ pub use command::{
     MAX_BATCH_STEPS, MAX_OVERLAY_SHAPES, MeasureEnd, NetClassValues, NewItem, OverlayColor,
     OverlayShape, TrackEdit, TrackFilter, TrackValues, ZoneDisplay,
 };
-pub use dispatch::{Outcome, Workspace, board_info, locate_board, resolve, resolve_footprint};
+pub use dispatch::{
+    NewBoardPlace, Outcome, Workspace, board_info, locate_board, locate_new_board, resolve,
+    resolve_footprint,
+};
 pub use document::Document;
 pub use error::{ApiError, ErrorCode};
+pub use new_board::new_board;
 pub use result::{
-    AddItemsResult, BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangeTrackLayerResult,
-    ChangeTrackWidthResult, ChangedItem, CleanupItem, CleanupTracksAndViasResult, ConnectedItem,
-    ConnectedList, CopyItemsResult, DuplicateItemsResult, EditTextAndGraphicsResult,
-    EditTracksAndViasResult, FieldInfo, FootprintDetail, FootprintHit, FootprintList,
-    FootprintSearch, FootprintSummary, FoundItems, Frame, GroupItemsResult, ItemDetail,
-    ItemSummary, LayerInfo, LibraryFootprint, LibraryList, LibraryPad, LibraryRow, LibraryScope,
-    Measured, MirrorItemsResult, Mutation, NetInfo, NetList, OpenBoards, OutlineResult, PadInfo,
-    PasteResult, PointMm, PropertyInfo, PropertyList, ReadWarning, RemoveUnusedPadsResult,
-    RenderedPng, ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped, SkippedItem,
-    UnconnectedEnd, UnconnectedItem, UnconnectedList,
+    AddItemsResult, BoardInfo, BoardSetupPage, BoardSummary, BoxMm, ChangeSet,
+    ChangeTrackLayerResult, ChangeTrackWidthResult, ChangedItem, CleanupItem,
+    CleanupTracksAndViasResult, ConnectedItem, ConnectedList, CopyItemsResult,
+    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FieldInfo,
+    FootprintDetail, FootprintHit, FootprintList, FootprintSearch, FootprintSummary, FoundItems,
+    Frame, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, LibraryFootprint, LibraryList,
+    LibraryPad, LibraryRow, LibraryScope, Measured, MirrorItemsResult, Mutation, NetInfo, NetList,
+    OpenBoards, OutlineResult, PadInfo, PasteResult, PointMm, PropertyInfo, PropertyList,
+    ReadWarning, RemoveUnusedPadsResult, RenderedPng, ResolvedFrame, Saved, SetPropertiesResult,
+    SetupChanged, SetupMutation, Short, Skipped, SkippedItem, UnconnectedEnd, UnconnectedItem,
+    UnconnectedList,
 };

@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt;
 
+use lf_board::effective_shape::via_drill_value;
 use lf_board::pad_shape::{PadPolygon, round_rect_radius, transform_shape_to_polygon};
 use lf_board::padstack::DrillShape;
 use lf_board::{
@@ -769,12 +770,11 @@ fn holes(
             });
         }
     }
-    let netclass = &board.design_settings.net_settings.default_netclass;
     for child in &board.children {
         if let BoardChild::Item(id) = child
             && let Some(BoardItem::Via(via)) = board.item(id)
         {
-            let drill = via.drill_value((netclass.via_drill, netclass.microvia_drill));
+            let drill = via_drill_value(board, via, via.net.as_deref());
             if drill <= 0 {
                 continue;
             }

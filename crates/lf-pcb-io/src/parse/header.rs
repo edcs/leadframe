@@ -564,6 +564,42 @@ fn front_back(
     Ok((front, back))
 }
 
+/// The setup tokens KiCad's parser marks `m_LegacyDesignSettingsLoaded` for.
+const LEGACY_DESIGN_SETTINGS_TOKENS: [&str; 32] = [
+    "user_trace_width",
+    "trace_clearance",
+    "zone_clearance",
+    "zone_45_only",
+    "clearance_min",
+    "trace_min",
+    "via_size",
+    "via_drill",
+    "via_min_annulus",
+    "via_min_size",
+    "through_hole_min",
+    "hole_to_hole_min",
+    "user_via",
+    "uvia_size",
+    "uvia_drill",
+    "uvias_allowed",
+    "uvia_min_size",
+    "uvia_min_drill",
+    "user_diff_pair",
+    "segment_width",
+    "edge_width",
+    "mod_edge_width",
+    "pcb_text_width",
+    "mod_text_width",
+    "pcb_text_size",
+    "mod_text_size",
+    "defaults",
+    "pad_size",
+    "pad_drill",
+    "max_error",
+    "blind_buried_vias_allowed",
+    "via_min_drill",
+];
+
 /// `parseSetup`.
 pub(crate) fn parse_setup(
     node: &Node,
@@ -586,6 +622,11 @@ pub(crate) fn parse_setup(
                 end(args, 1, S)?;
                 v
             }};
+        }
+        // `m_LegacyDesignSettingsLoaded`: the tokens that set what a current file keeps in
+        // the project file.
+        if LEGACY_DESIGN_SETTINGS_TOKENS.contains(&head) {
+            board.design_settings.legacy.loaded = true;
         }
         match head {
             "drill_symbol_profile" => parse_drill_symbol_profile(args, board)?,
@@ -1276,6 +1317,7 @@ pub(crate) fn parse_net_class(
     }
 
     let settings = &mut board.design_settings.net_settings;
+    settings.legacy_loaded = true;
     if settings.has_netclass(&nc.name) {
         // Must have been a name conflict, so a bad board file.
         return Err(bad(S, format!("duplicate net class name '{}'", nc.name)));

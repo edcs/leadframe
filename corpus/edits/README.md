@@ -8,6 +8,8 @@ Each directory here is one edit, made by KiCad and replayed by Leadframe. It hol
 - `after.kicad_pcb`: KiCad's save after the `kicad` steps; or, for a `compare = "copy"` pair,
   `copy.txt`: the text KiCad copies for the selection; or, for a `compare = "search"` pair,
   `results.txt`: the footprints KiCad's chooser lists for a query.
+- For a `compare = "project"` pair, also `before.kicad_pro`, the source's project as it was,
+  and `after.kicad_pro`, the project KiCad saved after the steps.
 
 ## Making a pair
 
@@ -49,7 +51,7 @@ y = 80.0
 ```
 
 KiCad requests are protobuf JSON for the messages in `vendor/kicad/api/proto`, with proto
-field names. A request's document is filled in when it leaves it out. An `UpdateItems` item
+field names. A request's document is filled in when it leaves it out, as is the `board` of a request that names its board outright (`SetBoardEnabledLayers`). An `UpdateItems` item
 names its item by `id` and gives only the fields that change: it is laid over the item as
 `GetItemsById` returns it, tables merged key by key and anything else replaced. The API reads
 every point of a footprint's children as absolute, so when an item moves a footprint's
@@ -87,6 +89,10 @@ window_gone = "Footprint Chooser"   # wait for no window whose title holds this 
 click = "OK"   # the widget with this name; `role = "menu item"` narrows it, `button = "right"`
 
 [[kicad]]
+click = "Tracks"      # with `offset`, that many pixels right of and below the widget's middle,
+offset = [0, 80]      # for a control KiCad draws that isn't on the bus, such as a grid
+
+[[kicad]]
 click_after = "Filter items by net:"   # the first widget with `role` from this label on
 role = "panel"
 
@@ -96,6 +102,11 @@ click_canvas = [0.5, 0.5]   # the canvas, at fractions of its width and height; 
 [[kicad]]
 fill = "Move X:"   # the first text box from this label on gets this text
 text = "2.54"
+
+[[kicad]]
+fill = "Dielectric 2"   # `skip` passes over that many text boxes first, for a row of boxes
+skip = 1                # that only its first label names
+text = "1.2"
 
 [[kicad]]
 check = "Use polar coordinates"   # tick or untick a check box, or select a radio button
@@ -111,6 +122,10 @@ clipboard = "clip.txt"   # this file, from the pair's directory, goes on the cli
 [[kicad]]
 save_table = "Changes to be applied:"   # the cells of the table after this label, one a line,
 file = "changes.txt"                     # go in this file beside edit.toml
+
+[[kicad]]
+save_widgets = "Board Setup"   # what this window shows, one widget a line, goes in this file
+file = "shown.txt"             # beside edit.toml, or check.toml for a setup check
 
 [[kicad]]
 save_chooser = "0603"   # the first `rows` footprints the footprint chooser lists for this
@@ -149,12 +164,201 @@ looks running give the same cells, and kicad-refs writes the file with the pair'
 in `edit_pairs.rs` checks that it is the dry run's `items`: the same reasons in the same order,
 each naming the item Leadframe names by its net, layer and length.
 
+A `save_widgets` step writes what a window shows, once two looks running give the same: each
+label, text box, drop-down list, spin box, check box and radio button on the screen, in tree
+order, one a line, as its role, its name and its value separated by tabs, with `greyed` after a
+control that is. A text box's value is its text, a check box's `ticked` or `unticked`; a list
+shows its current item as its name. The Board Setup checks read it (see below).
+
 A `clipboard` step owns the display's CLIPBOARD selection from a thread of kicad-refs' own,
 serving the text as UTF8_STRING, STRING, TEXT and text/plain until the session ends.
 
 With `compare = "copy"`, nothing is saved after the steps: the text KiCad's
 `SaveSelectionToString` gives for the selection goes in `copy.txt`, and the replay compares it
 with the `text` of the last Leadframe command's result (`copy_items`).
+
+## Project pairs
+
+A `compare = "project"` pair checks an edit to the project file, such as a Board Setup change.
+kicad-refs opens the source as `before.kicad_pcb` with its project as `before.kicad_pro`, since
+KiCad writes the project's name into the file (`meta.filename`) and the replay opens files of
+those names. After the steps it saves the board in place (`SaveDocument`), which writes the
+project beside it too when it changed, and keeps both: the board as `after.kicad_pcb` and the
+project as `after.kicad_pro`. The source's project goes in `before.kicad_pro` unchanged. The
+replay copies `before.kicad_pcb` and `before.kicad_pro` to a scratch folder, runs the Leadframe
+commands there, ends with a `save`, and compares the saved project with `after.kicad_pro` byte
+for byte, as well as the board with `after.kicad_pcb`.
+
+A request whose document is `{ type = "DOCTYPE_PROJECT" }`, with no project, gets the open
+board's. The board's document gives the project's folder without the trailing `/` KiCad
+compares a project request's path with (`validateProject` in
+`common/api/api_handler_common.cpp`), so kicad-refs adds it. `SetTextVariables` writes the
+project at once (`SETTINGS_MANAGER::SaveProject`); the save after it finds nothing more to
+write. KiCad also copies the project's text variables into the board as `(property ...)` nodes
+when it saves (`BOARD::SynchronizeProperties`), so `text-variable-add`'s board changes too.
+
+A request with a `project` field of its own (`SetNetClassAssignments`, which refuses one
+without it, and `SetNetClasses`) gets the open board's project the same way. The `net-class-*`
+pairs change net classes through those two requests; KiCad saves them with the board. A class
+`SetNetClasses` is given takes the request's `priority`, unset meaning 0, so a pair that edits
+the Default class in place gives it the Default class's own, 2147483647.
+
+KiCad's API sets neither the Defaults nor the Formatting page of Board Setup, so `setup-defaults`
+and `setup-formatting` are made by the board editor (`driver = "gui"`): File > Board Setup...,
+then the page. The dialog opens with the focus in its search box, and a search reads every page
+in the background, after which OK stores every page's settings: the board gains a stackup and
+an empty `(zone_defaults)` whichever page changed. So the pairs press Tab to reach the page tree
+and type the start of a page's title, which the tree's type-ahead selects, and only the pages
+shown store anything. The Defaults page's grid is drawn by KiCad and isn't on the accessibility
+bus, so `setup-defaults` changes the dimension fields only; the project KiCad saves still holds
+every grid value as the panel stores it.
+
+KiCad's API can set the pre-defined sizes and microvia stacks (`SetBoardDesignRules`), but the
+request also replaces every violation severity and DRC exclusion, so `setup-sizes` and
+`setup-microvia-stacks` use the board editor too. The tree's type-ahead drops a letter that
+comes after its prefix has lapsed, and a page that is slow to build (Physical Stackup) lets it
+lapse mid-word, so the pairs pick Formatting first, wait out the prefix with looks at the window,
+and type "Pre". The pages' grids and buttons aren't on the bus and the dialog's Tab order skips
+the page, so the pairs click a grid below its label (`offset`), or the add button from the
+Import button, and fill the grids with the keyboard. A page that has been shown stores its
+settings at OK: Pre-defined Sizes stores its lists behind the "use net class" slot even when
+nothing changed, so the microvia pair starts from a board whose project already holds them.
+
+KiCad's save writes the project when its settings no longer match what it read, not only when
+a setting changed (`JSON_SETTINGS::SaveToFile`, which also skips a write whose bytes equal the
+file's). A save that changes nothing writes out most corpus projects whole, such as the short
+`empty-styled.kicad_pro`, but leaves a few alone though a forced write would differ, such as
+`pic_programmer.kicad_pro`, whose board settings KiCad migrates from version 3 without counting
+it as a change. The project oracle (`cargo xtask project-oracle`) always forces the write.
+
+A pair whose Leadframe command doesn't exist yet says `pending = "<command>"`, and may leave
+out its `leadframe` steps. The replay skips it with a message while the command doesn't exist,
+and fails once it does, until the pair gets its commands and drops `pending`.
+
+The `setup-layers-*` pairs change the board's layers in the board editor's dialog, which needs
+the board's project: without one every page is read-only. The copper count is set on Physical
+Stackup, which spreads the board's thickness over the dielectric layers again; KiCad's API
+(`SetBoardEnabledLayers`) leaves the stackup alone, so it can't make these pairs. Their boards
+are small ones with a project: `stackup-4` (four layers with a stackup, made from Leadframe's
+`inner_layers` test fixture without its items), `stackup-2` (KiCad's save of `stackup-4` taken to
+two layers by `setup-layers-stackup-2`) and `layers-2` (`stackup-2` without its stackup).
+`setup-layers-stackup-2` and `setup-layers-stackup-4` go from four layers to two and back,
+`setup-layers-4` takes the board with no stackup to four layers, which gives it one, and
+`setup-layers-2` makes items on the inner layers and off them through the API, goes to two
+layers and accepts KiCad's warning that the items on the removed layers go. Each pair presses
+Tab to reach the page tree and types "P", whose type-ahead picks Physical Stackup. Showing that
+page builds Board Setup's Zones page too, which stores zone defaults for each copper layer at OK,
+written as an empty `(zone_defaults)` when none holds a value: the boards carry a zone default of
+their own, so the section is there before and after. `setup-layers-rename` renames a layer: Up
+from the page tree reaches Board Editor Layers whichever page the dialog opens on, and the pair
+renames a row near the top, as rows further down are scrolled out of the panel.
+
+`new-board.kicad_pro` and `new-board.kicad_pcb` are what KiCad's New Project writes for a project
+called `new-board`, which `new_board` is checked against. `cargo xtask new-project` makes them.
+New Project copies the default template's project file (`{"meta": {"version": 1}}`), loads it
+into a project of its own with no board and saves it with a forced write, then writes the board
+stub. The project manager's template chooser is a web view, so the tool takes those steps
+through the headless API server instead: it opens the copied template as a project document
+and saves it with `SetTextVariables`, once with a variable and once without, since a plain save
+finds nothing changed. The stub is the text New Project formats, with the board file version
+and KiCad's major.minor version read from `vendor/kicad`. `setup-new-board-4` sets four copper
+layers on that board through Board Setup, as `setup-layers-stackup-4` does; the board has no
+zone defaults of its own, so the empty `(zone_defaults)` appears in `after` only.
+
+KiCad's API sets none of the Physical Stackup, Board Finish and Drill Chart pages, and sets the
+mask and paste values only with every other design rule, so the `setup-stackup`,
+`setup-finish`, `setup-mask-paste` and `setup-drill-chart` pairs use the board editor too, typing
+"P", "Board F", "Sold" and "Dr" in the page tree. The stackup page names its rows by the board's
+names for their layers (`F.Silkscreen`, and `GND` for `In1.Cu` on `stackup-4`), and a row's text
+boxes after the first are reached with `skip`. The loss tangent's box lies past the panel's
+right edge, out of reach of a click, so `setup-stackup` leaves it. Showing Board Finish builds
+Physical Stackup, which stores a stackup at OK, so `setup-finish` starts from `layers-2`, which
+has none, and the board gains one. The finish list opens with its current item, None, under
+the pointer; a click on ENIG, near the top of the long list, didn't take, so the pair picks
+Immersion gold, near None. Drill Chart's Apply IPC-6012 Class 2 fills both tolerance rows.
+
+KiCad's API doesn't set component classes either, so `setup-component-classes` uses the board
+editor, typing "Com" in the page tree. Each assignment's add condition button is drawn by KiCad
+and isn't on the accessibility bus, so the pair clicks it from the Custom Assignments label, a
+row lower for each condition added, and picks the condition from the menu it opens. A click on
+the side list's text doesn't open it, so the pair clicks the list's arrow.
+
+## Board Setup checks
+
+`corpus/setup-checks/<page>/` checks that KiCad's Board Setup shows a page as Leadframe set it.
+Its `check.toml` gives a `source` board with its project beside it (without one KiCad shows
+every page read-only), the `set_board_setup` commands Leadframe runs (`[[leadframe]]`), and the
+`[[kicad]]` steps that open the dialog at the page, as the GUI pairs' steps do.
+`cargo xtask kicad-refs --only setup-checks` (or `--only setup-checks/<page>`, and plain
+`kicad-refs` after the pairs) runs the commands on a copy of the source named `board.kicad_pcb`,
+saves, and writes Leadframe's `board.kicad_pcb` and `board.kicad_pro` beside `check.toml`. The
+board editor opens those files and runs the steps, then, as the check asks:
+
+- A check that reads the page ends with a `save_widgets` step writing `shown.txt`, and Cancel.
+  Each `[[shown]]` entry names a `field`, as a path into the commands' `fields` (`a.b` for a key
+  of an object, `layers[layer=F.Mask].color` for the row whose `layer` is `F.Mask`), and the
+  control that shows it: the first widget whose name or text is `label`, then, with `role`, the
+  control of that role after it, past `skip` others; without `role`, the widget itself when it
+  is a check box or radio button, else the first text box or list after it. A radio button's
+  `means` is the value it stands for. The paste clearance box shows its offset and percentage
+  together (`-0.03 - 5%`), so its entry names both (`percent_field`). The test compares a number
+  as a number in the panel's units (millimetres, with or without ` mm` after it), text as it is,
+  and a check box's state with a true or false. Every field the commands set needs an entry,
+  unless the check also resaves. `shows` lists labels the page must show, as a sign the steps
+  reached it.
+- A check with `resave = true` ends with OK, and kicad-refs saves the board in place, which writes
+  the project too when KiCad's settings no longer match what it read. KiCad's files go in
+  `resaved.kicad_pcb` and `resaved.kicad_pro`, and the test compares them with Leadframe's byte
+  for byte. This is for values that aren't on the accessibility bus: the page's
+  `TransferDataToWindow` puts Leadframe's values in its controls and `TransferDataFromWindow`
+  stores them back, so a value the page reads or stores differently, or drops, sorts or
+  renumbers, comes back different. A value Leadframe stored that the page keeps as it is passes,
+  so these pages rest on their pairs too (`setup-sizes`, `setup-microvia-stacks`,
+  `text-variable-add`, the `net-class-*` pairs), which check the files against KiCad's own edit.
+  Equal files would also pass if the steps never reached the page, so every resaving check also
+  reads the page before OK: some of its values, or else labels only that page shows, listed in
+  `shows`, which `shown.txt` must hold.
+
+The `setup_in_kicad` test reruns the commands and fails when Leadframe's save is no longer the
+`board.kicad_pcb` and `board.kicad_pro` KiCad opened, so a change to a page's output has to be
+shown to KiCad again. A check whose files kicad-refs hasn't written is skipped, or fails with
+`LEADFRAME_REQUIRE_ORACLE` set. Every page `set_board_setup` offers has a check.
+
+How each page is checked:
+
+- Read: Board Editor Layers, Physical Stackup, Board Finish, Drill Chart, Formatting,
+  Solder Mask/Paste and Component Classes.
+- Read and resaved: Defaults, Text Variables and Microvia Stacks. Defaults' dimension fields are
+  read, and its grid of line widths and text styles is resaved. Text Variables' grid is resaved,
+  and one cell is read: a click on REV's value cell and F2 open the cell's editor, a text box on
+  the bus, and Escape closes it. Microvia Stacks' grid is resaved, and its first preset is read
+  from KiCad's microvia stack dialog, which the page's edit button opens (clicked from the
+  Import button, as the page's bitmap buttons aren't on the bus), then Cancel; the dialog's end
+  layer list shows the board's name for the layer (`GND`), so that value rests on the resave.
+- Resaved, with the page's labels read (`shows`): Pre-defined Sizes and Net Classes, whose
+  values are all in grids.
+
+The grids are KiCad's `WX_GRID`, which shows nothing on the accessibility bus.
+
+How the pages are reached and read:
+
+- Board Editor Layers' rows have no widget naming their layer: each row is a check box, the
+  layer's name in a text box and its type, so a row is found from the row before it, such as
+  F.Fab's from F.CrtYd's type label, "Off-board, testing".
+- Physical Stackup names each row by a label holding the board's name for the layer (`GND` for
+  `In1.Cu` on `stackup-4`), its controls after it in the column order; a thickness shows its
+  unit, as `1.2 mm`. The loss tangent's box lies past the panel's edge, out of a click's reach,
+  but the bus still shows its text.
+- Board Finish's via boxes are named `front` and `back` only, so each is found from its row's
+  label.
+- Showing Board Finish or Net Classes builds Physical Stackup, and Net Classes builds Zones too,
+  which store the stackup, the board's thickness as the stackup's sum and zone defaults at OK.
+  Those checks start from boards that already hold them as KiCad stores them: `stackup-4` and
+  `setup-layers-stackup-4`'s `after`, whose thickness is its stackup's sum (`stackup-4`'s isn't).
+- Microvia Stacks is reached from Pre-defined Sizes (typing its title passes over rule pages),
+  which stores its lists at OK, so that check sets a track width there first.
+- The Text Variables cell and the microvia edit button are clicked at pixel offsets from the
+  Import button, which need measuring again if KiCad's layout changes.
 
 ## Place pairs
 

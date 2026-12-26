@@ -1,16 +1,14 @@
-// Ported from KiCad: common/project/project_file.cpp (text_variables; MigrateFromLegacy's text_variables), common/project/net_settings.cpp (classes, getInPcbUnits), pcbnew/board_design_settings.cpp (the `rules` object under board.design_settings) @ 717864d
-// Deliberate differences: KiCad reads these through its JSON settings framework, which also migrates old schema versions and writes the file back; this reads the keys it needs from the JSON as stored and has no writer. A class is taken as long as it has a name, and a value of the wrong JSON type is left unset, as `readNetClass` does. Colours and line styles of a class aren't read. Of a legacy `.pro` file only the text variables are migrated; its net classes and design rules aren't. The class and assignment rules are read by `NetSettings::from_json` in lf-board.
+// Ported from KiCad: common/project/project_file.cpp (MigrateFromLegacy's text_variables) @ 717864d
+// Deliberate differences: a `.kicad_pro` is read by lf-project, which ports KiCad's JSON settings framework. Of a legacy `.pro` file only the text variables are migrated; its net classes and design rules aren't. The class and assignment rules are read by `NetSettings::from_json` in lf-board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Reading a `.kicad_pro` project file, read-only.
+//! Reading a project file: a `.kicad_pro` through lf-project, or a legacy `.pro`.
 
 use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use lf_board::ProjectSettings;
-use lf_board::net_settings::NetSettings;
-use serde_json::Value;
 
 use crate::reader::ReadError;
 
@@ -22,44 +20,12 @@ pub fn read_project(path: &Path) -> Result<ProjectSettings, ReadError> {
     parse_project(&text)
 }
 
-/// Reads project settings from the text of a `.kicad_pro` file.
+/// Reads project settings from the text of a `.kicad_pro` file, as KiCad's `PROJECT_FILE`
+/// reads it: migrated, with every setting KiCad registers loaded (a missing one at its default).
 pub fn parse_project(text: &str) -> Result<ProjectSettings, ReadError> {
-    let root: Value = serde_json::from_str(text).map_err(|e| ReadError::Json(e.to_string()))?;
-
-    // `text_variables`: a map of strings.
-    let mut text_variables = BTreeMap::new();
-    if let Some(vars) = root.get("text_variables").and_then(Value::as_object) {
-        for (name, value) in vars {
-            if let Some(s) = value.as_str() {
-                text_variables.insert(name.clone(), s.to_string());
-            }
-        }
-    }
-
-    // `net_settings`: the classes and the rules that give each net its classes.
-    let net_settings = root
-        .get("net_settings")
-        .map(NetSettings::from_json)
-        .unwrap_or_default();
-    let net_classes = net_settings.classes.clone();
-
-    let design_settings = root.get("board").and_then(|b| b.get("design_settings"));
-    let design_rules = design_settings
-        .and_then(|d| d.get("rules"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let design_defaults = design_settings
-        .and_then(|d| d.get("defaults"))
-        .cloned()
-        .unwrap_or(Value::Null);
-
-    Ok(ProjectSettings {
-        text_variables,
-        net_classes,
-        design_rules,
-        design_defaults,
-        net_settings,
-    })
+    let file = lf_project::ProjectFile::parse(text, "project.kicad_pro")
+        .map_err(|e| ReadError::Json(e.message))?;
+    Ok(file.view())
 }
 
 /// Reads project settings from the text of a legacy (KiCad 5) `.pro` file:

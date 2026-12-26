@@ -1,0 +1,16 @@
+[package]
+name = "lf-project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+lf-board = { path = "../lf-board" }
+# `float_roundtrip` parses every number to the nearest double, as nlohmann's strtod does, so a
+# number read and written again keeps its digits.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+lf-conformance = { path = "../lf-conformance" }

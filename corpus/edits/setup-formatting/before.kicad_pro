@@ -1,0 +1,15 @@
+{
+  "board": {
+    "design_settings": {
+      "defaults": {
+        "apply_defaults_to_fp_fields": true,
+        "apply_defaults_to_fp_shapes": true,
+        "apply_defaults_to_fp_text": true
+      }
+    }
+  },
+  "meta": {
+    "filename": "empty-styled.kicad_pro",
+    "version": 3
+  }
+}

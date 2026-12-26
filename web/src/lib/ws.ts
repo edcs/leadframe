@@ -13,6 +13,9 @@ export interface SnapshotFrame {
   text_variables?: Record<string, string> | null;
   /** The project's net classes and assignments, as the `.kicad_pro` `net_settings` object. */
   net_settings?: Record<string, unknown> | null;
+  /** Whether the board reads its nets' classes from `net_settings`, rather than from its own
+   * file's. An older server sends none. */
+  project_classes?: boolean | null;
   /** The board's net names in the server's order, which its connectivity numbers them by. An
    * older server sends none. */
   nets?: string[] | null;
@@ -43,6 +46,8 @@ export interface BoardReloadedFrame {
 export interface ConflictFrame {
   type: 'conflict';
   board: string;
+  /** The board or project file that changed, as a path in the workspace. */
+  file?: string;
 }
 export type ServerFrame =
   | SnapshotFrame

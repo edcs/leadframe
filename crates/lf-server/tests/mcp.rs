@@ -474,6 +474,8 @@ async fn every_group_runs_one_of_its_actions() {
             "group_items" => json!({"action": "group_items", "ids": ["R20", "R10"]}),
             "clipboard" => json!({"action": "paste", "text": text, "x": 100, "y": 80}),
             "board_tools" => json!({"action": "rename_net", "net": "VCC", "name": "VCC_MAIN"}),
+            "board_setup" => json!({"action": "set_board_setup", "page": "text_variables",
+                                    "fields": {"variables": [{"name": "REV", "value": "A"}]}}),
             // A read: it makes no revision. `tests/libraries.rs` runs it against fixture tables.
             "libraries" => continue,
             other => panic!("no call for the {other} tool: add one"),
@@ -491,6 +493,59 @@ async fn every_group_runs_one_of_its_actions() {
             group.name
         );
     }
+    server.shutdown().await;
+}
+
+/// `board_setup` runs `new_board`: the files are written, the board opens beside the others,
+/// and a copper layer count is its first revision.
+#[tokio::test]
+async fn board_setup_starts_a_new_board() {
+    let dir = scratch("board_setup_starts_a_new_board");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::connect(server.local_addr(), "t").await;
+    let opened = mcp.call("open_board", json!({"path": BOARD})).await;
+    assert_eq!(opened["isError"], false, "{opened}");
+    let made = mcp
+        .call(
+            "board_setup",
+            json!({"action": "new_board", "path": "amp/amp.kicad_pcb", "copper_layers": 4}),
+        )
+        .await;
+    assert_eq!(made["isError"], false, "{made}");
+    let info = &made["structuredContent"];
+    assert_eq!(info["board"], "amp/amp.kicad_pcb", "{info}");
+    assert_eq!(info["revision"], 1, "{info}");
+    assert_eq!(info["dirty"], true, "{info}");
+    assert!(dir.join("project/amp/amp.kicad_pcb").is_file());
+    assert!(dir.join("project/amp/amp.kicad_pro").is_file());
+    let open = mcp.call("list_open", json!({})).await;
+    assert_eq!(
+        open["structuredContent"]["boards"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{open}"
+    );
+    let layers = mcp
+        .call(
+            "board_setup",
+            json!({"board": "amp/amp.kicad_pcb", "action": "get_board_setup",
+                   "page": "board_editor_layers"}),
+        )
+        .await;
+    assert_eq!(
+        layers["structuredContent"]["fields"]["copper_layers"], 4,
+        "{layers}"
+    );
+    let again = mcp
+        .call(
+            "board_setup",
+            json!({"action": "new_board", "path": "amp/amp.kicad_pcb"}),
+        )
+        .await;
+    assert_eq!(again["isError"], true, "{again}");
+    assert_eq!(text_json(&again)["code"], "invalid_argument", "{again}");
     server.shutdown().await;
 }
 
@@ -802,7 +857,7 @@ async fn the_bridge_relays_initialize_and_tools_list() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "leadframe");
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 30);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 31);
     assert_eq!(lines[2]["result"]["isError"], false);
 
     // A server that isn't there gives the client an error for its request, not silence.

@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Change one page of Board Setup, as its OK button does. `fields` is a partial map of the page's fields: those left out keep their values, and a grid (such as `variables`) given replaces the whole list. The panel's own checks apply, with KiCad's messages. One revision and one undo step, unlike KiCad, and it can go in a batch. Gives `removed`, the items the change removed. Errors: `invalid_argument` (a check, a field the page hasn't got, or a page that isn't there or isn't edited yet), `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "set_board_setup",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "fields": {
+      "description": "The fields to set, by name."
+    },
+    "page": {
+      "description": "The page, such as `text_variables`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "page",
+    "fields"
+  ],
+  "title": "set_board_setup",
+  "type": "object"
+}

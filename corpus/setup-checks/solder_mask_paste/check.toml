@@ -1,0 +1,55 @@
+# Design Rules > Mask and Paste > Solder Mask/Paste on the styled empty board, read from the
+# page's text boxes and check box. The paste clearance box shows the offset and the percentage
+# together, as "-0.03 - 5%".
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "solder_mask_paste"
+fields = { solder_mask_expansion = 0.05, solder_mask_minimum_web_width = 0.1, solder_mask_to_copper_clearance = 0.02, allow_bridged_solder_mask_apertures_between_pads_within_footprints = true, solder_paste_clearance = -0.03, solder_paste_relative_clearance = -5.0 }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Sold"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+click = "Cancel"
+
+[[shown]]
+field = "solder_mask_expansion"
+label = "Solder mask expansion:"
+
+[[shown]]
+field = "solder_mask_minimum_web_width"
+label = "Solder mask minimum web width:"
+
+[[shown]]
+field = "solder_mask_to_copper_clearance"
+label = "Solder mask to copper clearance:"
+
+[[shown]]
+field = "allow_bridged_solder_mask_apertures_between_pads_within_footprints"
+label = "Allow bridged solder mask apertures between pads within footprints"
+
+[[shown]]
+field = "solder_paste_clearance"
+label = "Solder paste clearance:"
+percent_field = "solder_paste_relative_clearance"

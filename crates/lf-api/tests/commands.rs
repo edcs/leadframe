@@ -379,7 +379,7 @@ fn save_writes_the_board_and_clears_dirty() {
         placement(&reread, "U3").0,
         Vector2I::new(10_000_000, 20_000_000)
     );
-    // The project file is never written.
+    // A project KiCad's own save leaves alone stays as it was.
     let demo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pro");
     assert_eq!(
@@ -1223,14 +1223,14 @@ fn save_reports_the_font_files_it_leaves_out() {
             },
         );
     }
-    let warnings = doc.save(false).unwrap();
+    let warnings = doc.save(false).unwrap().warnings;
     assert_eq!(
         serde_json::to_value(&warnings).unwrap(),
         json!([{"kind": "embedded_font_not_saved", "count": 2}])
     );
     // A board that embeds its fonts loses none.
     doc.board.embedded_fonts = true;
-    assert!(doc.save(false).unwrap().is_empty());
+    assert!(doc.save(false).unwrap().warnings.is_empty());
 }
 
 /// A path spelt differently from the handle still finds the open board.

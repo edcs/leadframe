@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use crate::a11y::{self, Widget};
 use crate::kicad_ipc::{self, KicadApi};
 use crate::xtest::{self, Clipboard, Input};
+use lf_conformance::setup_checks::ShownWidget;
 
 /// The board editor the oracle pins (`corpus/oracle.toml`).
 pub const PCBNEW: &str = "pcbnew-nightly";
@@ -490,8 +491,14 @@ impl KicadGui {
     }
 
     /// Clicks the widget named `name` (with the role `role`, if given), with the right button if
-    /// `right`.
-    pub fn click(&mut self, name: &str, role: Option<&str>, right: bool) -> anyhow::Result<()> {
+    /// `right`, `offset` pixels right of and below its middle.
+    pub fn click(
+        &mut self,
+        name: &str,
+        role: Option<&str>,
+        right: bool,
+        (dx, dy): (i32, i32),
+    ) -> anyhow::Result<()> {
         let what = match role {
             Some(role) => format!("a {role} named {name:?}"),
             None => format!("a widget named {name:?}"),
@@ -507,7 +514,7 @@ impl KicadGui {
         let (x, y) = widget.centre();
         xtest::send(
             &self.display,
-            &[Input::Click(x, y, if right { 3 } else { 1 })],
+            &[Input::Click(x + dx, y + dy, if right { 3 } else { 1 })],
         )
     }
 
@@ -528,6 +535,21 @@ impl KicadGui {
             ws.iter()
                 .position(|w| w.name == label || w.text.as_deref() == Some(label))
                 .and_then(|at| (at..ws.len()).find(|&i| roles.contains(&ws[i].role.as_str())))
+                .into_iter()
+                .collect()
+        })
+    }
+
+    /// The text box after the widget named `label`, past `skip` others, in tree order.
+    fn text_after(&mut self, label: &str, skip: usize) -> anyhow::Result<Widget> {
+        if skip == 0 {
+            return self.after_label(label, &["text"]);
+        }
+        let what = format!("text box {} after {label:?}", skip + 1);
+        self.find(&what, |ws| {
+            ws.iter()
+                .position(|w| w.name == label || w.text.as_deref() == Some(label))
+                .and_then(|at| (at..ws.len()).filter(|&i| ws[i].role == "text").nth(skip))
                 .into_iter()
                 .collect()
         })
@@ -563,6 +585,51 @@ impl KicadGui {
             }
             last = Some(cells);
             sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// What the window whose title holds `title` shows: its labels, text boxes, drop-down lists,
+    /// spin boxes, check boxes and radio buttons on the screen, in tree order, once two looks
+    /// running give the same. Waits up to 10 s for that.
+    pub fn widgets(&mut self, title: &str) -> anyhow::Result<Vec<ShownWidget>> {
+        let started = Instant::now();
+        let mut last: Option<Vec<ShownWidget>> = None;
+        loop {
+            let windows = a11y::windows(&self.bus_address)?;
+            let Some(window) = windows.iter().find(|w| w.title.contains(title)) else {
+                bail!(
+                    "no window titled {title:?}; the editor shows {:?}",
+                    windows.iter().map(|w| &w.title).collect::<Vec<_>>()
+                );
+            };
+            let shown: Vec<ShownWidget> = window
+                .widgets
+                .iter()
+                .filter(|w| w.shown && SHOWN_ROLES.contains(&w.role.as_str()))
+                // A label without text names nothing.
+                .filter(|w| w.role != "label" || !w.name.is_empty())
+                .map(|w| ShownWidget {
+                    role: w.role.clone(),
+                    name: w.name.clone(),
+                    value: match w.role.as_str() {
+                        "check box" | "radio button" | "toggle button" => {
+                            if w.checked { "ticked" } else { "unticked" }.to_string()
+                        }
+                        // A label's text is its name.
+                        "label" => String::new(),
+                        _ => w.text.clone().unwrap_or_default(),
+                    },
+                    enabled: w.enabled,
+                })
+                .collect();
+            if !shown.is_empty() && last.as_ref() == Some(&shown) {
+                return Ok(shown);
+            }
+            if started.elapsed() > WAIT_FOR {
+                bail!("the widgets of {title:?} didn't settle within {WAIT_FOR:?}");
+            }
+            last = Some(shown);
+            sleep(Duration::from_millis(300));
         }
     }
 
@@ -644,7 +711,7 @@ impl KicadGui {
             }
             before = again;
         }
-        self.fill("Search", query)?;
+        self.fill("Search", query, 0)?;
         let rows = self.chooser_rows_after(&before)?;
 
         // The rows by library: each library row and the footprint rows under it.
@@ -671,7 +738,7 @@ impl KicadGui {
         }
         let Some(&target) = groups.iter().flatten().nth(index) else {
             // Cancel closes the chooser, and Escape ends the place tool.
-            self.click("Cancel", Some("button"), false)?;
+            self.click("Cancel", Some("button"), false, (0, 0))?;
             self.wait_gone(CHOOSER)?;
             xtest::send(&self.display, &[Input::Key("Escape")])?;
             self.settle()?;
@@ -746,10 +813,10 @@ impl KicadGui {
         Ok(())
     }
 
-    /// Replaces the text of the text box after the label `label` with `text`: a click in it,
-    /// Ctrl+A and the text typed. Fails unless the box then holds `text`.
-    pub fn fill(&mut self, label: &str, text: &str) -> anyhow::Result<()> {
-        let field = self.after_label(label, &["text"])?;
+    /// Replaces the text of the text box after the label `label`, past `skip` others, with
+    /// `text`: a click in it, Ctrl+A and the text typed. Fails unless the box then holds `text`.
+    pub fn fill(&mut self, label: &str, text: &str, skip: usize) -> anyhow::Result<()> {
+        let field = self.text_after(label, skip)?;
         let (x, y) = field.centre();
         xtest::send(
             &self.display,
@@ -761,7 +828,7 @@ impl KicadGui {
         )?;
         let started = Instant::now();
         loop {
-            let now = self.after_label(label, &["text"])?;
+            let now = self.text_after(label, skip)?;
             if now.text.as_deref() == Some(text) {
                 return Ok(());
             }
@@ -868,7 +935,7 @@ impl KicadGui {
                 sleep(left);
             }
         }
-        self.click(leaf, None, false)
+        self.click(leaf, None, false, (0, 0))
     }
 
     /// Waits up to 10 s for the one widget named `name` to stay in the same place on two looks
@@ -964,6 +1031,19 @@ impl Drop for KicadGui {
         self.stop();
     }
 }
+
+/// The roles a `save_widgets` step writes: the controls a page shows values in, and the labels
+/// that name them.
+const SHOWN_ROLES: &[&str] = &[
+    "label",
+    "text",
+    "combo box",
+    "spin button",
+    "check box",
+    "radio button",
+    "toggle button",
+    "table cell",
+];
 
 /// The footprint chooser's window title, which goes on with the number of items it loaded.
 const CHOOSER: &str = "Footprint Chooser";

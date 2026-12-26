@@ -380,6 +380,34 @@ pub fn write_board_transport(board: &Board) -> Result<String, WriteError> {
     write_board(board)
 }
 
+/// The board's header sections (general, paper, title block, layers, setup, properties and
+/// variants) as replica text: a `kicad_pcb` with no items, which [`crate::read_board`] reads
+/// into a board whose [`Board::setup`] is this board's. For telling a replica of a change to
+/// the board's setup without sending the whole board.
+pub fn write_board_header_transport(board: &Board) -> String {
+    let _guard = TransportGuard::on(Mode::Replica);
+    let mut list = vec![
+        Node::Symbol("kicad_pcb".into()),
+        pair(
+            "version",
+            Node::Number(SEXPR_BOARD_FILE_VERSION.to_string()),
+        ),
+        pair("generator", Node::Str(GENERATOR.into())),
+        pair("generator_version", Node::Str(GENERATOR_VERSION.into())),
+    ];
+    let mut setup_at = None;
+    for (section, node) in format_header(board) {
+        list.push(node);
+        if section == Section::Setup {
+            setup_at = Some(list.len());
+        }
+    }
+    // A legacy board's own net classes follow the setup, as the board's replica text has them.
+    let at = setup_at.unwrap_or(list.len());
+    list.splice(at..at, format_transport_net_classes(board));
+    lf_sexpr::to_kicad_text(&Node::List(list))
+}
+
 /// [`write_board`] with every item's arena key written as its `(uuid ...)`, as
 /// [`write_board_transport`] does, and otherwise the saved file: sorted, and with what a save
 /// changes when read back. For checking what a save would lose: a reader of this text gets

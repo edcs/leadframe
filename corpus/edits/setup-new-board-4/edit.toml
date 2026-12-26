@@ -1,0 +1,36 @@
+# Four copper layers on a board KiCad's New Project made, set on Physical Stackup's "Copper
+# layers:" as a person does. The board has no stackup, so the page makes one.
+source = "corpus/edits/new-board.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks Physical Stackup, the
+# first page whose title starts with "P".
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "P"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+choose = "Copper layers:"
+item = "4"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "board_editor_layers"
+fields = { copper_layers = 4 }

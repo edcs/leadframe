@@ -399,6 +399,9 @@ pub struct NetSettings {
     /// `SetNetclassPatternAssignment`: a net name pattern and the class it assigns, in the
     /// order the file listed them.
     pub netclass_patterns: Vec<(String, String)>,
+    /// `BOARD::m_LegacyNetclassesLoaded`: the file held a `net_class` section, so these
+    /// classes replace the project's when the board is loaded with it.
+    pub legacy_loaded: bool,
 }
 
 impl Default for NetSettings {
@@ -413,6 +416,7 @@ impl Default for NetSettings {
             },
             netclasses: Vec::new(),
             netclass_patterns: Vec::new(),
+            legacy_loaded: false,
         }
     }
 }
@@ -460,6 +464,11 @@ pub struct LegacyDesignSettings {
     pub dimension_units_mode: i32,
     /// `m_DimensionPrecision` (`DIM_PRECISION`).
     pub dimension_precision: i32,
+    /// `BOARD::m_LegacyDesignSettingsLoaded`: the file's setup held one of the tokens that set
+    /// these, so a project the board is loaded with takes them, rather than the board taking
+    /// the project's. Only opening a board reads it. Text for a replica doesn't carry it, and
+    /// its `(max_error ...)` token sets it when read back.
+    pub loaded: bool,
 }
 
 impl Default for LegacyDesignSettings {
@@ -503,6 +512,7 @@ impl Default for LegacyDesignSettings {
             text_upright: [false; LAYER_CLASS_COUNT],
             dimension_units_mode: 3,
             dimension_precision: 4,
+            loaded: false,
         }
     }
 }

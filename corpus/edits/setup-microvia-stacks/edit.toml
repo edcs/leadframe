@@ -1,0 +1,131 @@
+# Board Setup's Microvia Stacks page gains a preset: a staggered stack of 0.3 mm microvias with
+# 0.15 mm holes from F.Cu to B.Cu, 0.5 mm apart, capped and not filled. The board editor's dialog
+# makes the change, through the panel's name dialog and its microvia stack dialog, and the save
+# writes the project. The way to the page passes Pre-defined Sizes, which stores its lists at OK
+# once shown, so the source is a small two-layer board whose project's lists are already as that
+# page stores them (each holding only the "use net class" slot): only the preset changes.
+source = "vendor/kicad/qa/data/pcbnew/test_drc_linewidth.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# As for `setup-formatting`: Tab leaves the search box for the page tree, whose type-ahead picks
+# Formatting. Typing "Pre" from Board Editor Layers would build Physical Stackup first, which is
+# slow enough for the type-ahead's prefix to lapse before the next letter, and which stores a
+# stackup at OK. From Formatting, once the prefix has lapsed (ten looks for the window take
+# longer), "P" goes to Physical clearance and "Pre" to Pre-defined Sizes.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Form"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+type = "Pre"
+
+# Microvia Stacks is the page after Pre-defined Sizes.
+[[kicad]]
+key = "Down"
+
+# The panel's grid and buttons aren't on the accessibility bus, and it has no label, so the add
+# button is clicked from the dialog's Import button below and to its left.
+[[kicad]]
+click = "Import Settings from Another Board..."
+role = "button"
+offset = [197, -41]
+
+[[kicad]]
+window = "New Microvia Stack Preset"
+
+[[kicad]]
+fill = "Preset name:"
+text = "uVia"
+
+[[kicad]]
+click = "OK"
+
+[[kicad]]
+window = "Microvia Stack"
+
+[[kicad]]
+fill = "Via diameter:"
+text = "0.3"
+
+[[kicad]]
+fill = "Via hole:"
+text = "0.15"
+
+# A new preset ends on In1.Cu, which a two-layer board doesn't have, so the list starts empty.
+[[kicad]]
+choose = "End layer:"
+item = "B.Cu"
+
+[[kicad]]
+choose = "Type:"
+item = "Staggered"
+
+[[kicad]]
+fill = "Pitch:"
+text = "0.5"
+
+[[kicad]]
+check = "Copper-filled"
+value = false
+
+[[kicad]]
+check = "Capped"
+value = true
+
+[[kicad]]
+click = "OK"
+
+[[kicad]]
+window_gone = "Microvia Stack"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "microvia_stacks"
+fields = { presets = [{ name = "uVia", type = "Staggered", start_layer = "F.Cu", end_layer = "B.Cu", via_diameter = 0.3, via_hole = 0.15, pitch = 0.5, copper_filled = false, capped = true }] }

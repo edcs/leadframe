@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/drill/drill_enumerator.cpp, pcbnew/drill/drill_enumerator.h, pcbnew/pcb_track.cpp (PCB_VIA's Resolve*Mode for tenting, covering, plugging, capping and filling), pcbnew/pad.cpp (PAD::IsRoundDrill, PAD::HasHole) @ 717864d
-// Deliberate differences: `enumerate_hole_operations` lists one pad's or via's operations without walking the board, which KiCad has no counterpart for. A via's drill comes from the board's default net class when the via has none, as `PCB_VIA::GetDrillValue` reads it without the project's class assignments.
+// Deliberate differences: `enumerate_hole_operations` lists one pad's or via's operations without walking the board, which KiCad has no counterpart for. A via that has no drill of its own takes its net's effective class's (`net_class_drills`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The one place that decides what the board's holes are.
@@ -101,8 +101,7 @@ fn enumerate_via(
         return;
     }
 
-    let class = &board.design_settings.net_settings.default_netclass;
-    let hole_size = via.drill_value((class.via_drill, class.microvia_drill));
+    let hole_size = crate::effective_shape::via_drill_value(board, via, via.net.as_deref());
     if hole_size == 0 {
         return;
     }

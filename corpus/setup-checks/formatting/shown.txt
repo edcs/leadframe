@@ -1,0 +1,13 @@
+text	Search	
+label	Dashed Lines	
+label	Dash length:	
+text		6.5
+label	Gap length:	
+text		2.5
+label	Dash and dot lengths are ratios of the line width.	
+label	When Adding Footprints to Board	
+check box	Apply board defaults to footprint fields	unticked
+check box	Apply board defaults to footprint text	ticked
+check box	Apply board defaults to non-copper footprint shapes	ticked
+check box	Apply board defaults to footprint dimensions	ticked
+check box	Apply board defaults to footprint barcodes	ticked

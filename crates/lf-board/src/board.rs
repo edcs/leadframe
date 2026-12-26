@@ -8,6 +8,7 @@ use std::fmt;
 use lf_sexpr::Node;
 
 use crate::board_index::{IndexCell, holds_links};
+use crate::net_settings::{CompiledNetSettings, NetSettings};
 use crate::{
     Arena, BoardDesignSettings, BoardItem, EmbeddedFile, ItemId, LayerTable, NetInfo, PageInfo,
     TitleBlock,
@@ -108,6 +109,17 @@ impl fmt::Display for BoardError {
 
 impl std::error::Error for BoardError {}
 
+/// What Board Setup changes on the board: its layers, its design settings (the general
+/// thickness among them) and its properties, which KiCad copies from the project's text
+/// variables when the dialog closes (`BOARD::SynchronizeProperties`). The title block and the
+/// page stay out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardSetup {
+    pub layers: LayerTable,
+    pub design_settings: BoardDesignSettings,
+    pub properties: BTreeMap<String, String>,
+}
+
 /// A board: its header, its top-level children in order, and the arena of typed items.
 ///
 /// Typed items appear in `children` as [`BoardChild::Item`]. Items owned by another item, such
@@ -139,6 +151,28 @@ pub struct Board {
     items: Arena,
     /// Who owns and who names each item: see [`Board::index`].
     pub(crate) index: IndexCell,
+    /// The project's net settings: see [`Board::project_net_settings`].
+    project_nets: ProjectNets,
+}
+
+/// The net settings of the project a board is loaded with (`BOARD::GetProject`'s
+/// `NET_SETTINGS`). They belong to the project, not the board file, so they take no part in
+/// comparing boards.
+#[derive(Clone, Default)]
+struct ProjectNets(Option<std::sync::Arc<CompiledNetSettings>>);
+
+impl PartialEq for ProjectNets {
+    fn eq(&self, _: &ProjectNets) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for ProjectNets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectNets")
+            .field("set", &self.0.is_some())
+            .finish()
+    }
 }
 
 impl Board {
@@ -158,7 +192,48 @@ impl Board {
             children: Vec::new(),
             items: Arena::new(),
             index: IndexCell::default(),
+            project_nets: ProjectNets::default(),
         }
+    }
+
+    /// Gives the board its project's net settings, which say the class of each net (and so
+    /// the drill of a via that has none of its own).
+    pub fn set_project_net_settings(&mut self, settings: NetSettings) {
+        self.project_nets = ProjectNets(Some(std::sync::Arc::new(CompiledNetSettings::new(
+            settings,
+        ))));
+    }
+
+    /// Takes back the net settings [`Board::set_project_net_settings`] gave, so the board reads
+    /// its nets' classes from its own (legacy) classes again.
+    pub fn clear_project_net_settings(&mut self) {
+        self.project_nets = ProjectNets(None);
+    }
+
+    /// The net settings [`Board::set_project_net_settings`] gave, if any.
+    pub fn project_net_settings(&self) -> Option<&CompiledNetSettings> {
+        self.project_nets.0.as_deref()
+    }
+
+    /// The part of the board Board Setup changes.
+    pub fn setup(&self) -> BoardSetup {
+        BoardSetup {
+            layers: self.layers.clone(),
+            design_settings: self.design_settings.clone(),
+            properties: self.properties.clone(),
+        }
+    }
+
+    /// Replaces the part of the board Board Setup changes.
+    pub fn set_setup(&mut self, setup: BoardSetup) {
+        let BoardSetup {
+            layers,
+            design_settings,
+            properties,
+        } = setup;
+        self.layers = layers;
+        self.design_settings = design_settings;
+        self.properties = properties;
     }
 
     /// `BOARD::FindNet( name )`: the index in `nets`. The unconnected net, whose name is empty,

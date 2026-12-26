@@ -1,0 +1,61 @@
+# Board Setup's Drill Chart page on the styled empty board: holes grouped by function and not by
+# layer span, letters for marks, bigger symbols with thicker lines, assignments not kept, and
+# IPC-6012 Class 2 tolerances. KiCad's API can't set the drill symbol profile, so the board
+# editor's dialog makes the change.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks Drill Chart.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Dr"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+check = "Layer span"
+value = false
+
+[[kicad]]
+check = "Hole function"
+value = true
+
+[[kicad]]
+choose = "Default marks:"
+item = "Letters"
+
+[[kicad]]
+fill = "Symbol size:"
+text = "2"
+
+[[kicad]]
+fill = "Symbol line width:"
+text = "0.2"
+
+[[kicad]]
+check = "Keep existing symbol assignments when holes change"
+value = false
+
+# The button fills both tolerance rows: 0.076 mm for plated holes, 0.05 mm for non-plated ones.
+[[kicad]]
+click = "Apply IPC-6012 Class 2"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "drill_chart"
+fields = { group_holes_by = { layer_span = false, hole_function = true }, default_marks = "Letters", symbol_size = 2.0, symbol_line_width = 0.2, keep_existing_symbol_assignments_when_holes_change = false, plated_holes = { plus = 0.076, minus = 0.076 }, non_plated_holes = { plus = 0.05, minus = 0.05 } }

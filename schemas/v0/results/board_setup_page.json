@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `get_board_setup`: one page of Board Setup.",
+  "properties": {
+    "fields": {
+      "description": "The page's fields, by the panel's labels in snake case."
+    },
+    "page": {
+      "description": "The page's name, as the command gave it.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "page",
+    "fields"
+  ],
+  "title": "BoardSetupPage",
+  "type": "object"
+}

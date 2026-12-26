@@ -1,0 +1,73 @@
+# Design Rules > Pre-defined Sizes on the styled empty board. The three grids are drawn by KiCad
+# and aren't on the accessibility bus, so the sizes are checked through the files KiCad saves
+# after OK: the panel sorts each list and stores it behind the "use net class" slot, as
+# Leadframe does.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+resave = true
+shows = ["Tracks", "Vias", "Differential Pairs"]
+
+[[leadframe]]
+command = "set_board_setup"
+page = "pre_defined_sizes"
+fields = { tracks = [{ width = 0.25 }, { width = 0.15 }], vias = [{ diameter = 0.8, hole = 0.4 }, { diameter = 0.6, hole = 0.3 }], differential_pairs = [{ width = 0.2, gap = 0.15, via_gap = 0.25 }] }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Form"
+
+# The type-ahead's prefix lapses after a moment; ten looks at the window take longer.
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+type = "Pre"
+
+[[kicad]]
+window = "Board Setup"
+
+# The grids' labels show the steps reached the page.
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+click = "OK"

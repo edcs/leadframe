@@ -18,14 +18,15 @@
 //!
 //! From the server:
 //!
-//! - `{"type":"snapshot","board","revision","text","text_variables","net_settings","nets"}`
+//! - `{"type":"snapshot","board","revision","text","text_variables","net_settings",
+//!   "project_classes","nets"}`
 //! - `{"type":"result","id","result"}` or `{"type":"error","id","error"}`; `id` is null for a
 //!   frame that couldn't be read or a failed `subscribe` or `reload`
 //! - `{"type":"change_set","board",...change set}` to every subscriber, the sender included
 //! - `{"type":"board_reloaded","board","revision","lossless_save","lossy_reason","warnings"}`,
 //!   after the snapshot of the reloaded board; `lossy_reason` is present only when
 //!   `lossless_save` is false
-//! - `{"type":"conflict","board"}`
+//! - `{"type":"conflict","board","file"}`, naming the board or project file that changed
 //!
 //! A client that reads too slowly to keep up loses the frames it missed and gets a fresh
 //! `snapshot` instead, so it never holds up the board or other clients.

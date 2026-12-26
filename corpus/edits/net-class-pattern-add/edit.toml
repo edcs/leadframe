@@ -1,0 +1,18 @@
+# Board Setup's Net Classes page gains a pattern, GND for the Default class, on the styled
+# empty board. KiCad's API adds it (`SetNetClassAssignments`, merged, which appends a pattern
+# it doesn't have) and the next save writes the project. Leadframe gives the page's pattern
+# list.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.SetNetClassAssignments"
+merge_mode = "MMM_MERGE"
+pattern_assignments = [{ pattern = "GND", netclass = "Default" }]
+
+[[leadframe]]
+command = "set_board_setup"
+page = "net_classes"
+fields = { patterns = [{ pattern = "GND", net_class = "Default" }] }

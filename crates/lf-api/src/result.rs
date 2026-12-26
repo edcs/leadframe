@@ -122,7 +122,7 @@ pub struct FootprintSearch {
     pub truncated: bool,
 }
 
-/// An open board. Returned by `open_board`, and listed by `list_open`.
+/// An open board. Returned by `open_board` and `new_board`, and listed by `list_open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoardInfo {
     /// The handle to pass as `board`: the file's path relative to the workspace directory.
@@ -137,7 +137,8 @@ pub struct BoardInfo {
     /// Why saving would lose data, when it would.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lossy_reason: Option<String>,
-    /// True when the sibling `.kicad_pro` was found and read.
+    /// True when the board reads a project file: its sibling `.kicad_pro`, or a legacy `.pro`
+    /// that KiCad migrates.
     pub project_loaded: bool,
     /// What the reader left out of the file or changed when it opened it, by kind, as KiCad's
     /// own reader does. Empty for most boards. Saving is allowed, and writes the board without
@@ -711,8 +712,12 @@ pub struct AddItemsResult {
 /// The result of `save`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Saved {
-    /// The file written.
+    /// The board file written.
     pub path: String,
+    /// The project file, when the save wrote it too. Left out when the project was left as it
+    /// was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
     /// The revision that was saved.
     pub revision: u64,
     /// What the save left out of the file on purpose, by kind, in the form `open_board` uses
@@ -802,6 +807,61 @@ pub struct ChangeSet {
     /// net order removes these after it reads the items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets_removed: Vec<String>,
+    /// The change to the board's setup and the project's settings, as `set_board_setup` and
+    /// its undo make. Left out when the change made none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupChanged>,
+}
+
+/// What a change set says of a change to Board Setup: each part it changed, as it is now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SetupChanged {
+    /// The board's header sections (general, paper, title block, layers, setup, properties and
+    /// variants) in replica text: a `kicad_pcb` with no items. A client takes its layers,
+    /// design settings and properties. Left out when the board's setup didn't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    /// The project's whole settings tree, as the `.kicad_pro` holds it, or KiCad's default
+    /// project for a board with no project file. Left out when the project didn't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<serde_json::Value>,
+    /// The text variables the board reads now, as a snapshot gives them: the project's, except
+    /// for a board with no project file whose project is as it was read, which reads only a
+    /// legacy `.pro`'s. Left out when the project didn't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_variables: Option<BTreeMap<String, String>>,
+    /// The net classes and assignments the board reads now, as a snapshot gives them, in the
+    /// `.kicad_pro`'s `net_settings` form; empty for a board with no project file whose project
+    /// is as it was read. Left out when the project didn't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_settings: Option<serde_json::Value>,
+    /// Whether the board reads its nets' classes (a via's drill) from `net_settings`, as a
+    /// snapshot says: false for a board with no project file whose project is as it was read,
+    /// which reads the classes its own file holds, if it is old enough to hold any. Sent with
+    /// `net_settings`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_classes: Option<bool>,
+}
+
+/// The result of `get_board_setup`: one page of Board Setup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardSetupPage {
+    /// The page's name, as the command gave it.
+    pub page: String,
+    /// The page's fields, by the panel's labels in snake case.
+    pub fields: serde_json::Value,
+}
+
+/// The result of `set_board_setup`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SetupMutation {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The top-level items the change changed or removed.
+    pub changed: Vec<ItemSummary>,
+    /// The UUIDs of the items the change removed, as dropping a layer removes the items on it.
+    /// Empty for a page that removes nothing.
+    pub removed: Vec<String>,
 }
 
 /// One changed top-level item.

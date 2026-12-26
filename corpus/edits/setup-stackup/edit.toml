@@ -1,0 +1,80 @@
+# Board Setup's Physical Stackup page on the four-layer board with a stackup: impedance control
+# on, a black solder mask and a white silkscreen on top, thinner copper on In1.Cu, and the core
+# (Dielectric 2) made a thicker FR408HR with its own colour and Epsilon R. The board
+# thickness follows the layers. KiCad's API can't set a stackup, so the board editor's dialog
+# makes the change.
+source = "corpus/edits/stackup-4.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks Physical Stackup, the
+# first page whose title starts with "P".
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "P"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+check = "Impedance controlled"
+value = true
+
+# The page names a row by the board's name for its layer (F.Silkscreen, and GND for In1.Cu on
+# this board). A row's first drop-down list after that name is its colour, but for a
+# dielectric, whose type comes first.
+[[kicad]]
+choose = "F.Mask"
+item = "Black"
+
+[[kicad]]
+choose = "F.Silkscreen"
+item = "White"
+
+# A copper row's first text box is its thickness, a dielectric's its material.
+[[kicad]]
+fill = "GND"
+text = "0.018"
+
+# The dielectric's text boxes, in its row: material, thickness, Epsilon R.
+[[kicad]]
+fill = "Dielectric 2"
+text = "FR408HR"
+
+[[kicad]]
+fill = "Dielectric 2"
+skip = 1
+text = "1.2"
+
+[[kicad]]
+fill = "Dielectric 2"
+skip = 2
+text = "3.66"
+
+# The colour is the first drop-down list after the material's text box.
+[[kicad]]
+choose = "FR408HR"
+item = "FR4 natural"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "physical_stackup"
+fields = { impedance_controlled = true, layers = [
+    { layer = "F.Mask", color = "Black" },
+    { layer = "F.SilkS", color = "White" },
+    { layer = "In1.Cu", thickness = 0.018 },
+    { layer = "Dielectric 2", material = "FR408HR", thickness = 1.2, color = "FR4 natural", epsilon_r = 3.66 },
+] }

@@ -1533,10 +1533,12 @@ fn draw_track(ctx: &Context, sink: &mut Sink, track: &Track, mid: Option<Vector2
 /// opening on each side it isn't tented, the hole wall and the hole.
 fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
     let center = point(via.position);
-    // As `PCB_VIA::GetDrillValue` reads it, the net class is the board's default one: the
-    // project file's class assignments aren't part of the board model.
-    let netclass = &ctx.board.design_settings.net_settings.default_netclass;
-    let drill = f64::from(via.drill_value((netclass.via_drill, netclass.microvia_drill)));
+    // As `PCB_VIA::GetDrillValue` reads it: a via without its own drill takes its net's class's.
+    let drill = f64::from(lf_board::effective_shape::via_drill_value(
+        ctx.board,
+        via,
+        via.net.as_deref(),
+    ));
     let has_copper = ctx.options.flashing.via_copper(&sink.item, via);
     for layer in via.copper_layers(ctx.copper_count) {
         if !ctx.enabled.contains(layer) || !has_copper(layer) {

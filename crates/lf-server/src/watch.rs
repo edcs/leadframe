@@ -6,7 +6,8 @@
 //!
 //! Desktop KiCad, kicad-yaml and most editors save by writing a temp file and renaming it over
 //! the board, which replaces the file the name points at. So the watcher watches each board's
-//! directory, not the file, and picks out events by file name. Events are debounced: a burst
+//! directory, not the file, and picks out events by file name: the board's and its project
+//! file's. Events are debounced: a burst
 //! of writes and renames becomes one check once the directory has been quiet for
 //! [`DEBOUNCE`]. The check runs in the board's session (see [`crate::session`]), which
 //! compares the file's hash with the one it last read or wrote, so its own saves are ignored
@@ -48,11 +49,12 @@ impl Watcher {
                     Ok(events) => {
                         let boards = lock(&seen).clone();
                         for board in boards {
-                            let path = board.path();
-                            if events
-                                .iter()
-                                .any(|e| e.paths.iter().any(|p| names_file(p, path)))
-                            {
+                            let (path, project) = (board.path(), board.project_path());
+                            if events.iter().any(|e| {
+                                e.paths
+                                    .iter()
+                                    .any(|p| names_file(p, path) || names_file(p, project))
+                            }) {
                                 board.disk_changed();
                             }
                         }
@@ -98,7 +100,7 @@ impl Watcher {
     }
 }
 
-/// Whether an event's path is the board file. The watcher reports paths under the directory
+/// Whether an event's path is the file `board` (a board or its project). The watcher reports paths under the directory
 /// it was given, which is canonical; some platforms resolve links in it differently, so a
 /// path whose directory canonicalises to the board's directory counts too.
 fn names_file(event_path: &Path, board: &Path) -> bool {

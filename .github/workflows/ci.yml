@@ -67,7 +67,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: >-
           cargo build --target wasm32-unknown-unknown
-          -p lf-sexpr -p lf-geom -p lf-board -p lf-props -p lf-inspect -p lf-pcb-io -p lf-commit -p lf-api -p lf-render -p lf-wasm -p lf-connectivity -p lf-library
+          -p lf-sexpr -p lf-geom -p lf-board -p lf-props -p lf-inspect -p lf-pcb-io -p lf-project -p lf-commit -p lf-api -p lf-render -p lf-wasm -p lf-connectivity -p lf-library
 
   web:
     runs-on: ubuntu-latest

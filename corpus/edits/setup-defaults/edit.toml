@@ -1,0 +1,69 @@
+# Board Setup's Defaults page on the styled empty board: new dimensions in millimetres, two
+# decimals with trailing zeroes kept, text inline and not kept aligned, units in brackets, a
+# 1.5 mm arrow and a 0.25 mm extension line offset, which the project stores in internal units.
+# The board editor's dialog makes the change (KiCad's API can't), and the save writes the
+# project, with every value of the page's grid as the panel stores them. The grid's cells
+# themselves are drawn by KiCad and aren't on the accessibility bus, so this pair leaves them
+# as they are.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# As for `setup-formatting`: Tab leaves the search box, and the page tree's type-ahead picks
+# Formatting, the page after Defaults.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Form"
+
+[[kicad]]
+key = "Up"
+
+[[kicad]]
+choose = "Units:"
+item = "Millimeters"
+
+[[kicad]]
+choose = "Text position:"
+item = "Inline"
+
+[[kicad]]
+choose = "Units format:"
+item = "1234 (mm)"
+
+[[kicad]]
+check = "Keep text aligned"
+value = false
+
+[[kicad]]
+choose = "Precision:"
+item = "0.00"
+
+[[kicad]]
+fill = "Arrow length:"
+text = "1.5"
+
+[[kicad]]
+check = "Suppress trailing zeroes"
+value = false
+
+[[kicad]]
+fill = "Extension line offset:"
+text = "0.25"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "defaults"
+fields = { units = "Millimeters", text_position = "Inline", units_format = "1234 (mm)", keep_text_aligned = false, precision = "0.00", arrow_length = 1.5, suppress_trailing_zeroes = false, extension_line_offset = 0.25 }

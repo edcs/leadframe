@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use lf_board::net_settings::{CompiledNetSettings, NetSettings};
+use lf_board::net_settings::{CompiledNetSettings, EffectiveClass, NetSettings};
 use lf_board::threads::{map_in_blocks, sort_in_runs, threads};
 use lf_board::{
     Board, BoardChild, BoardItem, Flashing, Footprint, ItemId, LayerSet, PadAttrib, PcbLayerId,
@@ -1061,10 +1061,19 @@ impl Inspector {
         self.nets.settings()
     }
 
-    /// `GetEffectiveNetClass` for a net: the names of its classes, with the patterns compiled
-    /// once.
+    /// The project's net settings, with their patterns compiled.
+    pub fn compiled_net_settings(&self) -> &CompiledNetSettings {
+        &self.nets
+    }
+
+    /// `GetEffectiveNetClass` for a net, with the patterns compiled once.
+    pub fn effective_class(&self, net: &str) -> EffectiveClass {
+        self.nets.effective_class(net)
+    }
+
+    /// The names of a net's classes: its effective class's constituents.
     pub fn net_classes(&self, net: &str) -> Vec<String> {
-        self.nets.effective_classes(net)
+        self.nets.effective_class(net).constituents
     }
 
     /// Replaces the project's text variables and measures the board's text again with them.
@@ -1072,15 +1081,21 @@ impl Inspector {
     /// measured again, with their footprints; the rest of the index and the net settings stay.
     pub fn set_text_variables(&mut self, board: &Board, variables: BTreeMap<String, String>) {
         if variables != self.variables {
-            self.variables = variables;
-            let ids: Vec<ItemId> = self
-                .entries
-                .iter()
-                .filter(|(_, e)| matches!(e.kind, "text" | "field" | "dimension"))
-                .map(|(id, _)| *id)
-                .collect();
-            self.reindex(board, &ids);
+            self.remeasure_text(board, variables);
         }
+    }
+
+    /// [`Inspector::set_text_variables`], measuring the text again even when the variables are
+    /// the same, as after a change to the board's properties, which text reads too.
+    pub fn remeasure_text(&mut self, board: &Board, variables: BTreeMap<String, String>) {
+        self.variables = variables;
+        let ids: Vec<ItemId> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| matches!(e.kind, "text" | "field" | "dimension"))
+            .map(|(id, _)| *id)
+            .collect();
+        self.reindex(board, &ids);
     }
 
     /// The project's text variables.

@@ -1,0 +1,19 @@
+text	Search	
+label	Default Properties for New Graphics and Text	
+label	Default Properties for New Dimension Objects	
+label	Units:	
+combo box	Millimeters	
+label	Text position:	
+combo box	Inline	
+label	Units format:	
+combo box	1234 mm	
+check box	Keep text aligned	unticked
+label	Precision:	
+combo box	0.000	
+label	Arrow length:	
+text		1.5
+label	mm	
+check box	Suppress trailing zeroes	ticked
+label	Extension line offset:	
+text		0.6
+label	mm	

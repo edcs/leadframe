@@ -1,0 +1,4 @@
+text	Search	
+label	Netclasses	
+label	Set color to transparent to use layer default color.	
+label	Netclass Assignments	

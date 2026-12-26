@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lf_conformance::manifest::CURRENT_FORMAT_VERSION;
+use lf_conformance::project::{self, ProjectSet};
 use lf_conformance::{Allowlist, Entry, Manifest, drc, oracle};
 use lf_sexpr::Node;
 
@@ -119,6 +120,9 @@ pub fn generate(root: &Path) -> Result<(), String> {
     }
     let out = root.join("corpus/manifest.toml");
     fs::write(&out, manifest.to_toml()?).map_err(|e| format!("writing {out:?}: {e}"))?;
+    let projects = ProjectSet::build(root, &manifest)?;
+    let out = root.join(project::PROJECTS_TOML);
+    fs::write(&out, projects.to_toml()?).map_err(|e| format!("writing {out:?}: {e}"))?;
     let current = manifest.current_format().count();
     println!("scanned {scanned} board(s)");
     for (reason, n) in &excluded {
@@ -128,6 +132,11 @@ pub fn generate(root: &Path) -> Result<(), String> {
         "manifest: {} board(s), {current} current format, {} older",
         manifest.boards.len(),
         manifest.boards.len() - current
+    );
+    println!(
+        "projects: {}, boards without one: {}",
+        projects.projects.len(),
+        projects.bare_boards.len()
     );
     yaml::build_tier2(root)
 }

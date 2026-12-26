@@ -4,8 +4,10 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+
+use lf_board::net_settings::NetSettings;
 
 use lf_api::{ChangeSet, Command, Document, Envelope, Workspace};
 use lf_board::{BoardChild, BoardItem, ItemId, PcbLayerId};
@@ -517,7 +519,7 @@ fn a_snapshot_carries_net_settings() {
         .load_snapshot("(kicad_pcb)", 1, "{}", settings, "")
         .unwrap();
     assert_eq!(
-        replica.net_settings().effective_classes("GND"),
+        replica.net_settings().effective_class("GND").constituents,
         ["POWER", "Default"]
     );
     assert!(
@@ -2110,15 +2112,22 @@ fn two_clients_agree_after_adds_changes_and_deletes() {
         assert!(other.apply_change_set(&json).unwrap());
         result
     };
-    let keys =
-        |board: &lf_board::Board| -> Vec<ItemId> { board.items().map(|(k, _)| *k).collect() };
+    // Each item by its ID, as a board read back from the server's transport text holds it, so
+    // what the transport leaves out (a drill-less via's drill) compares alike.
+    let items = |board: &lf_board::Board| -> Vec<(ItemId, BoardItem)> {
+        let board = read_board(&write_board_transport(board).unwrap()).unwrap();
+        let mut items: Vec<(ItemId, BoardItem)> =
+            board.items().map(|(k, item)| (*k, item.clone())).collect();
+        items.sort_by_key(|(k, _)| *k);
+        items
+    };
     let check = |pair: &Pair, other: &Replica, what: &str| {
-        assert_eq!(
-            keys(pair.replica.board()),
-            keys(&pair.doc().board),
-            "{what}"
+        let server = items(&pair.doc().board);
+        assert!(items(pair.replica.board()) == server, "{what}: the items");
+        assert!(
+            items(other.board()) == server,
+            "{what}: the other client's items"
         );
-        assert_eq!(keys(other.board()), keys(&pair.doc().board), "{what}");
         assert_eq!(
             net_names(other.board()),
             net_names(&pair.doc().board),
@@ -2366,4 +2375,573 @@ fn an_emptied_group_loses_its_members_in_the_replica() {
     );
     assert!(members_of(pair.replica.board(), &group).is_empty());
     pair.assert_agree("emptied group");
+}
+
+/// The project's text variables and net settings as the server reads them, as JSON for a
+/// snapshot.
+fn project_of(doc: &Document) -> (String, String) {
+    let (variables, net_settings) = read_from_project(doc);
+    (
+        serde_json::to_string(&variables).unwrap(),
+        serde_json::to_string(&net_settings).unwrap(),
+    )
+}
+
+/// The text variables and net settings the server's board reads, as a snapshot gives them:
+/// none for a board with no project file.
+fn read_from_project(doc: &Document) -> (BTreeMap<String, String>, NetSettings) {
+    doc.project_settings().map_or_else(Default::default, |p| {
+        (p.text_variables.clone(), p.net_settings.clone())
+    })
+}
+
+/// A Board Setup change, its undo and its redo reach the replica: after each, it reads the
+/// same text variables, net settings and board setup as the server.
+fn replica_follows_setup(mut pair: Pair, first: &[(&str, &str)]) {
+    let doc = pair.doc();
+    let (text, nets) = snapshot_of(&doc.board);
+    let (variables, net_settings) = project_of(doc);
+    let revision = doc.revision();
+    pair.replica
+        .load_snapshot(&text, revision, &variables, &net_settings, &nets)
+        .unwrap();
+    let agree = |pair: &Pair, what: &str| {
+        let (variables, net_settings) = read_from_project(pair.doc());
+        assert_eq!(
+            pair.replica.text_variables(),
+            &variables,
+            "{what}: the text variables"
+        );
+        assert_eq!(
+            pair.replica.net_settings(),
+            &net_settings,
+            "{what}: the net settings"
+        );
+        // As a snapshot gives it: the replica text names a layer as the current format does.
+        let snapshot = read_board(&write_board_transport(&pair.doc().board).unwrap()).unwrap();
+        assert_eq!(
+            pair.replica.board().setup(),
+            snapshot.setup(),
+            "{what}: the board's setup"
+        );
+        pair.assert_agree(what);
+    };
+    agree(&pair, "the snapshot");
+    let first: BTreeMap<String, String> = first
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    assert_eq!(pair.replica.text_variables(), &first);
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "text_variables",
+        "fields": {"variables": [{"name": "REV", "value": "A"}]}
+    }))
+    .unwrap();
+    let set = pair.run(command).expect("a change set");
+    assert!(
+        set.setup
+            .as_ref()
+            .is_some_and(|s| s.board.is_some() && s.project.is_some())
+    );
+    assert!(
+        pair.replica
+            .apply_change_set(&serde_json::to_string(&set).unwrap())
+            .unwrap()
+    );
+    assert_eq!(
+        pair.replica.text_variables().get("REV").map(String::as_str),
+        Some("A")
+    );
+    agree(&pair, "after the change");
+    let set = pair.run(Command::Undo).unwrap();
+    assert!(
+        pair.replica
+            .apply_change_set(&serde_json::to_string(&set).unwrap())
+            .unwrap()
+    );
+    assert_eq!(pair.replica.text_variables(), &first);
+    agree(&pair, "after the undo");
+    let set = pair.run(Command::Redo).unwrap();
+    assert!(
+        pair.replica
+            .apply_change_set(&serde_json::to_string(&set).unwrap())
+            .unwrap()
+    );
+    agree(&pair, "after the redo");
+}
+
+#[test]
+fn the_replica_follows_board_setup_changes_and_their_undo() {
+    replica_follows_setup(
+        Pair::open("../lf-api/tests/fixtures", "nets.kicad_pcb"),
+        &[],
+    );
+}
+
+/// A copy of the nets fixture's board in its own folder, with `pro` as a legacy `.pro` beside it
+/// when given, and no `.kicad_pro`.
+fn without_project(name: &str, pro: Option<&str>) -> Pair {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("replica-setup")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lf-api/tests/fixtures");
+    std::fs::copy(fixtures.join("nets.kicad_pcb"), dir.join("nets.kicad_pcb")).unwrap();
+    if let Some(pro) = pro {
+        std::fs::write(dir.join("nets.pro"), pro).unwrap();
+    }
+    Pair::open(dir.to_str().unwrap(), "nets.kicad_pcb")
+}
+
+/// With no project file, the undo puts back what the board read when it opened (nothing),
+/// not KiCad's default project, and the replica follows that.
+#[test]
+fn the_replica_follows_board_setup_on_a_board_with_no_project() {
+    replica_follows_setup(without_project("none", None), &[]);
+}
+
+/// A legacy `.pro`'s text variables are read by the board until the project changes, and again
+/// after the undo.
+#[test]
+fn the_replica_follows_board_setup_on_a_board_with_a_legacy_project() {
+    replica_follows_setup(
+        without_project("legacy", Some("[text_variables]\n1=BOARD:Mine\n")),
+        &[("BOARD", "Mine")],
+    );
+}
+
+/// A change set with a board header that can't be read leaves the replica as it was, stale.
+#[test]
+fn an_unreadable_setup_makes_the_replica_stale() {
+    let mut replica = loaded();
+    let before = replica.board().setup();
+    let set = json!({"revision": 4, "items": [], "setup": {"board": "(kicad_pcb (layers"}});
+    assert!(replica.apply_change_set(&set.to_string()).is_err());
+    assert!(replica.is_stale());
+    assert_eq!(replica.board().setup(), before);
+}
+
+/// A board with its own net classes, as only an old file has, and a via with no drill of its
+/// own on a net of the `Wide` class, with a track to it.
+const LEGACY_CLASSES_BOARD: &str = "(kicad_pcb (version 20260206) (generator \"pcbnew\") \
+    (generator_version \"10.0\") (general (thickness 1.6)) (paper \"A4\")
+    (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+    (net_class \"Default\" \"\" (via_dia 0.8) (via_drill 0.4))
+    (net_class \"Wide\" \"wide\" (clearance 0.3) (via_dia 1.6) (via_drill 1.0) (add_net \"POWER\"))
+    (via (at 10 10) (size 1.6) (layers \"F.Cu\" \"B.Cu\") (net \"POWER\")
+      (uuid \"00000000-0000-4000-8000-000000000001\"))
+    (segment (start 10 10) (end 20 10) (width 0.25) (layer \"F.Cu\") (net \"POWER\")
+      (uuid \"00000000-0000-4000-8000-000000000002\")))";
+
+/// The snapshot the server sends: its text, the net settings the board reads from the project,
+/// whether it reads its classes from them, and its nets.
+fn snapshot_with_classes(doc: &Document, replica: &mut Replica) {
+    let (text, nets) = snapshot_of(&doc.board);
+    let (variables, net_settings) = project_of(doc);
+    replica
+        .load_snapshot_with_classes(
+            &text,
+            doc.revision(),
+            &variables,
+            &net_settings,
+            &nets,
+            Some(doc.board.project_net_settings().is_some()),
+        )
+        .unwrap();
+}
+
+/// On an old board with classes of its own and no project file, the replica reads its nets'
+/// classes from where the server's board does: its own file's until a class changes, the
+/// project's after, and its own again after the undo. A via with no drill of its own has the
+/// server's drill throughout.
+#[test]
+fn the_replica_reads_an_old_boards_classes_where_the_server_does() {
+    replica_reads_old_classes("replica-legacy-classes", None);
+}
+
+/// The same with a legacy `.pro` beside the board: the board reads the project the `.pro`
+/// migrates into, which holds the board's own classes, so the via's drill is its class's.
+#[test]
+fn the_replica_reads_an_old_boards_classes_beside_a_legacy_pro_where_the_server_does() {
+    replica_reads_old_classes(
+        "replica-legacy-classes-pro",
+        Some("[text_variables]\n1=BOARD:Mine\n"),
+    );
+}
+
+fn replica_reads_old_classes(name: &str, pro: Option<&str>) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("legacy.kicad_pcb"), LEGACY_CLASSES_BOARD).unwrap();
+    if let Some(pro) = pro {
+        std::fs::write(dir.join("legacy.pro"), pro).unwrap();
+    }
+    let mut pair = Pair::open(dir.to_str().unwrap(), "legacy.kicad_pcb");
+    snapshot_with_classes(&pair.ws.documents()[0], &mut pair.replica);
+    let drill = |board: &lf_board::Board| {
+        lf_board::effective_shape::net_class_drills(board, Some("POWER")).0
+    };
+    let agree = |pair: &Pair, what: &str, mm: f64| {
+        let server = &pair.doc().board;
+        assert_eq!(
+            pair.replica.board().project_net_settings().is_some(),
+            server.project_net_settings().is_some(),
+            "{what}: where the classes come from"
+        );
+        assert_eq!(drill(server), Some((mm * 1e6).round() as i32), "{what}");
+        assert_eq!(
+            drill(pair.replica.board()),
+            drill(server),
+            "{what}: the drill"
+        );
+        pair.assert_agree(what);
+    };
+    agree(&pair, "the snapshot", 1.0);
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "net_classes",
+        "fields": {
+            "classes": [{"name": "Big", "via_hole": 0.9}, {"name": "Wide"}, {"name": "Default"}],
+            "patterns": [{"pattern": "POWER", "net_class": "Big"}]
+        }
+    }))
+    .unwrap();
+    pair.edit(command).expect("the class change is taken");
+    agree(&pair, "after the change", 0.9);
+    // A snapshot of the changed board reads the project's classes too.
+    let mut fresh = Replica::new((800.0, 600.0));
+    snapshot_with_classes(pair.doc(), &mut fresh);
+    assert_eq!(
+        drill(fresh.board()),
+        drill(&pair.doc().board),
+        "a new snapshot"
+    );
+    pair.assert_agrees_with(&fresh, "a new snapshot");
+    pair.edit(Command::Undo).expect("the undo is taken");
+    agree(&pair, "after the undo", 1.0);
+    pair.edit(Command::Redo).expect("the redo is taken");
+    agree(&pair, "after the redo", 0.9);
+}
+
+/// A drill chart that lists vias with no drill of their own at their class's hole: after a
+/// class change, its undo and its redo, the replica holds the chart the server rebuilt with
+/// the classes its board then has.
+#[test]
+fn the_replica_follows_a_drill_chart_through_a_class_change() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replica-drill-chart-classes");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/qa/data/pcbnew");
+    let text = std::fs::read_to_string(data.join("api_kitchen_sink.kicad_pcb")).unwrap();
+    std::fs::write(
+        dir.join("sink.kicad_pcb"),
+        text.replace("(size 0.6)\n\t\t(drill 0.3)", "(size 0.6)"),
+    )
+    .unwrap();
+    std::fs::copy(
+        data.join("api_kitchen_sink.kicad_pro"),
+        dir.join("sink.kicad_pro"),
+    )
+    .unwrap();
+    let mut pair = Pair::open(dir.to_str().unwrap(), "sink.kicad_pcb");
+    snapshot_with_classes(&pair.ws.documents()[0], &mut pair.replica);
+    let chart = |board: &lf_board::Board| {
+        board
+            .items()
+            .find_map(|(_, item)| match item {
+                BoardItem::DrillChart(chart) => Some(
+                    chart
+                        .table
+                        .cells
+                        .iter()
+                        .map(|c| c.text_box.text.text.clone())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .expect("a drill chart")
+    };
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "net_classes",
+        "fields": {"classes": [{"name": "Default", "via_hole": 0.45}]}
+    }))
+    .unwrap();
+    for (step, listed) in [
+        (command, true),
+        (Command::Undo, false),
+        (Command::Redo, true),
+    ] {
+        pair.edit(step).expect("the step is taken");
+        let server = chart(&pair.doc().board);
+        assert_eq!(server.iter().any(|c| c == "0.45 mm"), listed, "{server:?}");
+        assert_eq!(chart(pair.replica.board()), server, "the replica's chart");
+        pair.assert_agree("drill chart");
+    }
+}
+
+/// A batch whose step after a class change sets tracks and vias to their classes' values:
+/// after the batch, its undo and its redo, the replica's copper is the server's.
+#[test]
+fn the_replica_follows_a_batch_that_reads_a_class_change() {
+    let mut pair = Pair::open("../../vendor/kicad/qa/data/pcbnew", "issue18878.kicad_pcb");
+    snapshot_with_classes(&pair.ws.documents()[0], &mut pair.replica);
+    let batch: Command = serde_json::from_value(json!({
+        "command": "batch", "commands": [
+            {"command": "set_board_setup", "page": "net_classes",
+             "fields": {"classes": [
+                 {"name": "Default", "track_width": 0.4, "via_size": 0.9, "via_hole": 0.35},
+                 {"name": "netclass_01"}, {"name": "netclass_02"}
+             ]}},
+            {"command": "edit_tracks_and_vias", "set": "net_class"}
+        ]
+    }))
+    .unwrap();
+    let widths = |board: &lf_board::Board| {
+        let mut widths: Vec<(String, i32)> = board
+            .items()
+            .filter_map(|(id, item)| match item {
+                BoardItem::Track(t) => Some((id.to_string(), t.width)),
+                BoardItem::Via(v) => Some((id.to_string(), v.drill())),
+                _ => None,
+            })
+            .collect();
+        widths.sort();
+        widths
+    };
+    for (step, what) in [
+        (batch, "the batch"),
+        (Command::Undo, "the undo"),
+        (Command::Redo, "the redo"),
+    ] {
+        pair.edit(step).expect("the step is taken");
+        assert_eq!(
+            widths(pair.replica.board()),
+            widths(&pair.doc().board),
+            "{what}"
+        );
+        pair.assert_agree(what);
+    }
+    assert!(
+        widths(&pair.doc().board)
+            .iter()
+            .any(|(_, w)| *w == (0.4e6 as i32))
+    );
+}
+
+/// The formatting page's dash and gap ratios are the board's: after the change, its undo and
+/// its redo, the replica's board has the server's.
+#[test]
+fn the_replica_follows_the_formatting_pages_dash_ratios() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "nets.kicad_pcb");
+    let doc = pair.doc();
+    let (text, nets) = snapshot_of(&doc.board);
+    let (variables, net_settings) = project_of(doc);
+    let revision = doc.revision();
+    pair.replica
+        .load_snapshot(&text, revision, &variables, &net_settings, &nets)
+        .unwrap();
+    let ratios = |board: &lf_board::Board| {
+        let plot = &board.design_settings.plot_params;
+        (plot.dashed_line_dash_ratio, plot.dashed_line_gap_ratio)
+    };
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "formatting",
+        "fields": {"dash_length": 6.0, "gap_length": 1.5}
+    }))
+    .unwrap();
+    for (step, want) in [
+        (command, (6.0, 1.5)),
+        (Command::Undo, (12.0, 3.0)),
+        (Command::Redo, (6.0, 1.5)),
+    ] {
+        let set = pair.run(step).expect("a change set");
+        assert!(
+            pair.replica
+                .apply_change_set(&serde_json::to_string(&set).unwrap())
+                .unwrap()
+        );
+        assert_eq!(ratios(&pair.doc().board), want);
+        assert_eq!(ratios(pair.replica.board()), want);
+        pair.assert_agree("formatting");
+    }
+}
+
+/// Dropping a four-layer board to two copper layers removes the items on the inner layers in
+/// the same change set as the new layer table; the replica follows it, its undo and its redo,
+/// and agrees with the server after each, as it does after a rename.
+#[test]
+fn the_replica_follows_a_change_of_copper_layers_and_its_undo() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "inner_layers.kicad_pcb");
+    let agree = |pair: &Pair, what: &str| {
+        let snapshot = read_board(&write_board_transport(&pair.doc().board).unwrap()).unwrap();
+        assert_eq!(
+            pair.replica.board().setup(),
+            snapshot.setup(),
+            "{what}: the board's setup"
+        );
+        let mut mine: Vec<String> = pair
+            .replica
+            .board()
+            .items()
+            .map(|(id, _)| id.to_string())
+            .collect();
+        let mut theirs: Vec<String> = pair
+            .doc()
+            .board
+            .items()
+            .map(|(id, _)| id.to_string())
+            .collect();
+        mine.sort();
+        theirs.sort();
+        assert_eq!(mine, theirs, "{what}: the items");
+    };
+    // An undo puts the removed items back in their places on the server, but a change set
+    // doesn't say where, so the replica adds them last and its engine ranks them later: after
+    // one, the replica's copper and missing connections agree, but not its order.
+    let joined = |pair: &Pair, what: &str| {
+        agree(pair, what);
+        let lines = |c: &Connectivity| -> Vec<(String, ItemId, ItemId)> {
+            let mut lines: Vec<_> = c
+                .unconnected()
+                .map(|l| {
+                    let (a, b) = (l.from.id.min(l.to.id), l.from.id.max(l.to.id));
+                    (c.net_name(l.net).to_string(), a, b)
+                })
+                .collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(
+            lines(pair.replica.connectivity()),
+            lines(&pair.engine()),
+            "{what}: the missing connections"
+        );
+    };
+    let agree = |pair: &Pair, what: &str| {
+        agree(pair, what);
+        pair.assert_agree(what);
+    };
+    agree(&pair, "the snapshot");
+    let apply = |pair: &mut Pair, set: ChangeSet| {
+        assert!(
+            pair.replica
+                .apply_change_set(&serde_json::to_string(&set).unwrap())
+                .unwrap()
+        );
+    };
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "board_editor_layers",
+        "fields": {"copper_layers": 2}
+    }))
+    .unwrap();
+    let set = pair.run(command).expect("a change set");
+    assert!(set.setup.as_ref().is_some_and(|s| s.board.is_some()));
+    apply(&mut pair, set);
+    assert_eq!(pair.replica.board().layers.copper_layer_count(), 2);
+    agree(&pair, "after dropping to two layers");
+    let set = pair.run(Command::Undo).unwrap();
+    apply(&mut pair, set);
+    assert_eq!(pair.replica.board().layers.copper_layer_count(), 4);
+    joined(&pair, "after the undo");
+    let set = pair.run(Command::Redo).unwrap();
+    apply(&mut pair, set);
+    agree(&pair, "after the redo");
+    let set = pair.run(Command::Undo).unwrap();
+    apply(&mut pair, set);
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "board_editor_layers",
+        "fields": {"layers": [{"layer": "In1.Cu", "name": "Ground"}]}
+    }))
+    .unwrap();
+    let set = pair.run(command).expect("a change set");
+    apply(&mut pair, set);
+    joined(&pair, "after a rename");
+}
+
+/// User layers with gaps: the replica follows the rows that make them, their undo and redo, and
+/// the page read with its count given back changes nothing.
+#[test]
+fn the_replica_follows_user_layers_with_gaps() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "inner_layers.kicad_pcb");
+    let apply = |pair: &mut Pair, command: Command| {
+        let set = pair.run(command).expect("a change set");
+        assert!(
+            pair.replica
+                .apply_change_set(&serde_json::to_string(&set).unwrap())
+                .unwrap()
+        );
+    };
+    let gaps: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "board_editor_layers",
+        "fields": {"layers": [
+            {"layer": "User.1", "enabled": false},
+            {"layer": "User.3", "enabled": true},
+            {"layer": "User.5", "enabled": true}
+        ]}
+    }))
+    .unwrap();
+    apply(&mut pair, gaps);
+    pair.assert_agree("after the gaps");
+    apply(&mut pair, Command::Undo);
+    pair.assert_agree("after the undo");
+    apply(&mut pair, Command::Redo);
+    pair.assert_agree("after the redo");
+    assert_eq!(pair.replica.board().layers.user_defined_layer_count(), 2);
+    let echo: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "board_editor_layers",
+        "fields": {"user_defined_layers": 2}
+    }))
+    .unwrap();
+    assert!(pair.run(echo).is_none(), "the count read changes nothing");
+    pair.assert_agree("after the count given back");
+}
+
+/// The stackup, finish, mask and paste, and drill chart pages change the board's setup, which
+/// the replica reads (the vias' tenting and the mask's expansion for what it draws on the mask
+/// layers, the drill symbols' size): it follows each change, its undo and its redo.
+#[test]
+fn the_replica_follows_the_stackup_finish_mask_and_drill_chart_pages() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "inner_layers.kicad_pcb");
+    let agree = |pair: &Pair, what: &str| {
+        let snapshot = read_board(&write_board_transport(&pair.doc().board).unwrap()).unwrap();
+        assert_eq!(
+            pair.replica.board().setup(),
+            snapshot.setup(),
+            "{what}: the board's setup"
+        );
+        pair.assert_agree(what);
+    };
+    let apply = |pair: &mut Pair, command: Value| {
+        let command: Command = serde_json::from_value(command).unwrap();
+        let set = pair.run(command).expect("a change set");
+        assert!(
+            pair.replica
+                .apply_change_set(&serde_json::to_string(&set).unwrap())
+                .unwrap()
+        );
+    };
+    let pages = [
+        json!({"command": "set_board_setup", "page": "physical_stackup",
+               "fields": {"layers": [{"layer": "Dielectric 2", "thickness": 1.1}]}}),
+        json!({"command": "set_board_setup", "page": "board_finish",
+               "fields": {"tent_vias_front": false, "copper_finish": "ENIG"}}),
+        json!({"command": "set_board_setup", "page": "solder_mask_paste",
+               "fields": {"solder_mask_expansion": 0.05}}),
+        json!({"command": "set_board_setup", "page": "drill_chart",
+               "fields": {"symbol_size": 2.0, "symbol_line_width": 0.2}}),
+    ];
+    agree(&pair, "the snapshot");
+    for command in &pages {
+        apply(&mut pair, command.clone());
+        agree(&pair, &format!("after {}", command["page"]));
+    }
+    for n in 0..pages.len() {
+        apply(&mut pair, json!({"command": "undo"}));
+        agree(&pair, &format!("after undo {n}"));
+    }
+    for n in 0..pages.len() {
+        apply(&mut pair, json!({"command": "redo"}));
+        agree(&pair, &format!("after redo {n}"));
+    }
 }

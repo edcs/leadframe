@@ -1,0 +1,47 @@
+# Board Setup's Board Editor Layers page on the styled empty board: F.Fab renamed "Assembly".
+# KiCad's API can't rename a layer, so the board editor's dialog does it, which needs the
+# board's project: without one every page is read-only. Tab leaves the search box for
+# the page tree, and Up reaches Board Editor Layers whichever page the dialog opens on: from
+# Physical Stackup it goes up a row, and from Board Editor Layers it picks the branch above,
+# which moves on to its first page. The panel's rows label
+# each name box with the layer's description, after it, so the first box after the first
+# "Off-board, testing" (F.CrtYd's) is the next row's, F.Fab's. Rows further down are scrolled
+# out of the panel, where a click can't reach them.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+key = "Up"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+fill = "Off-board, testing"
+text = "Assembly"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "board_editor_layers"
+fields = { layers = [{ layer = "F.Fab", name = "Assembly" }] }

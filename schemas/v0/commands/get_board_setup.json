@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Read one page of Board Setup, by KiCad's page title in snake case, such as `text_variables` or `net_classes`. Gives `fields`, by the panel's labels in snake case. The pages that wait for design rule checks (Constraints, the rule families, Custom Rules, Violation Severity), zones, teardrops, length tuning or embedded files aren't offered yet and are refused, naming what they wait for. Changes nothing. Errors: `invalid_argument` (a page that isn't there or isn't offered yet).",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "get_board_setup",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "page": {
+      "description": "The page, such as `text_variables`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "page"
+  ],
+  "title": "get_board_setup",
+  "type": "object"
+}

@@ -2,11 +2,12 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The board's file against what the session last read or wrote.
+//! The board's file and its project file against what the session last read or wrote.
 //!
 //! Saving itself is [`lf_api::Document::save`]: it writes a temp file beside the board and
 //! renames it over the board (`lf_pcb_io::save_atomic`), so a save that fails partway leaves
 //! the old file whole, and it sets `disk_hash` to the new file's hash before the rename. The
+//! project file is written the same way, with `project_on_disk`. The
 //! session runs saves and file checks one at a time, so a check that a save's rename set off
 //! always runs after the save and finds the hash it expects.
 
@@ -40,6 +41,30 @@ pub fn disk_state(doc: &Document) -> DiskState {
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => DiskState::Missing,
+        Err(e) => DiskState::Unreadable(e),
+    }
+}
+
+/// Reads the board's project file and compares it with what the document knows. A project
+/// file that is gone, where the document read or wrote one, is [`DiskState::Missing`]; one
+/// that has appeared is [`DiskState::Changed`].
+pub fn project_disk_state(doc: &Document) -> DiskState {
+    match std::fs::read(doc.project_path()) {
+        Ok(bytes) => {
+            let hash = sha256(&bytes);
+            if Some(hash) == doc.project_on_disk {
+                DiskState::Unchanged
+            } else {
+                DiskState::Changed { hash, bytes }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if doc.project_on_disk.is_none() {
+                DiskState::Unchanged
+            } else {
+                DiskState::Missing
+            }
+        }
         Err(e) => DiskState::Unreadable(e),
     }
 }

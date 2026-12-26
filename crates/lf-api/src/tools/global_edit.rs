@@ -11,8 +11,10 @@
 use std::collections::HashSet;
 
 use lf_board::eda_text::{TEXT_MAX_SIZE_MM, TEXT_MIN_SIZE_MM, is_stroke_font_name};
+use lf_board::effective_shape::board_net_settings;
 use lf_board::item_box::item_box;
-use lf_board::project::{NetClass, ProjectSettings};
+use lf_board::net_settings::CompiledNetSettings;
+use lf_board::project::ProjectSettings;
 use lf_board::{
     Board, BoardChild, BoardItem, FieldId, Footprint, ItemId, LayerClass, PcbLayerId, Via, ViaType,
 };
@@ -74,11 +76,11 @@ enum Action {
 /// The board setup minimums the implicit rules use (`m_TrackMinWidth`, `m_ViasMinSize`,
 /// `m_MinThroughDrill`, `m_MicroViasMinSize`, `m_MicroViasMinDrill`).
 pub(crate) struct Minimums {
-    track: i32,
-    via: i32,
-    drill: i32,
-    microvia: i32,
-    microvia_drill: i32,
+    pub(crate) track: i32,
+    pub(crate) via: i32,
+    pub(crate) drill: i32,
+    pub(crate) microvia: i32,
+    pub(crate) microvia_drill: i32,
 }
 
 impl Minimums {
@@ -115,70 +117,57 @@ pub(crate) struct ClassValues {
     microvia_drill: i32,
 }
 
-/// The net classes: each net's classes from the query index, their values from the project.
+/// The net classes: the project's, as the board reads them, else an old board's own.
 pub(crate) struct Classes<'a> {
     inspector: &'a Inspector,
-    /// The default class: the project's, else the board's.
-    default: &'a NetClass,
+    /// The net settings to read, when the inspector's aren't them: a board with no project
+    /// reads the classes its own file carries, and a batch step after a setup step reads the
+    /// project as that step left it, which the index takes only once the batch is committed.
+    own: Option<CompiledNetSettings>,
 }
 
 impl<'a> Classes<'a> {
-    pub(crate) fn new(board: &'a Board, inspector: &'a Inspector) -> Classes<'a> {
-        let default = inspector
-            .net_settings()
-            .classes
-            .iter()
-            .rev()
-            .find(|c| c.is_default())
-            .unwrap_or(&board.design_settings.net_settings.default_netclass);
-        Classes { inspector, default }
+    /// The classes the board reads with `project`, what it reads from its project now.
+    pub(crate) fn new(
+        board: &'a Board,
+        inspector: &'a Inspector,
+        project: Option<&ProjectSettings>,
+    ) -> Classes<'a> {
+        let own = match project {
+            Some(project) => (inspector.compiled_net_settings().settings()
+                != &project.net_settings)
+                .then(|| CompiledNetSettings::new(project.net_settings.clone())),
+            None => Some(CompiledNetSettings::new(board_net_settings(board))),
+        };
+        Classes { inspector, own }
     }
 
-    /// The class named `name`: the last of the name in the project, as `m_netClasses` keeps it.
-    fn class(&self, name: &str) -> Option<&'a NetClass> {
-        if name == NetClass::DEFAULT_NAME {
-            return Some(self.default);
-        }
-        self.inspector
-            .net_settings()
-            .classes
-            .iter()
-            .rev()
-            .find(|c| c.name == name)
+    fn nets(&self) -> &CompiledNetSettings {
+        self.own
+            .as_ref()
+            .unwrap_or_else(|| self.inspector.compiled_net_settings())
     }
 
     /// Whether the dialog's class list has `name`: the default class and the configured ones.
     fn exists(&self, name: &str) -> bool {
-        name == NetClass::DEFAULT_NAME || self.class(name).is_some()
+        self.nets().settings().net_class(name).is_some()
     }
 
     /// `GetEffectiveNetClass()->GetName()` of each constituent, for `ContainsNetclassWithName`.
     fn names(&self, net: &str) -> Vec<String> {
-        self.inspector.net_classes(net)
+        self.nets().effective_class(net).constituents
     }
 
-    /// `makeEffectiveNetclass`: each value from the highest-priority class that sets it, else
-    /// the default class (`addMissingDefaults`), whose unset values are `NETCLASS`'s defaults.
+    /// `GetEffectiveNetClass`'s values.
     pub(crate) fn values(&self, net: &str) -> ClassValues {
-        let classes: Vec<&NetClass> = self
-            .names(net)
-            .iter()
-            .filter_map(|n| self.class(n))
-            .collect();
-        let pick = |get: fn(&NetClass) -> Option<i32>, default_mm: f64| {
-            classes
-                .iter()
-                .find_map(|c| get(c))
-                .or_else(|| get(self.default))
-                .unwrap_or_else(|| mm_to_iu(default_mm))
-        };
+        let class = self.nets().effective_class(net);
         ClassValues {
-            track_width: pick(|c| c.track_width, 0.2),
-            diff_pair_width: pick(|c| c.diff_pair_width, 0.2),
-            via_diameter: pick(|c| c.via_diameter, 0.6),
-            via_drill: pick(|c| c.via_drill, 0.3),
-            microvia_diameter: pick(|c| c.microvia_diameter, 0.3),
-            microvia_drill: pick(|c| c.microvia_drill, 0.1),
+            track_width: class.track_width,
+            diff_pair_width: class.diff_pair_width,
+            via_diameter: class.via_diameter,
+            via_drill: class.via_drill,
+            microvia_diameter: class.microvia_diameter,
+            microvia_drill: class.microvia_drill,
         }
     }
 }
@@ -555,7 +544,7 @@ pub fn stage_edit_tracks_and_vias(
             command.name()
         )));
     };
-    let classes = Classes::new(board, inspector);
+    let classes = Classes::new(board, inspector, project);
     let filter = read_filter(board, &classes, filter)?;
     let action = read_action(board, set)?;
     let min = Minimums::of(board, project);

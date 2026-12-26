@@ -39,6 +39,10 @@ pub struct EditPair {
     pub driver: Driver,
     /// What the replay is compared with.
     pub compare: Compare,
+    /// The Leadframe command the pair waits for (`pending` in `edit.toml`), when Leadframe
+    /// can't make the edit yet. [`check_pair`] skips the pair, with a message, while the
+    /// command doesn't exist, and fails once it does.
+    pub pending: Option<String>,
 }
 
 /// The KiCad that runs a pair's `kicad` steps (`driver` in `edit.toml`).
@@ -66,6 +70,12 @@ pub enum Compare {
     /// installed `kicad-nightly`, or the folder `LEADFRAME_FOOTPRINT_DIR` names. Without either
     /// the pair is skipped, with a message.
     Search,
+    /// The board and the project saved after the edit, `after.kicad_pcb` and `after.kicad_pro`.
+    /// kicad-refs opens the source as `before.kicad_pcb` with its project as
+    /// `before.kicad_pro`, so KiCad's project is named as the replay's, and keeps the project
+    /// KiCad saves beside the board. The replay runs on copies of `before.kicad_pcb` and
+    /// `before.kicad_pro`, ends with a `save`, and compares both files byte for byte.
+    Project,
 }
 
 impl Driver {
@@ -86,8 +96,11 @@ impl Compare {
             None | Some(Some("board")) => Ok(Compare::Board),
             Some(Some("copy")) => Ok(Compare::Copy),
             Some(Some("search")) => Ok(Compare::Search),
+            Some(Some("project")) => Ok(Compare::Project),
             Some(other) => {
-                bail!("`compare` is {other:?}; it is \"board\", \"copy\" or \"search\"")
+                bail!(
+                    "`compare` is {other:?}; it is \"board\", \"copy\", \"search\" or \"project\""
+                )
             }
         }
     }
@@ -145,11 +158,14 @@ pub enum Step<'a> {
     WindowGone(&'a str),
     /// `{ click = "OK" }`: clicks the widget with this name, such as a button's label. `role`
     /// narrows it to one kind of widget (`push button`, `menu item`, `table cell`...), and
-    /// `button = "right"` clicks with the right button.
+    /// `button = "right"` clicks with the right button. `offset = [dx, dy]` clicks that many
+    /// pixels right of and below the widget's middle instead, for a control KiCad draws that
+    /// isn't on the accessibility bus, such as a grid under its label.
     Click {
         name: &'a str,
         role: Option<&'a str>,
         right: bool,
+        offset: (i32, i32),
     },
     /// `{ click_after = "Filter items by net:", role = "panel" }`: clicks the first widget with
     /// the role `role` from the widget with this name (its label) on, for a control with no name
@@ -160,8 +176,13 @@ pub enum Step<'a> {
     /// `button = "right"` clicks with the right button.
     ClickCanvas { x: f64, y: f64, right: bool },
     /// `{ fill = "Move X:", text = "2.54" }`: replaces the text of the first text box after the
-    /// widget with this name (its label) with `text`.
-    Fill { label: &'a str, text: &'a str },
+    /// widget with this name (its label) with `text`. `skip = n` passes over the first `n` text
+    /// boxes, for a row of boxes that only its first label names.
+    Fill {
+        label: &'a str,
+        text: &'a str,
+        skip: usize,
+    },
     /// `{ check = "Use polar coordinates", value = false }`: ticks or unticks a check box, or
     /// selects a radio button (`value = true`).
     Check { name: &'a str, value: bool },
@@ -178,6 +199,13 @@ pub enum Step<'a> {
     /// the table after the widget with this name (its label), one per line in the table's order,
     /// to `file` beside `edit.toml`, for a test to compare with Leadframe's answer.
     SaveTable { label: &'a str, file: &'a str },
+    /// `{ save_widgets = "Board Setup", file = "shown.txt" }`: writes what the window whose title
+    /// holds this shows, widget by widget in tree order, one per line, to `file` beside the step's
+    /// file: each label, text box, drop-down list, check box and radio button on the screen, with
+    /// its role, its name and its text or state
+    /// ([`ShownWidget::line`](crate::setup_checks::ShownWidget::line)), for a test to compare
+    /// with what Leadframe set.
+    SaveWidgets { window: &'a str, file: &'a str },
     /// `{ save_chooser = "0603", rows = 10, file = "results.txt" }`: writes the first `rows`
     /// footprints the footprint chooser lists for the query (all of them if it lists fewer), as `Lib:Name`, one per line, to
     /// `file` beside `edit.toml`. The chooser's cells have no names on the accessibility bus,
@@ -260,16 +288,33 @@ impl<'a> Step<'a> {
                 "part of a window's title",
             )?))
         } else if has("click") {
-            only("click", &["role", "button"])?;
+            only("click", &["role", "button", "offset"])?;
             let right = right_button()?;
             let role = match step.get("role") {
                 None => None,
                 Some(_) => Some(string("role", "a widget's role")?),
             };
+            let offset = match step.get("offset") {
+                None => (0, 0),
+                Some(v) => {
+                    let pixels: Vec<i32> = v
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .filter_map(|p| i32::try_from(p).ok())
+                        .collect();
+                    let [dx, dy] = pixels[..] else {
+                        bail!("`offset` is two whole numbers of pixels, such as [20, 60]: {step}");
+                    };
+                    (dx, dy)
+                }
+            };
             Ok(Step::Click {
                 name: string("click", "a widget's name")?,
                 role,
                 right,
+                offset,
             })
         } else if has("click_after") {
             only("click_after", &["role"])?;
@@ -296,10 +341,18 @@ impl<'a> Step<'a> {
                 right: right_button()?,
             })
         } else if has("fill") {
-            only("fill", &["text"])?;
+            only("fill", &["text", "skip"])?;
+            let skip = match step.get("skip") {
+                None => 0,
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .with_context(|| format!("`skip` is a whole number of text boxes: {step}"))?,
+            };
             Ok(Step::Fill {
                 label: string("fill", "a label's text")?,
                 text: string("text", "the text to fill in")?,
+                skip,
             })
         } else if has("check") {
             only("check", &["value"])?;
@@ -331,6 +384,12 @@ impl<'a> Step<'a> {
                 label: string("save_table", "a label's text")?,
                 file: string("file", "a file beside edit.toml")?,
             })
+        } else if has("save_widgets") {
+            only("save_widgets", &["file"])?;
+            Ok(Step::SaveWidgets {
+                window: string("save_widgets", "part of a window's title")?,
+                file: string("file", "a file beside the step's file")?,
+            })
         } else if has("save_chooser") {
             only("save_chooser", &["rows", "file"])?;
             Ok(Step::SaveChooser {
@@ -347,7 +406,8 @@ impl<'a> Step<'a> {
             bail!(
                 "a kicad step is a request with an \"@type\", or one of `select`, `action`, \
                  `key`, `type`, `window`, `window_gone`, `click`, `click_after`, `click_canvas`, `fill`, \
-                 `check`, `choose`, `menu`, `clipboard`, `save_table` and `save_chooser`: {step}"
+                 `check`, `choose`, `menu`, `clipboard`, `save_table`, `save_widgets` and \
+                 `save_chooser`: {step}"
             )
         }
     }
@@ -363,6 +423,7 @@ impl<'a> Step<'a> {
                 | Step::WindowGone(_)
                 | Step::Clipboard(_)
                 | Step::SaveTable { .. }
+                | Step::SaveWidgets { .. }
                 | Step::SaveChooser { .. }
         )
     }
@@ -446,6 +507,11 @@ fn parse_pair(name: String, file: &Path) -> anyhow::Result<EditPair> {
     let compare = Compare::of(&edit)?;
     let kicad = list("kicad")?;
     check_steps(&kicad, driver, compare)?;
+    let pending = match edit.get("pending") {
+        None => None,
+        Some(Value::String(command)) => Some(command.clone()),
+        Some(other) => bail!("`pending` is {other}; it is the name of a Leadframe command"),
+    };
     Ok(EditPair {
         source: string("source")?,
         kicad_build: string("kicad_build")?,
@@ -454,6 +520,7 @@ fn parse_pair(name: String, file: &Path) -> anyhow::Result<EditPair> {
         new_ids,
         driver,
         compare,
+        pending,
         name,
     })
 }
@@ -469,6 +536,19 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     let read = |file: &str| {
         fs::read_to_string(dir.join(file)).map_err(|e| mismatch(format!("reading {file}: {e}")))
     };
+    if let Some(command) = &pair.pending {
+        if lf_api::schema::commands()
+            .iter()
+            .any(|c| &c.name == command)
+        {
+            return Err(mismatch(format!(
+                "the pair waits for `{command}`, which exists now: give it its `leadframe` \
+                 commands and drop `pending`"
+            )));
+        }
+        println!("{}: skipped: it waits for `{command}`", pair.name);
+        return Ok(());
+    }
     if pair.leadframe.is_empty() {
         return Err(mismatch(
             "the pair has no `leadframe` commands to replay".to_string(),
@@ -476,12 +556,24 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     }
     let before = read("before.kicad_pcb")?;
     let after = read(match pair.compare {
-        Compare::Board => "after.kicad_pcb",
+        Compare::Board | Compare::Project => "after.kicad_pcb",
         Compare::Copy => "copy.txt",
         Compare::Search => SEARCH_RESULTS,
     })?;
 
-    let mut workspace = Workspace::new(dir);
+    // A project pair saves, so it runs on copies of `before`.
+    let copies = match pair.compare {
+        Compare::Project => {
+            let scratch = crate::scratch::scratch_dir(&format!("edit-pair-{}", pair.name));
+            for file in ["before.kicad_pcb", "before.kicad_pro"] {
+                fs::copy(dir.join(file), scratch.join(file))
+                    .map_err(|e| mismatch(format!("copying {file}: {e}")))?;
+            }
+            Some(scratch)
+        }
+        _ => None,
+    };
+    let mut workspace = Workspace::new(copies.as_deref().unwrap_or(dir));
     // A search, or a footprint placed or exchanged from a library, reads the libraries KiCad
     // read.
     let places = pair.leadframe.iter().any(|c| {
@@ -531,6 +623,18 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
             .and_then(Value::as_str)
             .ok_or_else(|| mismatch(format!("the last command's result has no `text`: {last}")))?;
         return compare_text(&after, ours, "the copied text differs").map_err(mismatch);
+    }
+    if let Some(copies) = &copies {
+        let save = serde_json::json!({"command": "save"});
+        let envelope: Envelope =
+            serde_json::from_value(save).map_err(|e| mismatch(format!("save: {e}")))?;
+        workspace
+            .execute(envelope, Origin::Server)
+            .map_err(|e| mismatch(format!("the save failed: {e:?}")))?;
+        let kicad = read("after.kicad_pro")?;
+        let ours = fs::read_to_string(copies.join("before.kicad_pro"))
+            .map_err(|e| mismatch(format!("reading Leadframe's saved project: {e}")))?;
+        compare_text(&kicad, &ours, "the saved project differs").map_err(mismatch)?;
     }
     let board = &workspace.documents()[0].board;
     let mut ours = lf_pcb_io::save_board(board).map_err(|e| mismatch(format!("saving: {e}")))?;
@@ -741,17 +845,40 @@ mod tests {
             Step::Click {
                 name: "Rename",
                 role: Some("menu item"),
-                right: true
+                right: true,
+                offset: (0, 0)
             }
         );
+        let below = serde_json::json!({"click": "Tracks", "offset": [20, 60]});
+        assert_eq!(
+            Step::of(&below).unwrap(),
+            Step::Click {
+                name: "Tracks",
+                role: None,
+                right: false,
+                offset: (20, 60)
+            }
+        );
+        assert!(Step::of(&serde_json::json!({"click": "Tracks", "offset": [20]})).is_err());
         let fill = serde_json::json!({"fill": "Move X:", "text": "2.54"});
         assert_eq!(
             Step::of(&fill).unwrap(),
             Step::Fill {
                 label: "Move X:",
-                text: "2.54"
+                text: "2.54",
+                skip: 0
             }
         );
+        let skipped = serde_json::json!({"fill": "Dielectric 2", "text": "1.2", "skip": 1});
+        assert_eq!(
+            Step::of(&skipped).unwrap(),
+            Step::Fill {
+                label: "Dielectric 2",
+                text: "1.2",
+                skip: 1
+            }
+        );
+        assert!(Step::of(&serde_json::json!({"fill": "A", "text": "1", "skip": -1})).is_err());
         let check = serde_json::json!({"check": "Pads", "value": false});
         assert_eq!(
             Step::of(&check).unwrap(),
@@ -782,6 +909,16 @@ mod tests {
             }
         );
         assert!(!Step::of(&table).unwrap().is_editor_input());
+        let widgets = serde_json::json!({"save_widgets": "Board Setup", "file": "shown.txt"});
+        assert_eq!(
+            Step::of(&widgets).unwrap(),
+            Step::SaveWidgets {
+                window: "Board Setup",
+                file: "shown.txt"
+            }
+        );
+        assert!(!Step::of(&widgets).unwrap().is_editor_input());
+        assert!(Step::of(&serde_json::json!({"save_widgets": "Board Setup"})).is_err());
         let chooser =
             serde_json::json!({"save_chooser": "0603", "rows": 10, "file": "results.txt"});
         assert_eq!(

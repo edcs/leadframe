@@ -68,7 +68,7 @@
       "schema": "commands/redo.json"
     },
     {
-      "description": "Write the board to its `.kicad_pcb`. Errors: `save_conflict` (the file changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `io`.",
+      "description": "Write the board to its `.kicad_pcb`, and its `.kicad_pro` when KiCad's save would. Errors: `save_conflict` (`file` changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `invalid_argument` (a project from a newer KiCad), `io`.",
       "name": "save",
       "result": "results/saved.json",
       "schema": "commands/save.json"
@@ -318,6 +318,24 @@
       "name": "set_library_table",
       "result": "results/library_list.json",
       "schema": "commands/set_library_table.json"
+    },
+    {
+      "description": "Read one page of Board Setup, by KiCad's page title in snake case, such as `text_variables` or `net_classes`. Gives `fields`, by the panel's labels in snake case. The pages that wait for design rule checks (Constraints, the rule families, Custom Rules, Violation Severity), zones, teardrops, length tuning or embedded files aren't offered yet and are refused, naming what they wait for. Changes nothing. Errors: `invalid_argument` (a page that isn't there or isn't offered yet).",
+      "name": "get_board_setup",
+      "result": "results/board_setup_page.json",
+      "schema": "commands/get_board_setup.json"
+    },
+    {
+      "description": "Change one page of Board Setup, as its OK button does. `fields` is a partial map of the page's fields: those left out keep their values, and a grid (such as `variables`) given replaces the whole list. The panel's own checks apply, with KiCad's messages. One revision and one undo step, unlike KiCad, and it can go in a batch. Gives `removed`, the items the change removed. Errors: `invalid_argument` (a check, a field the page hasn't got, or a page that isn't there or isn't edited yet), `revision_mismatch`.",
+      "name": "set_board_setup",
+      "result": "results/setup_mutation.json",
+      "schema": "commands/set_board_setup.json"
+    },
+    {
+      "description": "Start a new board, as KiCad's New Project does: writes `<name>.kicad_pcb` (KiCad's stub) and `<name>.kicad_pro` (the project New Project writes) and opens the board, as `open_board` does. A missing folder is made, one level only. `copper_layers` sets the copper layer count as the `board_editor_layers` page does, in the first revision, so the board is unsaved until `save`. It can't go in a batch. Errors: `invalid_argument` (a path outside the workspace or not a `.kicad_pcb`, a board or project file already there, a layer count that isn't even from 2 to 32), `not_found` (a folder missing above the one made), `io`.",
+      "name": "new_board",
+      "result": "results/board_info.json",
+      "schema": "commands/new_board.json"
     }
   ],
   "envelope": "envelope.json",

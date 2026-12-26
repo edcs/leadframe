@@ -1,0 +1,81 @@
+text	Search	
+label	Copper layers:	
+combo box	4	
+check box	Impedance controlled	ticked
+label	Layer	
+label	Id	
+label	Type	
+label	Material	
+label	Thickness	
+label	Color	
+label	Epsilon R	
+label	Loss Tan	
+label	Spec Freq	
+label	Dielectric Model	
+label	F.Silkscreen	
+label	Top Silk Screen	
+text		Not specified
+combo box	Not specified	
+label	F.Paste	
+label	Top Solder Paste	
+label	F.Mask	
+label	Top Solder Mask	
+text		Not specified
+text		0.02 mm
+combo box	Black	
+text		3.4
+text		0
+label	F.Cu	
+label	Copper	
+text		0.035 mm
+label	Dielectric 1	
+combo box	PrePreg	
+text		FR4
+text		0.2 mm
+check box		unticked
+combo box	Not specified	
+text		4.5
+text		0.02
+text		1
+combo box	GHz	
+combo box	Constant	
+label	GND	
+label	Copper	
+text		0.018 mm
+label	Dielectric 2	
+combo box	PrePreg	
+text		FR408HR
+text		1.2 mm
+check box		ticked
+combo box	FR4 natural	
+text		3.66
+text		0.012
+text		1
+combo box	GHz	
+combo box	Constant	
+label	In2.Cu	
+label	Copper	
+text		0.035 mm
+label	Dielectric 3	
+combo box	PrePreg	
+text		FR4
+text		0.2 mm
+check box		unticked
+combo box	Not specified	
+text		4.5
+text		0.02
+text		1
+combo box	GHz	
+combo box	Constant	
+label	B.Cu	
+label	Copper	
+text		0.035 mm
+label	B.Mask	
+label	Bottom Solder Mask	
+text		Not specified
+text		0.01 mm
+combo box	Not specified	
+text		3.3
+text		0
+label	Board thickness from stackup:	
+text		1.753 mm

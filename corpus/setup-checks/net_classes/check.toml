@@ -1,0 +1,40 @@
+# Design Rules > Net Classes. Its grids are drawn by KiCad and aren't on the accessibility bus, so
+# the classes and patterns are checked through the files KiCad saves after OK. Showing the page
+# builds Physical Stackup and Zones, which store the stackup, the board's thickness as its sum,
+# and zone defaults at OK, so the board is one whose file already holds those as KiCad stores
+# them: KiCad's save of the four-layer board after its copper count was set.
+source = "corpus/edits/setup-layers-stackup-4/after.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+resave = true
+shows = ["Netclasses", "Netclass Assignments"]
+
+[[leadframe]]
+command = "set_board_setup"
+page = "net_classes"
+fields = { classes = [{ name = "Power", clearance = 0.3, track_width = 0.5, via_size = 0.9, via_hole = 0.45, pcb_color = "rgb(200, 30, 30)" }, { name = "Default", track_width = 0.2 }], patterns = [{ pattern = "+5V*", net_class = "Power" }] }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+# Net Classes is the only page whose title starts with N.
+[[kicad]]
+type = "N"
+
+[[kicad]]
+window = "Board Setup"
+
+# The grids' labels show the steps reached the page.
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+click = "OK"

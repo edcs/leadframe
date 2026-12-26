@@ -10,7 +10,7 @@ use std::path::Path;
 use lf_board::{Board, BoardChild, BoardItem, ItemId};
 use lf_pcb_io::{
     FootprintTexts, item_from_sexpr_in, item_to_sexpr_transport, read_board, write_board,
-    write_board_transport,
+    write_board_header_transport, write_board_transport,
 };
 
 /// A demo board with every `(uuid ...)` taken out, as an older file has it.
@@ -421,5 +421,28 @@ fn kept_footprint_text_is_a_fresh_write() {
                 );
             }
         }
+    }
+}
+
+/// The header text gives a reader the board's setup: layers, design settings and properties.
+#[test]
+fn the_header_text_carries_the_setup() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad");
+    for file in [
+        "demos/pic_programmer/pic_programmer.kicad_pcb",
+        "demos/video/video.kicad_pcb",
+    ] {
+        let mut board = read_board(&std::fs::read_to_string(dir.join(file)).unwrap()).unwrap();
+        board.properties.insert("REV".into(), "A".into());
+        board.design_settings.legacy.max_error = 7_000;
+        let text = write_board_header_transport(&board);
+        let header = read_board(&text).unwrap();
+        assert!(header.children.is_empty(), "{file}");
+        // Whether the file held legacy design settings matters only when a board is opened, so
+        // the text doesn't carry it, and its `(max_error ...)` token sets it.
+        let (mut read, mut given) = (header.setup(), board.setup());
+        read.design_settings.legacy.loaded = false;
+        given.design_settings.legacy.loaded = false;
+        assert_eq!(read, given, "{file}");
     }
 }

@@ -114,6 +114,14 @@ export type ApiError = {
    * The index of the failed command in the batch, with `batch_failed`.
    */
   failed_index?: number | null;
+  /**
+   * The file the error is about, as a path in the workspace: with `save_conflict`, the first file that changed on disk (see `files`).
+   */
+  file?: string | null;
+  /**
+   * Every file the error is about, as paths in the workspace: with `save_conflict`, each file `save` would write that changed on disk (the board first). `file` is the first.
+   */
+  files?: string[];
   message: string;
 };
 
@@ -681,10 +689,20 @@ export type BatchStep = {
    * Take the scale from the library. Default false to update, true to change.
    */
   reset_transform?: boolean | null;
+} | {
+  command: "set_board_setup";
+  /**
+   * The fields to set, by name.
+   */
+  fields: unknown;
+  /**
+   * The page, such as `text_variables`.
+   */
+  page: string;
 };
 
 /**
- * An open board. Returned by `open_board`, and listed by `list_open`.
+ * An open board. Returned by `open_board` and `new_board`, and listed by `list_open`.
  */
 export type BoardInfo = {
   /**
@@ -708,7 +726,7 @@ export type BoardInfo = {
    */
   path: string;
   /**
-   * True when the sibling `.kicad_pro` was found and read.
+   * True when the board reads a project file: its sibling `.kicad_pro`, or a legacy `.pro` that KiCad migrates.
    */
   project_loaded: boolean;
   revision: number;
@@ -747,6 +765,20 @@ export type BoardOutlineCommand = {
    * How far a flattened arc or curve may stray from the true one, in millimetres. Default 0.005.
    */
   tolerance_mm?: number | null;
+};
+
+/**
+ * The result of `get_board_setup`: one page of Board Setup.
+ */
+export type BoardSetupPage = {
+  /**
+   * The page's fields, by the panel's labels in snake case.
+   */
+  fields: unknown;
+  /**
+   * The page's name, as the command gave it.
+   */
+  page: string;
 };
 
 /**
@@ -847,6 +879,10 @@ export type ChangeSet = {
    * The board's revision after the change.
    */
   revision: number;
+  /**
+   * The change to the board's setup and the project's settings, as `set_board_setup` and its undo make. Left out when the change made none.
+   */
+  setup?: SetupChanged | null;
 };
 
 /**
@@ -1043,7 +1079,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetLibraryTableCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetLibraryTableCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -1513,7 +1549,7 @@ export type Envelope = ({
 } | {
   command: "save";
   /**
-   * Write over a file that changed on disk.
+   * Write over files that changed on disk.
    */
   force?: boolean;
 } | {
@@ -2238,6 +2274,32 @@ export type Envelope = ({
    * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
    */
   row?: LibraryTableRow | null;
+} | {
+  command: "get_board_setup";
+  /**
+   * The page, such as `text_variables`.
+   */
+  page: string;
+} | {
+  command: "set_board_setup";
+  /**
+   * The fields to set, by name.
+   */
+  fields: unknown;
+  /**
+   * The page, such as `text_variables`.
+   */
+  page: string;
+} | {
+  command: "new_board";
+  /**
+   * How many copper layers the board has: an even number from 2 to 32. Default 2.
+   */
+  copper_layers?: number | null;
+  /**
+   * The new board file, relative to the workspace directory, such as `amp/amp.kicad_pcb`.
+   */
+  path: string;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -2763,6 +2825,25 @@ export type Geometry = {
   type: "barcode";
 } | {
   type: "none";
+};
+
+/**
+ * Read one page of Board Setup, by KiCad's page title in snake case, such as `text_variables` or `net_classes`. Gives `fields`, by the panel's labels in snake case. The pages that wait for design rule checks (Constraints, the rule families, Custom Rules, Violation Severity), zones, teardrops, length tuning or embedded files aren't offered yet and are refused, naming what they wait for. Changes nothing. Errors: `invalid_argument` (a page that isn't there or isn't offered yet).
+ */
+export type GetBoardSetupCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "get_board_setup";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The page, such as `text_variables`.
+   */
+  page: string;
 };
 
 /**
@@ -3710,9 +3791,17 @@ export type NetClassValues = "net_class";
  */
 export type NetInfo = {
   /**
-   * The net's classes, as the project assigns or matches them, lowest priority first; `["Default"]` when none applies.
+   * The colour its classes give it, as CSS; `null` when none does.
+   */
+  class_color?: string | null;
+  /**
+   * The net's classes, as the project assigns or matches them, highest priority first (the first wins a value), `Default` last when it fills a value none of them sets; `["Default"]` when none applies.
    */
   classes: string[];
+  /**
+   * The net's own colour, as CSS (`rgb(r, g, b)` or `rgba(r, g, b, a)`); `null` for none.
+   */
+  color?: string | null;
   name: string;
   /**
    * Each pad on the net as `REF.PAD`, such as `U3.2`, sorted. Only when one net was asked for.
@@ -3744,6 +3833,29 @@ export type NetList = {
    * The nets, sorted by name. The unnamed net (no connection) isn't listed.
    */
   nets: NetInfo[];
+};
+
+/**
+ * Start a new board, as KiCad's New Project does: writes `<name>.kicad_pcb` (KiCad's stub) and `<name>.kicad_pro` (the project New Project writes) and opens the board, as `open_board` does. A missing folder is made, one level only. `copper_layers` sets the copper layer count as the `board_editor_layers` page does, in the first revision, so the board is unsaved until `save`. It can't go in a batch. Errors: `invalid_argument` (a path outside the workspace or not a `.kicad_pcb`, a board or project file already there, a layer count that isn't even from 2 to 32), `not_found` (a folder missing above the one made), `io`.
+ */
+export type NewBoardCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "new_board";
+  /**
+   * How many copper layers the board has: an even number from 2 to 32. Default 2.
+   */
+  copper_layers?: number | null;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The new board file, relative to the workspace directory, such as `amp/amp.kicad_pcb`.
+   */
+  path: string;
 };
 
 /**
@@ -4496,7 +4608,7 @@ export type RotateItemsCommand = {
 };
 
 /**
- * Write the board to its `.kicad_pcb`. Errors: `save_conflict` (the file changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `io`.
+ * Write the board to its `.kicad_pcb`, and its `.kicad_pro` when KiCad's save would. Errors: `save_conflict` (`file` changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `invalid_argument` (a project from a newer KiCad), `io`.
  */
 export type SaveCommand = {
   /**
@@ -4509,7 +4621,7 @@ export type SaveCommand = {
    */
   expected_revision?: number | null;
   /**
-   * Write over a file that changed on disk.
+   * Write over files that changed on disk.
    */
   force?: boolean;
 };
@@ -4519,9 +4631,13 @@ export type SaveCommand = {
  */
 export type Saved = {
   /**
-   * The file written.
+   * The board file written.
    */
   path: string;
+  /**
+   * The project file, when the save wrote it too. Left out when the project was left as it was.
+   */
+  project_path?: string | null;
   /**
    * The revision that was saved.
    */
@@ -4557,6 +4673,29 @@ export type SearchFootprintsCommand = {
    * The search terms, as typed in the chooser.
    */
   query: string;
+};
+
+/**
+ * Change one page of Board Setup, as its OK button does. `fields` is a partial map of the page's fields: those left out keep their values, and a grid (such as `variables`) given replaces the whole list. The panel's own checks apply, with KiCad's messages. One revision and one undo step, unlike KiCad, and it can go in a batch. Gives `removed`, the items the change removed. Errors: `invalid_argument` (a check, a field the page hasn't got, or a page that isn't there or isn't edited yet), `revision_mismatch`.
+ */
+export type SetBoardSetupCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_board_setup";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The fields to set, by name.
+   */
+  fields: unknown;
+  /**
+   * The page, such as `text_variables`.
+   */
+  page: string;
 };
 
 /**
@@ -4657,6 +4796,50 @@ export type SetPropertiesResult = {
    * Each property an item doesn't have, by item.
    */
   skipped: Skipped[];
+};
+
+/**
+ * What a change set says of a change to Board Setup: each part it changed, as it is now.
+ */
+export type SetupChanged = {
+  /**
+   * The board's header sections (general, paper, title block, layers, setup, properties and variants) in replica text: a `kicad_pcb` with no items. A client takes its layers, design settings and properties. Left out when the board's setup didn't change.
+   */
+  board?: string | null;
+  /**
+   * The net classes and assignments the board reads now, as a snapshot gives them, in the `.kicad_pro`'s `net_settings` form; empty for a board with no project file whose project is as it was read. Left out when the project didn't change.
+   */
+  net_settings?: unknown;
+  /**
+   * The project's whole settings tree, as the `.kicad_pro` holds it, or KiCad's default project for a board with no project file. Left out when the project didn't change.
+   */
+  project?: unknown;
+  /**
+   * Whether the board reads its nets' classes (a via's drill) from `net_settings`, as a snapshot says: false for a board with no project file whose project is as it was read, which reads the classes its own file holds, if it is old enough to hold any. Sent with `net_settings`.
+   */
+  project_classes?: boolean | null;
+  /**
+   * The text variables the board reads now, as a snapshot gives them: the project's, except for a board with no project file whose project is as it was read, which reads only a legacy `.pro`'s. Left out when the project didn't change.
+   */
+  text_variables?: Record<string, unknown> | null;
+};
+
+/**
+ * The result of `set_board_setup`.
+ */
+export type SetupMutation = {
+  /**
+   * The top-level items the change changed or removed.
+   */
+  changed: ItemSummary[];
+  /**
+   * The UUIDs of the items the change removed, as dropping a layer removes the items on it. Empty for a page that removes nothing.
+   */
+  removed: string[];
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
 };
 
 /**

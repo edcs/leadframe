@@ -1,0 +1,64 @@
+# Board Stackup > Board Editor Layers on the four-layer board with a stackup, read from the
+# page's rows: each is a check box, the layer's name in a text box, and its type (a list for
+# copper and user-defined layers, a label for the others). No widget names a row's layer, so a
+# row is found from the one before it: F.Fab's row follows F.CrtYd's "Off-board, testing", and
+# F.Adhes's follows F.Fab's "Off-board, manufacturing". The copper count stays, so the stackup
+# isn't rebuilt.
+source = "corpus/edits/stackup-4.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "board_editor_layers"
+fields = { layers = [{ layer = "F.Fab", name = "Assembly" }, { layer = "In2.Cu", name = "PWR", type = "power plane" }, { layer = "F.Adhes", enabled = false }, { layer = "B.Mask", enabled = false }] }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+# Board Editor Layers is the first page, Up from whichever page the dialog opens on.
+[[kicad]]
+key = "Up"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+click = "Cancel"
+
+[[shown]]
+field = "layers[layer=F.Fab].name"
+label = "Off-board, testing"
+role = "text"
+
+[[shown]]
+field = "layers[layer=F.Adhes].enabled"
+label = "Off-board, manufacturing"
+role = "check box"
+
+[[shown]]
+field = "layers[layer=In2.Cu].name"
+label = "GND"
+role = "text"
+
+[[shown]]
+field = "layers[layer=In2.Cu].type"
+label = "PWR"
+role = "combo box"
+
+# B.Mask's row follows B.Cu's, whose type list is the last list before it.
+[[shown]]
+field = "layers[layer=B.Mask].enabled"
+label = "B.Cu"
+role = "check box"

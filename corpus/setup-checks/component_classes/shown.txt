@@ -1,0 +1,14 @@
+text	Search	
+check box	Assign component class per sheet	ticked
+label	Custom Assignments:	
+label	Component class:	
+text		Passives
+radio button	Match all	unticked
+radio button	Match any	ticked
+label	Footprint field:	
+combo box		
+text		Value
+label	Field value:	
+text		10k
+label	Reference:	
+text		R1, R2

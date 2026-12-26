@@ -1,0 +1,114 @@
+# Board Setup's Component Classes page on the styled empty board: classes per sheet, and two
+# custom assignments. The first matches any of a reference list, a footprint field value, the
+# front side and a custom expression; the panel trims its boxes and drops the quote from the
+# reference. The second has no conditions, so it applies to every footprint. KiCad's API doesn't
+# set component classes, so the board editor's dialog makes the change.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks Component Classes.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Com"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+check = "Assign component class per sheet"
+value = true
+
+[[kicad]]
+click = "Add Custom Assignment"
+
+[[kicad]]
+fill = "Component class:"
+text = "Passives"
+
+[[kicad]]
+check = "Match any"
+value = true
+
+# The add condition button is drawn by KiCad, has no name, and isn't on the accessibility bus.
+# It sits at the bottom left of the assignment, below the Custom Assignments label, and moves
+# down a row with each condition added.
+[[kicad]]
+click = "Custom Assignments:"
+offset = [-48, 84]
+
+[[kicad]]
+click = "Add Reference Condition"
+
+[[kicad]]
+fill = "Reference:"
+text = " R1, R'2 "
+
+[[kicad]]
+click = "Custom Assignments:"
+offset = [-48, 140]
+
+[[kicad]]
+click = "Add Footprint Field Value Condition"
+
+[[kicad]]
+fill = "Footprint field:"
+text = "Value"
+
+[[kicad]]
+fill = "Field value:"
+text = " 10k "
+
+[[kicad]]
+click = "Custom Assignments:"
+offset = [-48, 196]
+
+[[kicad]]
+click = "Add Side Condition"
+
+# A click on the side list's text doesn't open it, so the pair clicks its arrow.
+[[kicad]]
+click = "Any"
+role = "combo box"
+offset = [321, 0]
+
+[[kicad]]
+click = "Front"
+
+[[kicad]]
+click = "Custom Assignments:"
+offset = [-48, 252]
+
+[[kicad]]
+click = "Add Custom Expression Condition"
+
+[[kicad]]
+fill = "Custom:"
+text = "A.Type == 'Footprint'"
+
+[[kicad]]
+click = "Add Custom Assignment"
+
+# The second assignment's class box comes after the first's six boxes (the side list counts).
+[[kicad]]
+fill = "Component class:"
+skip = 6
+text = "Everything"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "component_classes"
+fields = { assign_component_class_per_sheet = true, custom_assignments = [{ component_class = "Passives", conditions_operator = "ANY", conditions = [{ type = "REFERENCE", primary = " R1, R'2 " }, { type = "FOOTPRINT_FIELD", primary = "Value", secondary = " 10k " }, { type = "SIDE", primary = "Front" }, { type = "CUSTOM", primary = "A.Type == 'Footprint'" }] }, { component_class = "Everything" }] }

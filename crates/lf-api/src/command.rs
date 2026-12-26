@@ -97,10 +97,12 @@ pub enum Command {
     Undo,
     /// Redo the latest undone change. Errors: `nothing_to_redo`, `revision_mismatch`.
     Redo,
-    /// Write the board to its `.kicad_pcb`. Errors: `save_conflict` (the file changed on disk;
-    /// `force: true` writes over it), `lossy_save` (data would be lost), `io`.
+    /// Write the board to its `.kicad_pcb`, and its `.kicad_pro` when KiCad's save would.
+    /// Errors: `save_conflict` (`file` changed on disk; `force: true` writes over it),
+    /// `lossy_save` (data would be lost), `invalid_argument` (a project from a newer KiCad),
+    /// `io`.
     Save {
-        /// Write over a file that changed on disk.
+        /// Write over files that changed on disk.
         #[serde(default)]
         force: bool,
     },
@@ -842,6 +844,43 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<usize>,
     },
+    /// Read one page of Board Setup, by KiCad's page title in snake case, such as
+    /// `text_variables` or `net_classes`. Gives `fields`, by the panel's labels in snake case.
+    /// The pages that wait for design rule checks (Constraints, the rule families, Custom
+    /// Rules, Violation Severity), zones, teardrops, length tuning or embedded files aren't
+    /// offered yet and are refused, naming what they wait for. Changes nothing. Errors:
+    /// `invalid_argument` (a page that isn't there or isn't offered yet).
+    GetBoardSetup {
+        /// The page, such as `text_variables`.
+        page: String,
+    },
+    /// Change one page of Board Setup, as its OK button does. `fields` is a partial map of the
+    /// page's fields: those left out keep their values, and a grid (such as `variables`) given
+    /// replaces the whole list. The panel's own checks apply, with KiCad's messages. One
+    /// revision and one undo step, unlike KiCad, and it can go in a batch. Gives `removed`,
+    /// the items the change removed. Errors: `invalid_argument` (a check, a field the page
+    /// hasn't got, or a page that isn't there or isn't edited yet), `revision_mismatch`.
+    SetBoardSetup {
+        /// The page, such as `text_variables`.
+        page: String,
+        /// The fields to set, by name.
+        fields: serde_json::Value,
+    },
+    /// Start a new board, as KiCad's New Project does: writes `<name>.kicad_pcb` (KiCad's stub)
+    /// and `<name>.kicad_pro` (the project New Project writes) and opens the board, as
+    /// `open_board` does. A missing folder is made, one level only. `copper_layers` sets the
+    /// copper layer count as the `board_editor_layers` page does, in the first revision, so the
+    /// board is unsaved until `save`. It can't go in a batch. Errors: `invalid_argument` (a
+    /// path outside the workspace or not a `.kicad_pcb`, a board or project file already
+    /// there, a layer count that isn't even from 2 to 32), `not_found` (a folder missing
+    /// above the one made), `io`.
+    NewBoard {
+        /// The new board file, relative to the workspace directory, such as `amp/amp.kicad_pcb`.
+        path: String,
+        /// How many copper layers the board has: an even number from 2 to 32. Default 2.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copper_layers: Option<u32>,
+    },
 }
 
 /// The fields of a library table row that `set_library_table` sets. Those left out keep their
@@ -1399,6 +1438,9 @@ impl Command {
             Command::PlaceFootprint { .. } => "place_footprint",
             Command::ExchangeFootprints { .. } => "exchange_footprints",
             Command::SetLibraryTable { .. } => "set_library_table",
+            Command::GetBoardSetup { .. } => "get_board_setup",
+            Command::SetBoardSetup { .. } => "set_board_setup",
+            Command::NewBoard { .. } => "new_board",
         }
     }
 
@@ -1437,6 +1479,7 @@ impl Command {
                 | Command::DeleteNet { .. }
                 | Command::PlaceFootprint { .. }
                 | Command::ExchangeFootprints { .. }
+                | Command::SetBoardSetup { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -1882,6 +1925,13 @@ pub enum BatchStep {
         /// Take the scale from the library. Default false to update, true to change.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset_transform: Option<bool>,
+    },
+    /// As the `set_board_setup` command: one page of Board Setup changed.
+    SetBoardSetup {
+        /// The page, such as `text_variables`.
+        page: String,
+        /// The fields to set, by name.
+        fields: serde_json::Value,
     },
 }
 

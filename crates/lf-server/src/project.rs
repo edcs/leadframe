@@ -4,8 +4,8 @@
 
 //! The project directory and its open boards.
 //!
-//! A board opens on its first `open_board` or `subscribe` and stays open until the server
-//! stops. Board names are matched as [`lf_api::Workspace`] matches them (the handle, the path,
+//! A board opens on its first `open_board` or `subscribe`, or when `new_board` makes it, and
+//! stays open until the server stops. Board names are matched as [`lf_api::Workspace`] matches them (the handle, the path,
 //! the file name, or the only open board), except that a path is canonicalised first, so a
 //! path through a symbolic link finds the board it leads to.
 
@@ -63,11 +63,19 @@ impl Project {
         &self.root
     }
 
-    /// Runs one command: `open_board` and `list_open` here, the rest in the board's session.
+    /// Runs one command: `open_board`, `new_board` and `list_open` here, the rest in the board's
+    /// session.
     pub async fn execute(&self, envelope: Envelope, origin: Origin) -> Result<Value, ApiError> {
         match &envelope.command {
             Command::OpenBoard { path } => {
                 let board = self.open(path).await?;
+                to_json(&board.info().await?)
+            }
+            Command::NewBoard {
+                path,
+                copper_layers,
+            } => {
+                let board = self.new_board(path, *copper_layers, origin).await?;
                 to_json(&board.info().await?)
             }
             Command::ListOpen => {
@@ -111,6 +119,39 @@ impl Project {
                 .await
                 .map_err(|e| ApiError::internal(format!("opening the board failed: {e}")))??
         };
+        self.adopt(doc)
+    }
+
+    /// Writes the new board at `path` and its project as KiCad's New Project does, and opens it
+    /// with its copper layer count set, as [`lf_api::new_board`] does.
+    pub async fn new_board(
+        &self,
+        path: &str,
+        copper_layers: Option<u32>,
+        origin: Origin,
+    ) -> Result<SessionHandle, ApiError> {
+        let _opening = self.opening.lock().await;
+        let root = self.root.clone();
+        let path = path.to_string();
+        let open: Vec<PathBuf> = self
+            .sessions()
+            .iter()
+            .map(|b| b.path().to_path_buf())
+            .collect();
+        let doc = tokio::task::spawn_blocking(move || {
+            lf_api::new_board(&root, &path, copper_layers, origin, |p| {
+                open.iter().any(|o| o == p)
+            })
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("making the board failed: {e}")))??;
+        self.adopt(doc)
+    }
+
+    /// Starts a session for `doc`, just read, watches its files and lists it with the open
+    /// boards.
+    fn adopt(&self, doc: Document) -> Result<SessionHandle, ApiError> {
+        let full = doc.path.clone();
         if self.preload_libraries {
             // The catalog is read off the request's path: the open answers now, and a search
             // that comes before the read is done waits for it.

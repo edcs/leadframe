@@ -1108,11 +1108,13 @@ dependencies = [
  "getrandom 0.3.4",
  "lf-board",
  "lf-commit",
+ "lf-conformance",
  "lf-connectivity",
  "lf-geom",
  "lf-inspect",
  "lf-library",
  "lf-pcb-io",
+ "lf-project",
  "lf-props",
  "lf-sexpr",
  "rustc-hash 2.1.4",
@@ -1151,6 +1153,7 @@ dependencies = [
  "rustc-hash 2.1.4",
  "schemars",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1226,10 +1229,20 @@ version = "0.0.0"
 dependencies = [
  "lf-board",
  "lf-geom",
+ "lf-project",
  "lf-sexpr",
  "ruzstd",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "lf-project"
+version = "0.0.0"
+dependencies = [
+ "lf-board",
+ "lf-conformance",
+ "serde_json",
 ]
 
 [[package]]

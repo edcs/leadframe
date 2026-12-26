@@ -12,6 +12,7 @@ pub mod board_index;
 pub mod board_item;
 pub mod board_stackup;
 pub mod bounding_box;
+pub mod css_color;
 pub mod design_settings;
 pub mod drill_chart_model;
 pub mod drill_enumerator;
@@ -34,6 +35,7 @@ pub mod item_transform;
 pub mod kiid;
 pub mod layer;
 pub mod line_ending;
+pub mod net_bus;
 pub mod net_settings;
 pub mod netinfo;
 pub mod pad;
@@ -73,7 +75,7 @@ pub mod typeinfo;
 pub mod zone;
 
 pub use arena::Arena;
-pub use board::{Board, BoardChild, BoardError, Header, Variant};
+pub use board::{Board, BoardChild, BoardError, BoardSetup, Header, Variant};
 pub use board_index::BoardIndex;
 pub use board_item::BoardItem;
 pub use board_stackup::{

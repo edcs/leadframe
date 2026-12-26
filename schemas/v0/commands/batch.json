@@ -1233,6 +1233,28 @@
             "match"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `set_board_setup` command: one page of Board Setup changed.",
+          "properties": {
+            "command": {
+              "const": "set_board_setup",
+              "type": "string"
+            },
+            "fields": {
+              "description": "The fields to set, by name."
+            },
+            "page": {
+              "description": "The page, such as `text_variables`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "page",
+            "fields"
+          ],
+          "type": "object"
         }
       ]
     },

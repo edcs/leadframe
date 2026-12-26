@@ -1,0 +1,58 @@
+# Text & Graphics > Text Variables on the styled empty board. The variables grid is drawn by
+# KiCad and isn't on the accessibility bus, so the variables are checked through the files KiCad
+# saves after OK.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+resave = true
+
+[[leadframe]]
+command = "set_board_setup"
+page = "text_variables"
+fields = { variables = [{ name = "AUTHOR", value = "Ada" }, { name = "REV", value = "B" }] }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Form"
+
+# Text Variables is the page after Formatting.
+[[kicad]]
+key = "Down"
+
+[[kicad]]
+window = "Board Setup"
+
+# A click on REV's value cell (from the Import button, as the grid isn't on the bus) and F2 open
+# the cell's editor, a text box that is on the bus: it shows the page was reached and what it
+# shows in that cell. Escape closes the editor without a change.
+[[kicad]]
+click = "Import Settings from Another Board..."
+offset = [545, -512]
+
+[[kicad]]
+key = "F2"
+
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+key = "Escape"
+
+[[kicad]]
+click = "OK"
+
+# The cell editor is the first text box after the dialog's search box.
+[[shown]]
+field = "variables[name=REV].value"
+label = "Search"
+role = "text"

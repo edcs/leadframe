@@ -16,7 +16,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Component, Path, PathBuf};
 
 use lf_board::{Board, BoardChild, BoardError, BoardItem, Footprint, ItemId, Kiid};
-use lf_commit::{Change, Commit, Origin, apply, revert};
+use lf_commit::{Change, Commit, Origin, SetupChange, apply, revert};
 use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use lf_inspect::{
     ConnectionError, Frame, GeometryOptions, HoleClass, KINDS, MeasureError, MeasureTarget,
@@ -41,14 +41,16 @@ use crate::edit::{
     stage_delete_items, stage_set_properties,
 };
 use crate::error::{ApiError, ErrorCode};
+use crate::new_board::new_board;
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
+    AddItemsResult, BoardInfo, BoardSetupPage, BoardSummary, ChangeSet, ChangeTrackLayerResult,
     ChangeTrackWidthResult, ChangedItem, CleanupTracksAndViasResult, CopyItemsResult,
     DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, ExchangeReport,
     FootprintList, FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured,
     MirrorItemsResult, Mutation, OpenBoards, OutlineResult, PasteResult, PlaceFootprintResult,
-    RemoveUnusedPadsResult, Saved, SetPropertiesResult, Short,
+    RemoveUnusedPadsResult, Saved, SetPropertiesResult, SetupChanged, SetupMutation, Short,
 };
+use crate::setup;
 use crate::tools::{
     StagedCleanup, StagedGraphicEdit, StagedNetEdit, StagedTrackChange, StagedTrackEdit,
     StagedUnusedPads, is_net_command, stage_change_track_layer, stage_change_track_width,
@@ -167,6 +169,21 @@ impl Workspace {
                 let index = self.open(path)?;
                 Ok((to_json(&board_info(&self.documents[index]))?, None))
             }
+            Command::NewBoard {
+                path,
+                copper_layers,
+            } => {
+                let documents = &self.documents;
+                let mut document = new_board(&self.root, path, *copper_layers, origin, |p| {
+                    documents.iter().any(|d| d.path == p)
+                })?;
+                if let Some(libraries) = &self.libraries {
+                    document.set_libraries(libraries.clone());
+                }
+                let info = board_info(&document);
+                self.documents.push(document);
+                Ok((to_json(&info)?, None))
+            }
             Command::ListOpen => {
                 let boards = self.documents.iter().map(board_info).collect();
                 Ok((to_json(&OpenBoards { boards })?, None))
@@ -272,16 +289,90 @@ pub fn locate_board(root: &Path, path: &str) -> Result<(PathBuf, String), ApiErr
             inside.display()
         )));
     }
-    let full = root.join(inside);
-    let key = inside
+    Ok((root.join(inside), handle(inside)))
+}
+
+/// A board's handle: its path inside the workspace, with `/` between parts.
+fn handle(inside: &Path) -> String {
+    inside
         .components()
         .filter_map(|c| match c {
             Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
             _ => None,
         })
         .collect::<Vec<_>>()
-        .join("/");
-    Ok((full, key))
+        .join("/")
+}
+
+/// Where `new_board` puts a board, as [`locate_new_board`] finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBoardPlace {
+    /// The board file, absolute, inside the canonical workspace directory.
+    pub board: PathBuf,
+    /// Its handle, as [`locate_board`] gives it.
+    pub key: String,
+    /// The board's folder, when it is missing and is to be made.
+    pub make_folder: Option<PathBuf>,
+}
+
+/// Where the new board file `path` goes inside the workspace directory `root`, as
+/// [`locate_board`] finds a board, except that the file must not be there yet. A path that
+/// leads outside `root`, through a link or `..`, or that isn't a `.kicad_pcb` is refused with
+/// `invalid_argument`, as is a board or a `.kicad_pro` beside it that is already there (or a
+/// link by either name). The board's folder may be missing, and is then to be made, as New
+/// Project makes the project's folder; a folder missing above it is `not_found`.
+pub fn locate_new_board(root: &Path, path: &str) -> Result<NewBoardPlace, ApiError> {
+    if path.is_empty() || Path::new(path).extension().is_none_or(|e| e != "kicad_pcb") {
+        return Err(ApiError::invalid(format!(
+            "{path:?} is not a .kicad_pcb file"
+        )));
+    }
+    let root = root.canonicalize().map_err(|e| file_error(root, &e))?;
+    let (full, exists) = follow_path(&root.join(path));
+    let inside = match full.as_deref().map(|full| full.strip_prefix(&root)) {
+        Some(Ok(inside)) if inside.file_name().is_some() => inside.to_path_buf(),
+        _ => {
+            return Err(ApiError::invalid(format!(
+                "{path:?} is outside the workspace directory"
+            )));
+        }
+    };
+    let board = root.join(&inside);
+    let key = handle(&inside);
+    if exists || std::fs::symlink_metadata(&board).is_ok() {
+        return Err(ApiError::invalid(format!("{key} already exists")));
+    }
+    let project = board.with_extension("kicad_pro");
+    if std::fs::symlink_metadata(&project).is_ok() {
+        return Err(ApiError::invalid(format!(
+            "{} already exists",
+            handle(&inside.with_extension("kicad_pro"))
+        )));
+    }
+    let folder = board.parent().unwrap_or(&root);
+    let make_folder = match std::fs::metadata(folder) {
+        Ok(m) if m.is_dir() => None,
+        Ok(_) => {
+            return Err(ApiError::invalid(format!(
+                "{} is not a folder",
+                handle(folder.strip_prefix(&root).unwrap_or(folder))
+            )));
+        }
+        // `wxFileName::Mkdir` without `wxPATH_MKDIR_FULL`: only the last folder is made.
+        Err(_) if folder.parent().is_some_and(Path::is_dir) => Some(folder.to_path_buf()),
+        Err(_) => {
+            let above = folder.parent().unwrap_or(folder);
+            return Err(ApiError::not_found(format!(
+                "the folder {} doesn't exist; new_board makes only the board's own folder",
+                handle(above.strip_prefix(&root).unwrap_or(above))
+            )));
+        }
+    };
+    Ok(NewBoardPlace {
+        board,
+        key,
+        make_folder,
+    })
 }
 
 /// Where `path` (absolute) leads, with links followed, and whether it exists. For a path that
@@ -332,7 +423,7 @@ pub fn board_info(doc: &Document) -> BoardInfo {
         dirty: doc.dirty,
         lossless_save: doc.lossy.is_none(),
         lossy_reason: doc.lossy.clone(),
-        project_loaded: doc.project.is_some(),
+        project_loaded: doc.project_view.is_some(),
         warnings: doc.warnings.clone(),
     }
 }
@@ -385,9 +476,11 @@ impl Document {
         let frame = frame.filter(|_| command.uses_frame());
         let at = InFrame::given(&self.board, frame)?;
         match command {
-            Command::OpenBoard { .. } | Command::ListOpen => Err(ApiError::unsupported(
-                "open_board and list_open go to the workspace, not to one board",
-            )),
+            Command::OpenBoard { .. } | Command::ListOpen | Command::NewBoard { .. } => {
+                Err(ApiError::unsupported(
+                    "open_board, new_board and list_open go to the workspace, not to one board",
+                ))
+            }
             Command::BoardSummary => Ok((to_json(&self.summary(&at)?)?, None)),
             Command::ListFootprints { filter } => {
                 Ok((to_json(&self.footprints(filter.as_deref(), &at))?, None))
@@ -462,7 +555,7 @@ impl Document {
             command @ Command::AddItems { .. } => {
                 let request = AddRequest::of(&command)
                     .ok_or_else(|| ApiError::internal("add_items has no request"))?;
-                let defaults = NewItemDefaults::of(&self.board, self.project.as_ref());
+                let defaults = NewItemDefaults::of(&self.board, self.project_view.as_ref());
                 let StagedAdd {
                     changes,
                     nets_added,
@@ -626,7 +719,7 @@ impl Document {
                 let StagedTrackEdit { changes, skipped } = stage_edit_tracks_and_vias(
                     &self.board,
                     self.inspector(),
-                    self.project.as_ref(),
+                    self.project_view.as_ref(),
                     &command,
                     &at.resolved,
                 )?;
@@ -643,7 +736,7 @@ impl Document {
                 let StagedGraphicEdit { changes, skipped } = stage_edit_text_and_graphics(
                     &self.board,
                     self.inspector(),
-                    self.project.as_ref(),
+                    self.project_view.as_ref(),
                     &command,
                     &at.resolved,
                 )?;
@@ -699,7 +792,7 @@ impl Document {
                 } = stage_change_track_width(
                     &self.board,
                     self.inspector(),
-                    self.project.as_ref(),
+                    self.project_view.as_ref(),
                     &command,
                     &at.resolved,
                 )?;
@@ -743,6 +836,33 @@ impl Document {
                     self.commit_nets(command.name(), changes, nets, origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
+            Command::GetBoardSetup { page } => {
+                let fields = (setup::find(&page)?.get)(self);
+                Ok((to_json(&BoardSetupPage { page, fields })?, None))
+            }
+            Command::SetBoardSetup { page, fields } => {
+                let (changes, staged) = setup::staged_change(self, &page, &fields)?;
+                let (mutation, set) = self.commit_setup(
+                    "set_board_setup",
+                    changes,
+                    NetListChange::default(),
+                    staged,
+                    origin,
+                    &at,
+                )?;
+                let removed = mutation
+                    .changed
+                    .iter()
+                    .filter(|c| c.deleted)
+                    .map(|c| c.id.clone())
+                    .collect();
+                let result = SetupMutation {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    removed,
+                };
+                Ok((to_json(&result)?, set))
+            }
             Command::Batch { commands, .. } => {
                 if commands.len() > MAX_BATCH_STEPS {
                     return Err(ApiError::invalid(format!(
@@ -750,8 +870,9 @@ impl Document {
                         commands.len()
                     )));
                 }
-                let (changes, nets) = self.stage_batch(&commands, &at)?;
-                let (mutation, set) = self.commit_nets("batch", changes, nets, origin, &at)?;
+                let (changes, nets, staged) = self.stage_batch(&commands, &at)?;
+                let (mutation, set) =
+                    self.commit_setup("batch", changes, nets, staged, origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
             Command::Undo => {
@@ -761,11 +882,16 @@ impl Document {
                         "there is nothing to undo",
                     ));
                 }
-                let applied = self.history.undo(&mut self.board).ok_or_else(|| {
+                let mut applied = self.history.undo(&mut self.board).ok_or_else(|| {
                     ApiError::internal("the board no longer matches its history; nothing undone")
                 })?;
                 self.dirty = true;
-                let ids = self.follow_recorded(&applied.changes);
+                let mut ids = self.follow_recorded(&applied.changes);
+                if let Some(setup) = applied.setup.clone() {
+                    self.follow_setup(&setup);
+                    let rebuilt = self.refresh_after_setup(&setup, Some(&mut applied));
+                    extend_unique(&mut ids, rebuilt);
+                }
                 let nets = NetListChange {
                     added: self.new_nets(&applied.nets_removed),
                     renamed: applied.nets_renamed,
@@ -775,6 +901,7 @@ impl Document {
                     &applied.changes,
                     &ids,
                     nets,
+                    applied.setup.as_ref(),
                     origin,
                     &InFrame::page(&self.board),
                 )?;
@@ -793,30 +920,52 @@ impl Document {
                     ));
                 }
                 self.dirty = true;
-                let (applied, renamed, removed) =
+                let (applied, renamed, removed, staged) =
                     self.history.latest().map_or_else(Default::default, |c| {
                         (
                             c.changes.clone(),
                             c.nets_renamed.clone(),
                             c.nets_removed.clone(),
+                            c.setup.clone(),
                         )
                     });
-                let ids = self.follow_recorded(&applied);
+                let mut ids = self.follow_recorded(&applied);
+                let mut applied = applied;
+                if let Some(setup) = &staged {
+                    self.follow_setup(setup);
+                    let rebuilt = self.refresh_after_setup(setup, None);
+                    if !rebuilt.is_empty() {
+                        extend_unique(&mut ids, rebuilt);
+                        applied = self
+                            .history
+                            .latest()
+                            .map_or_else(Vec::new, |c| c.changes.clone());
+                    }
+                }
                 let nets = NetListChange {
                     added: self.new_nets(&removed),
                     renamed,
                     removed,
                 };
-                let (mutation, set) =
-                    self.changed(&applied, &ids, nets, origin, &InFrame::page(&self.board))?;
+                let (mutation, set) = self.changed(
+                    &applied,
+                    &ids,
+                    nets,
+                    staged.as_ref(),
+                    origin,
+                    &InFrame::page(&self.board),
+                )?;
                 Ok((to_json(&mutation)?, Some(set)))
             }
             Command::Save { force } => {
-                let warnings = self.save(force)?;
+                let files = self.save(force)?;
                 let saved = Saved {
                     path: self.path.display().to_string(),
+                    project_path: files
+                        .project_written
+                        .then(|| self.project_path().display().to_string()),
                     revision: self.revision(),
-                    warnings,
+                    warnings: files.warnings,
                 };
                 Ok((to_json(&saved)?, None))
             }
@@ -957,7 +1106,7 @@ impl Document {
                 let list = net_list_with(
                     &self.board,
                     self.unconnected_engine()?,
-                    |n| inspector.net_classes(n),
+                    inspector.compiled_net_settings(),
                     net.as_deref(),
                     name_contains.as_deref(),
                 );
@@ -1044,7 +1193,25 @@ impl Document {
         origin: Origin,
         at: &InFrame,
     ) -> Result<(Mutation, Option<ChangeSet>), ApiError> {
-        if changes.is_empty() && nets.renamed.is_empty() && nets.removed.is_empty() {
+        self.commit_setup(message, changes, nets, None, origin, at)
+    }
+
+    /// [`Document::commit_nets`] with a change to the board's setup and the project's settings,
+    /// which the project, the connectivity and the query index then follow.
+    fn commit_setup(
+        &mut self,
+        message: &str,
+        changes: Vec<Change>,
+        nets: NetListChange,
+        staged: Option<SetupChange>,
+        origin: Origin,
+        at: &InFrame,
+    ) -> Result<(Mutation, Option<ChangeSet>), ApiError> {
+        if changes.is_empty()
+            && nets.renamed.is_empty()
+            && nets.removed.is_empty()
+            && staged.is_none()
+        {
             let mutation = Mutation {
                 revision: self.revision(),
                 changed: Vec::new(),
@@ -1054,11 +1221,14 @@ impl Document {
         }
         // The places of the top-level items it removes, so its undo puts them back there.
         let followed = followed_ids(&changes);
-        let commit = Commit::new(message, origin.clone(), changes)
+        let mut commit = Commit::new(message, origin.clone(), changes)
             .with_nets_added(nets.added)
             .with_nets_renamed(nets.renamed)
             .with_nets_removed(&self.board, nets.removed)
             .with_places(&self.board);
+        if let Some(staged) = staged {
+            commit = commit.with_setup(staged);
+        }
         let Document {
             history,
             board,
@@ -1108,16 +1278,51 @@ impl Document {
                 missing.join(", ")
             );
         }
-        let (renamed, removed) = self.history.latest().map_or_else(Default::default, |c| {
-            (c.nets_renamed.clone(), c.nets_removed.clone())
+        let (renamed, removed, staged) = self.history.latest().map_or_else(Default::default, |c| {
+            (
+                c.nets_renamed.clone(),
+                c.nets_removed.clone(),
+                c.setup.clone(),
+            )
         });
+        let mut applied = applied;
+        if let Some(setup) = &staged {
+            self.follow_setup(setup);
+            let rebuilt = self.refresh_after_setup(setup, None);
+            if !rebuilt.is_empty() {
+                extend_unique(&mut ids, rebuilt);
+                applied = self
+                    .history
+                    .latest()
+                    .map_or_else(Vec::new, |c| c.changes.clone());
+            }
+        }
         let nets = NetListChange {
             added: self.new_nets(&removed),
             renamed,
             removed,
         };
-        let (mutation, set) = self.changed(&applied, &ids, nets, origin, at)?;
+        let (mutation, set) = self.changed(&applied, &ids, nets, staged.as_ref(), origin, at)?;
         Ok((mutation, Some(set)))
+    }
+
+    /// After a step whose setup changed the project, which the board takes only in
+    /// [`Document::follow_setup`], after the step's own table refresh: rebuilds the generated
+    /// tables again, as they read the project's net classes, and folds what changed into the
+    /// step (`inverse`, for an undo, or else the latest commit). Gives the rebuilt tables' IDs.
+    fn refresh_after_setup(
+        &mut self,
+        setup: &SetupChange,
+        inverse: Option<&mut Commit>,
+    ) -> Vec<ItemId> {
+        if setup.project.is_none() {
+            return Vec::new();
+        }
+        let rebuilt = match inverse {
+            Some(inverse) => self.history.refresh_undone(&mut self.board, inverse),
+            None => self.history.refresh_latest(&mut self.board),
+        };
+        rebuilt.iter().map(|c| c.id).collect()
     }
 
     /// The items the latest commit changed that now touch copper of another net, with what
@@ -1192,6 +1397,7 @@ impl Document {
         changes: &[Change],
         ids: &[ItemId],
         nets: NetListChange,
+        setup: Option<&SetupChange>,
         origin: Origin,
         at: &InFrame,
     ) -> Result<(Mutation, ChangeSet), ApiError> {
@@ -1240,6 +1446,24 @@ impl Document {
             nets: nets.added,
             nets_renamed: nets.renamed,
             nets_removed: nets.removed,
+            setup: setup.map(|s| {
+                // What the board reads from the project, which isn't the tree itself for a
+                // board with no project file whose settings are as they were read.
+                let (net_settings, text_variables) =
+                    crate::document::index_settings(self.project_view.as_ref());
+                let project = s.project.is_some();
+                SetupChanged {
+                    board: s
+                        .board
+                        .as_ref()
+                        .map(|_| lf_pcb_io::write_board_header_transport(&self.board)),
+                    project: s.project.as_ref().map(|(_, after)| (**after).clone()),
+                    text_variables: project.then_some(text_variables),
+                    net_settings: project
+                        .then(|| serde_json::to_value(&net_settings).unwrap_or_default()),
+                    project_classes: project.then_some(self.project_view.is_some()),
+                }
+            }),
         };
         Ok((mutation, change_set))
     }
@@ -1262,13 +1486,18 @@ impl Document {
     }
 
     /// The changes of a batch: each command is staged and applied in turn, so the next sees
-    /// it, then all are taken back off and merged into one set of changes.
+    /// it, then all are taken back off and merged into one set of changes. A change to Board
+    /// Setup is merged as one change, from the setup before the batch to the setup after it.
     fn stage_batch(
         &mut self,
         commands: &[Command],
         at: &InFrame,
-    ) -> Result<(Vec<Change>, NetListChange), ApiError> {
+    ) -> Result<(Vec<Change>, NetListChange, Option<SetupChange>), ApiError> {
         let mut applied: Vec<Commit> = Vec::new();
+        // The board's setup and the project's settings as the batch found them, once a step
+        // changes either. Taking the steps off puts the board's back; the project's is put back
+        // from here.
+        let mut setup_before: Option<(lf_board::BoardSetup, Value)> = None;
         let mut failure = None;
         // The names of the nets the steps so far added, renamed or deleted. A commit renames
         // and adds nets before its items change and deletes them after, so no two steps may
@@ -1278,7 +1507,13 @@ impl Document {
         // it was is put back whole once every step is off.
         let nets = self.board.nets.clone();
         for (index, command) in commands.iter().enumerate() {
-            let step = if is_net_command(command) {
+            let mut staged = None;
+            let step = if let Command::SetBoardSetup { page, fields } = command {
+                setup::staged_change(self, page, fields).map(|(changes, setup)| {
+                    staged = setup;
+                    (changes, NetListChange::default())
+                })
+            } else if is_net_command(command) {
                 stage_net_command(&self.board, command, &at.resolved).map(|s| {
                     let nets = NetListChange {
                         added: Vec::new(),
@@ -1305,13 +1540,29 @@ impl Document {
             let result = step.and_then(|(changes, nets)| {
                 // Each step records where the items it removes sit, so taking it back off
                 // leaves the board's order as it was.
-                let commit = Commit::new(command.name(), Origin::Server, changes)
+                let mut commit = Commit::new(command.name(), Origin::Server, changes)
                     .with_nets_added(nets.added)
                     .with_nets_renamed(nets.renamed)
                     .with_nets_removed(&self.board, nets.removed)
                     .with_places(&self.board);
+                if let Some(staged) = staged.take() {
+                    if setup_before.is_none() {
+                        setup_before =
+                            Some((self.board.setup(), self.project().settings().clone()));
+                    }
+                    commit = commit.with_setup(staged);
+                }
                 apply(&mut self.board, &commit)
-                    .map(|()| commit)
+                    .map(|()| {
+                        // The board took its setup with the commit; the project takes its own,
+                        // so the steps after this one read it.
+                        if let Some((_, after)) =
+                            commit.setup.as_ref().and_then(|s| s.project.as_ref())
+                        {
+                            self.set_project_settings(after);
+                        }
+                        commit
+                    })
                     .map_err(|e| ApiError::internal(format!("the change was refused: {e}")))
             });
             match result {
@@ -1322,7 +1573,30 @@ impl Document {
                 }
             }
         }
-        self.unstage_batch(applied, failure, nets)
+        // The merged change to the setup, from before the batch to now.
+        let staged = setup_before.map(|(board, project)| {
+            let setup = SetupChange {
+                board: Some((Box::new(board), Box::new(self.board.setup()))),
+                project: Some((
+                    Box::new(project),
+                    Box::new(self.project().settings().clone()),
+                )),
+            };
+            SetupChange {
+                board: setup.board.filter(|(a, b)| a != b),
+                project: setup.project.filter(|(a, b)| a != b),
+            }
+        });
+        let project_before = staged
+            .as_ref()
+            .and_then(|s| s.project.as_ref())
+            .map(|(before, _)| before.clone());
+        let unstaged = self.unstage_batch(applied, failure, nets);
+        if let Some(before) = project_before {
+            self.set_project_settings(&before);
+        }
+        let (changes, nets) = unstaged?;
+        Ok((changes, nets, staged.filter(|s| !s.is_empty())))
     }
 
     /// The changes and new nets of one step of a batch that isn't a net command. `applied` are
@@ -1345,7 +1619,7 @@ impl Document {
             },
             Command::AddItems { .. } => match AddRequest::of(command) {
                 Some(request) => {
-                    let defaults = NewItemDefaults::of(&self.board, self.project.as_ref());
+                    let defaults = NewItemDefaults::of(&self.board, self.project_view.as_ref());
                     stage_add_items(&mut self.board, request, &defaults, &at.resolved)
                         .map(|s| (s.changes, s.nets_added))
                 }
@@ -1373,7 +1647,7 @@ impl Document {
             Command::EditTracksAndVias { .. } => stage_edit_tracks_and_vias(
                 &self.board,
                 self.inspector(),
-                self.project.as_ref(),
+                self.project_view.as_ref(),
                 command,
                 &at.resolved,
             )
@@ -1381,7 +1655,7 @@ impl Document {
             Command::EditTextAndGraphics { .. } => stage_edit_text_and_graphics(
                 &self.board,
                 self.inspector(),
-                self.project.as_ref(),
+                self.project_view.as_ref(),
                 command,
                 &at.resolved,
             )
@@ -1442,7 +1716,7 @@ impl Document {
             Command::ChangeTrackWidth { .. } => stage_change_track_width(
                 &self.board,
                 self.inspector(),
-                self.project.as_ref(),
+                self.project_view.as_ref(),
                 command,
                 &at.resolved,
             )
@@ -1654,7 +1928,7 @@ impl Document {
             unconnected: self.unconnected_engine()?.unconnected_count(),
             aux_origin_mm: at.resolved.to_frame(Vector2I::new(aux.0, aux.1)),
             grid_origin_mm: at.resolved.to_frame(Vector2I::new(grid.0, grid.1)),
-            project_loaded: self.project.is_some(),
+            project_loaded: self.project_view.is_some(),
             frame: at.echo,
         })
     }
@@ -1860,6 +2134,15 @@ fn came_or_went(before: &Footprint, after: &Footprint) -> Vec<ItemId> {
 /// that a footprint whose change only added or removed children, every value of its own the
 /// same, stands for those children instead of for every pad it has. The engine follows such
 /// a footprint whole after all when its pads' order needs it.
+/// Adds the IDs of `more` that `ids` lacks.
+fn extend_unique(ids: &mut Vec<ItemId>, more: Vec<ItemId>) {
+    for id in more {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+}
+
 fn followed_ids(changes: &[Change]) -> Vec<ItemId> {
     let mut ids = Vec::with_capacity(changes.len());
     for change in changes {

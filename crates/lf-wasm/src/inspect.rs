@@ -298,7 +298,7 @@ pub fn nets_matching(replica: &Replica, contains: &str) -> Result<Value, String>
     to_value(&net_list_with(
         board,
         replica.connectivity(),
-        |n| inspector.net_classes(n),
+        inspector.compiled_net_settings(),
         None,
         Some(contains),
     ))
@@ -311,7 +311,7 @@ pub fn nets(replica: &Replica, filter: Option<&str>) -> Result<Value, String> {
     let list = net_list_with(
         board,
         replica.connectivity(),
-        |n| inspector.net_classes(n),
+        inspector.compiled_net_settings(),
         filter,
         None,
     );

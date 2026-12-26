@@ -1,0 +1,18 @@
+# Board Setup's Net Classes page gains a pattern, a regular expression for the amplifiers'
+# piezo nets, for the power class, on the complex hierarchy demo, whose version 3 project has
+# five patterns. KiCad's API appends it (`SetNetClassAssignments`, merged) and the next save
+# writes the project, migrated. Leadframe gives the page's pattern list with it last.
+source = "vendor/kicad/demos/complex_hierarchy/complex_hierarchy.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.SetNetClassAssignments"
+merge_mode = "MMM_MERGE"
+pattern_assignments = [{ pattern = "^/ampli_ht_.*/PIEZO_(IN|OUT)$", netclass = "power" }]
+
+[[leadframe]]
+command = "set_board_setup"
+page = "net_classes"
+fields = { patterns = [{ pattern = "-VAA", net_class = "power" }, { pattern = "/12Vext", net_class = "power" }, { pattern = "GND", net_class = "power" }, { pattern = "HT", net_class = "power" }, { pattern = "VCC", net_class = "power" }, { pattern = "^/ampli_ht_.*/PIEZO_(IN|OUT)$", net_class = "power" }] }

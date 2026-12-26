@@ -1,0 +1,54 @@
+# Board Setup's Board Finish page on the two-layer board with no stackup: an immersion gold finish, bevelled
+# edge card connectors, a plated edge, and filled, capped vias. Showing Board Finish builds
+# Physical Stackup, which stores its stackup at OK, so the board gains one. KiCad's API can set
+# none of these, so the board editor's dialog makes the change.
+source = "corpus/edits/layers-2.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
+new_ids = "none"
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks Board Finish.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Board F"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+choose = "Copper finish:"
+item = "Immersion gold"
+
+[[kicad]]
+choose = "Edge card connectors:"
+item = "Yes, bevelled"
+
+[[kicad]]
+check = "Plated board edge"
+value = true
+
+# The via check boxes have no names of their own; each follows its label.
+[[kicad]]
+click_after = "Fill vias:"
+role = "check box"
+
+[[kicad]]
+click_after = "Cap vias:"
+role = "check box"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "board_finish"
+fields = { copper_finish = "Immersion gold", edge_card_connectors = "Yes, bevelled", plated_board_edge = true, fill_vias = true, cap_vias = true }

@@ -1,0 +1,73 @@
+# Text & Graphics > Defaults on the styled empty board. The dimension fields are read from the
+# page's lists, text boxes and check boxes. The grid of line widths and text styles is drawn by
+# KiCad and isn't on the accessibility bus, so the silkscreen row is checked through the files
+# KiCad saves after OK.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+resave = true
+shows = ["Default Properties for New Graphics and Text"]
+
+[[leadframe]]
+command = "set_board_setup"
+page = "defaults"
+fields = { silk_layers = { line_thickness = 0.15, text_width = 0.9, text_height = 0.8, text_thickness = 0.14, italic = true }, units = "Millimeters", units_format = "1234 mm", precision = "0.000", suppress_trailing_zeroes = true, text_position = "Inline", keep_text_aligned = false, arrow_length = 1.5, extension_line_offset = 0.6 }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Form"
+
+# Defaults is the page before Formatting.
+[[kicad]]
+key = "Up"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+click = "OK"
+
+[[shown]]
+field = "units"
+label = "Units:"
+
+[[shown]]
+field = "units_format"
+label = "Units format:"
+
+[[shown]]
+field = "precision"
+label = "Precision:"
+
+[[shown]]
+field = "suppress_trailing_zeroes"
+label = "Suppress trailing zeroes"
+
+[[shown]]
+field = "text_position"
+label = "Text position:"
+
+[[shown]]
+field = "keep_text_aligned"
+label = "Keep text aligned"
+
+[[shown]]
+field = "arrow_length"
+label = "Arrow length:"
+
+[[shown]]
+field = "extension_line_offset"
+label = "Extension line offset:"
