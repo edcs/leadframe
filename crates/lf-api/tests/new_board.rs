@@ -78,9 +78,16 @@ fn a_new_board_is_kicads_new_project() {
     assert_eq!(info["dirty"], false);
     assert_eq!(info["project_loaded"], true);
     assert_eq!(info["lossless_save"], true);
-    assert_eq!(files(&dir), ["new-board.kicad_pcb", "new-board.kicad_pro"]);
+    assert_eq!(
+        files(&dir),
+        [
+            "new-board.kicad_pcb",
+            "new-board.kicad_pro",
+            "new-board.kicad_sch"
+        ]
+    );
 
-    // The project and the stub are the bytes KiCad's New Project writes.
+    // The project and the stubs are the bytes KiCad's New Project writes.
     let kicad_project = std::fs::read(corpus().join("new-board.kicad_pro")).unwrap();
     assert_eq!(
         String::from_utf8(std::fs::read(dir.join("new-board.kicad_pro")).unwrap()).unwrap(),
@@ -355,4 +362,111 @@ fn an_open_board_whose_file_went_isnt_made_again() {
         "gone.kicad_pcb is open",
     );
     assert_eq!(ws.documents().len(), 1);
+}
+
+/// The schematic stub's text with its `(uuid ...)` value replaced by `U`, and the uuid.
+fn stub_with_uuid_hidden(path: &Path) -> (String, String) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let start = text.find("(uuid ").unwrap() + "(uuid ".len();
+    let end = start + text[start..].find(')').unwrap();
+    let uuid = text[start..end].to_string();
+    (format!("{}U{}", &text[..start], &text[end..]), uuid)
+}
+
+fn is_v4_kiid(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    let lengths: Vec<usize> = parts.iter().map(|p| p.len()).collect();
+    lengths == [8, 4, 4, 4, 12]
+        && text
+            .chars()
+            .all(|c| c == '-' || c.is_ascii_digit() || ('a'..='f').contains(&c))
+        && parts[2].starts_with('4')
+        && parts[3].starts_with(['8', '9', 'a', 'b'])
+}
+
+#[test]
+fn the_schematic_stub_is_kicads() {
+    let (mut ws, dir) = workspace("sch-stub");
+    ok(
+        &mut ws,
+        json!({"command": "new_board", "path": "a.kicad_pcb"}),
+    );
+    ok(
+        &mut ws,
+        json!({"command": "new_board", "path": "b.kicad_pcb"}),
+    );
+    let (text, first) = stub_with_uuid_hidden(&dir.join("a.kicad_sch"));
+    assert_eq!(
+        text,
+        "(kicad_sch\n\t(version 20261130)\n\t(generator \"eeschema\")\n\t(generator_version \"11.0\")\n\t(uuid U)\n\t(paper \"A4\")\n\t(lib_symbols)\n\t(sheet_instances\n\t\t(path \"/\"\n\t\t\t(page \"1\")\n\t\t)\n\t)\n\t(embedded_fonts no)\n)"
+    );
+    assert!(is_v4_kiid(&first), "{first}");
+    let (_, second) = stub_with_uuid_hidden(&dir.join("b.kicad_sch"));
+    assert!(is_v4_kiid(&second), "{second}");
+    assert_ne!(first, second);
+}
+
+#[test]
+fn a_schematic_already_there_is_left_alone() {
+    let (mut ws, dir) = workspace("sch-there");
+    std::fs::write(dir.join("x.kicad_sch"), "keep").unwrap();
+    ok(
+        &mut ws,
+        json!({"command": "new_board", "path": "x.kicad_pcb"}),
+    );
+    assert!(dir.join("x.kicad_pcb").is_file());
+    assert!(dir.join("x.kicad_pro").is_file());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("x.kicad_sch")).unwrap(),
+        "keep"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_schematic_link_is_left_alone() {
+    let (mut ws, dir) = workspace("sch-link");
+    std::os::unix::fs::symlink("gone.kicad_sch", dir.join("x.kicad_sch")).unwrap();
+    ok(
+        &mut ws,
+        json!({"command": "new_board", "path": "x.kicad_pcb"}),
+    );
+    assert!(!dir.join("gone.kicad_sch").exists());
+    assert!(
+        std::fs::symlink_metadata(dir.join("x.kicad_sch"))
+            .unwrap()
+            .is_symlink()
+    );
+}
+
+/// KiCad loads the stub: a netlist export reads the schematic.
+#[test]
+fn kicad_opens_the_schematic_stub() {
+    use lf_conformance::oracle::{REQUIRE_ORACLE_VAR, find_cli_from_env, require_oracle_from_env};
+    let Some(cli) = find_cli_from_env() else {
+        assert!(
+            !require_oracle_from_env(),
+            "no kicad-cli found and {REQUIRE_ORACLE_VAR} is set"
+        );
+        println!("skipped: no kicad-cli (set LEADFRAME_KICAD_CLI or install kicad-nightly)");
+        return;
+    };
+    let (mut ws, dir) = workspace("sch-kicad");
+    ok(
+        &mut ws,
+        json!({"command": "new_board", "path": "s.kicad_pcb"}),
+    );
+    let out = std::process::Command::new(cli)
+        .args(["sch", "export", "netlist", "--output"])
+        .arg(dir.join("s.net"))
+        .arg(dir.join("s.kicad_sch"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && dir.join("s.net").is_file(),
+        "kicad-cli sch export netlist failed ({}): {}{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
