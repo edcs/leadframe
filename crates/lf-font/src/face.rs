@@ -51,6 +51,16 @@ pub struct FaceStyle {
     pub fake_italic: bool,
 }
 
+/// The 16.16 matrix `LoadGlyphContours` hands `FT_Set_Transform` for fake italic, as
+/// `(xx, xy, yx, yy)`: a 12 degree slant. `-M_PI * 12.0f` is a double made float, then
+/// divided as one.
+pub(crate) fn italic_matrix() -> (i64, i64, i64, i64) {
+    let angle = f64::from(((-std::f64::consts::PI * 12.0) as f32) / 180.0f32);
+    let xx = (angle.cos() * 65536.0) as i64;
+    let xy = (-angle.sin() * 65536.0) as i64;
+    (xx, xy, 0, 0x10000)
+}
+
 /// The charmap `SelectCharmap` leaves selected.
 #[derive(Debug, Clone, Copy)]
 struct SelectedCharmap {
@@ -373,12 +383,8 @@ impl Face {
             .unwrap_or_else(|| builder.finish());
 
         if style.fake_italic {
-            // A 12 degree slant: `-M_PI * 12.0f` is a double made float, then divided as one.
-            let angle = ((-std::f64::consts::PI * 12.0) as f32) / 180.0f32;
-            let angle = f64::from(angle);
-            let xx = (angle.cos() * 65536.0) as i64;
-            let xy = (-angle.sin() * 65536.0) as i64;
-            outline.transform(xx, xy, 0, 0x10000);
+            let (xx, xy, yx, yy) = italic_matrix();
+            outline.transform(xx, xy, yx, yy);
         }
         if style.fake_bold {
             // KiCad ignores FT_Outline_Embolden's error and decomposes the outline as it is.
@@ -399,7 +405,10 @@ impl Face {
                 outlines: assign_holes(contours),
                 tofu: false,
             },
-            None => decompose::tofu_contours(self.hb_advance(glyph_id, char_size), char_size),
+            None => decompose::tofu_contours(
+                self.hb_advance(glyph_id, char_size, style.fake_italic),
+                char_size,
+            ),
         }
     }
 }

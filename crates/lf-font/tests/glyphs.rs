@@ -339,3 +339,71 @@ fn a_face_can_be_shared_between_threads() {
     fn shared<T: Send + Sync>() {}
     shared::<Face>();
 }
+
+/// A system face that CI installs, or `None` (with a message) when it is missing and
+/// `LEADFRAME_REQUIRE_FONTS` isn't set.
+fn system_face(path: &str, index: u32) -> Option<Face> {
+    match std::fs::read(path) {
+        Ok(bytes) => Some(Face::from_bytes(Arc::from(bytes), index).expect("the face loads")),
+        Err(e) if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_some() => {
+            panic!("{path}: {e}, and LEADFRAME_REQUIRE_FONTS is set")
+        }
+        Err(e) => {
+            eprintln!("skipping: {path}: {e}");
+            None
+        }
+    }
+}
+
+#[test]
+fn fake_italic_narrows_a_named_instances_advances() {
+    // FreeType 2.14.3 and HarfBuzz 15 on NotoSansMono[wght].ttf at index 262144 (Bold),
+    // char size 1433: "Hello" advances 13757 a glyph plain, and 13456 once KiCad's italic
+    // transform is on the face, since FT_Get_Advance loads the glyph and turns its advance.
+    let Some(face) = system_face(
+        "/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf",
+        4 << 16,
+    ) else {
+        return;
+    };
+    let italic = FaceStyle {
+        fake_italic: true,
+        ..PLAIN
+    };
+    let plain: Vec<i32> = face
+        .shape("Hello", FACE_SIZE)
+        .iter()
+        .map(|g| g.x_advance)
+        .collect();
+    let slanted: Vec<i32> = face
+        .shape_styled("Hello", FACE_SIZE, italic)
+        .iter()
+        .map(|g| g.x_advance)
+        .collect();
+    assert_eq!(plain, vec![13757; 5]);
+    assert_eq!(slanted, vec![13456; 5]);
+    let bold = FaceStyle {
+        fake_bold: true,
+        ..PLAIN
+    };
+    assert_eq!(
+        face.shape_styled("Hello", FACE_SIZE, bold)[0].x_advance,
+        13757
+    );
+}
+
+#[test]
+fn fake_italic_leaves_a_plain_faces_advances_alone() {
+    // A face that isn't a named instance takes FreeType's fast path, which no transform
+    // touches.
+    let face = liberation_mono();
+    let italic = FaceStyle {
+        fake_italic: true,
+        ..PLAIN
+    };
+    assert!(
+        face.shape_styled("iiWW", FACE_SIZE, italic)
+            .iter()
+            .all(|g| g.x_advance == 13759)
+    );
+}

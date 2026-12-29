@@ -1,5 +1,5 @@
 // Ported from KiCad: common/font/outline_font.cpp (getHarfbuzzShape) @ e3efa3e
-// Deliberate differences: harfrust stands in for HarfBuzz, with font functions that answer as hb-ft 15.0.0 answers for an FT_Face (src/hb-ft.cc: `hb_ft_font_create_referenced`'s scale, `hb_ft_get_nominal_glyph` and `hb_ft_get_glyph_h_advances` over FreeType 2.14.3's unhinted `FT_Get_Advance`), so glyph ids and advances come out as KiCad gets them. The language a buffer guesses is harfrust's default rather than the process locale's. Shaped runs are not cached.
+// Deliberate differences: harfrust stands in for HarfBuzz, with font functions that answer as hb-ft 15.0.0 answers for an FT_Face (src/hb-ft.cc: `hb_ft_font_create_referenced`'s scale, `hb_ft_get_nominal_glyph` and `hb_ft_get_glyph_h_advances` over FreeType 2.14.3's unhinted `FT_Get_Advance`), so glyph ids and advances come out as KiCad gets them. The language a buffer guesses is harfrust's default rather than the process locale's. With fake italic, a named instance's advances are always the narrowed ones KiCad gets once a glyph has loaded and left the italic transform on the face; KiCad's very first run on a font object, shaped before any glyph load, gets plain advances. Shaped runs are not cached.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Shaping a run of text with HarfBuzz's rules, as `getHarfbuzzShape` does.
@@ -8,7 +8,7 @@ use harfrust::{Buffer, FontFuncs, GlyphId, ShapeOptions, ShaperFont};
 use skrifa::MetadataProvider;
 use skrifa::instance::Size;
 
-use crate::face::Face;
+use crate::face::{Face, FaceStyle};
 use crate::ftcalc::mul_fix;
 
 /// One shaped glyph: its id and its advance in 26.6 units at 1152 dpi. HarfBuzz's offsets
@@ -24,6 +24,7 @@ pub struct ShapedGlyph {
 struct HbFt<'a> {
     face: &'a Face,
     char_size: u32,
+    fake_italic: bool,
 }
 
 impl FontFuncs for HbFt<'_> {
@@ -35,7 +36,8 @@ impl FontFuncs for HbFt<'_> {
     }
 
     fn glyph_h_advance(&self, _: &ShaperFont, glyph: GlyphId) -> i32 {
-        self.face.hb_advance(glyph.to_u32(), self.char_size)
+        self.face
+            .hb_advance(glyph.to_u32(), self.char_size, self.fake_italic)
     }
 }
 
@@ -48,8 +50,11 @@ impl Face {
     /// instance of a variable font takes FreeType's slow path: on KiCad's path FreeType has
     /// not loaded `HVAR` when it is asked, so `tt_get_advances` declines and the glyph is
     /// loaded unhinted, and the advance is the distance between its phantom points, moved
-    /// by `gvar` (with a composite's `USE_MY_METRICS` component deciding them).
-    pub(crate) fn hb_advance(&self, glyph_id: u32, char_size: u32) -> i32 {
+    /// by `gvar` (with a composite's `USE_MY_METRICS` component deciding them). That load
+    /// goes through `FT_Load_Glyph`, which turns the advance by the face's transform, so with
+    /// `fake_italic` the advance is the one KiCad's italic matrix leaves: KiCad sets the
+    /// transform in `LoadGlyphContours` and nothing clears it.
+    pub(crate) fn hb_advance(&self, glyph_id: u32, char_size: u32, fake_italic: bool) -> i32 {
         if glyph_id >= self.num_glyphs {
             return 0;
         }
@@ -62,7 +67,12 @@ impl Face {
             let phantom = glyph.with_scaled_glyf_outline(size, self.location(), None, |o| {
                 Ok(o.phantom_points[1].x.to_bits() - o.phantom_points[0].x.to_bits())
             });
-            if let Ok(advance) = phantom {
+            if let Ok(mut advance) = phantom {
+                if fake_italic {
+                    // FT_Vector_Transform( &slot->advance, matrix ) on ( advance, 0 ).
+                    let (xx, _, _, _) = crate::face::italic_matrix();
+                    advance = mul_fix(i64::from(advance), xx) as i32;
+                }
                 // ft_get_advances shifts the 26.6 advance to 16.16; hb-ft shifts it back.
                 return advance.abs();
             }
@@ -79,11 +89,20 @@ impl Face {
     }
 
     /// `getHarfbuzzShape`: the run in a buffer that guesses its direction, script and
-    /// language, shaped with the font's default features at a char size.
+    /// language, shaped with the font's default features at a char size, for a face with no
+    /// fake italic. Same as [`Face::shape_styled`] with the default style.
     pub fn shape(&self, run: &str, char_size: u32) -> Vec<ShapedGlyph> {
+        self.shape_styled(run, char_size, FaceStyle::default())
+    }
+
+    /// `getHarfbuzzShape` for a face with fake styles. Fake italic narrows the advances of a
+    /// variable font's named instance, as the transform KiCad leaves on the FT_Face narrows
+    /// them once any glyph has loaded; fake bold changes no advance.
+    pub fn shape_styled(&self, run: &str, char_size: u32, style: FaceStyle) -> Vec<ShapedGlyph> {
         let funcs = HbFt {
             face: self,
             char_size,
+            fake_italic: style.fake_italic,
         };
         let x_scale = self.x_scale(char_size) as u64;
         // hb_ft_font_changed: the hb scale is x_scale times the em, in 16.16, rounded.
