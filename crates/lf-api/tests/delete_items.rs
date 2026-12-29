@@ -565,6 +565,14 @@ fn generators_go_as_kicad_removes_them() {
         &["tuning pattern"],
     );
     assert!(exists(&ws, &ids[1]));
+
+    // Deleting its last track takes the pattern too, as `BOARD_COMMIT::Push` removes a
+    // generator that `RequiresMembers` and has none; an undo puts both back.
+    let before = state(&ws);
+    delete(&mut ws, &[&ids[0]]).unwrap();
+    assert!(!exists(&ws, &ids[0]) && !exists(&ws, &ids[1]));
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
 }
 
 #[test]

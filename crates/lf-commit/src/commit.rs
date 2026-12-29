@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
-use lf_board::{Board, BoardChild, BoardItem, BoardSetup, ItemId, Kiid, NetInfo};
+use lf_board::{Board, BoardChild, BoardItem, BoardSetup, GeneratorKind, ItemId, Kiid, NetInfo};
 use rustc_hash::FxHashSet;
 
 /// Who made a commit. In JSON it is tagged by `kind`: `{"kind": "agent", "client": "..."}`.
@@ -294,7 +294,30 @@ impl Commit {
     /// The changes of [`Commit::remove_many`], without the places of the removed items: for a
     /// caller that joins them with other changes and records the places once, with
     /// [`Commit::with_places`], on the whole commit.
+    ///
+    /// A tuning pattern the removal leaves with no members goes too, as `BOARD_COMMIT::Push`
+    /// removes every generator that `RequiresMembers` and has none.
     pub fn removal_changes(board: &Board, ids: &[ItemId]) -> Result<Vec<Change>, CommitError> {
+        let mut ids = ids.to_vec();
+        loop {
+            let changes = Commit::removal_changes_once(board, &ids)?;
+            let emptied: Vec<ItemId> = changes
+                .iter()
+                .filter(|c| {
+                    matches!(&c.after, Some(BoardItem::Generator(g))
+                        if g.kind == GeneratorKind::TuningPattern && g.members.is_empty())
+                })
+                .map(|c| c.id)
+                .collect();
+            if emptied.is_empty() {
+                return Ok(changes);
+            }
+            ids.extend(emptied);
+        }
+    }
+
+    /// [`Commit::removal_changes`] of `ids` alone.
+    fn removal_changes_once(board: &Board, ids: &[ItemId]) -> Result<Vec<Change>, CommitError> {
         if let Some(missing) = ids.iter().find(|id| board.item(id).is_none()) {
             return Err(CommitError::NoSuchItem { id: *missing });
         }
