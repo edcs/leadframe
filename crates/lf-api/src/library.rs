@@ -352,10 +352,11 @@ impl Document {
             source: Source::Text(node),
             board_zone_names_only: false,
         };
+        let fonts = self.fonts().cloned();
         let how = Placing {
             create_nets: false,
             keep_paths: false,
-            lay_out: self.fonts().is_some(),
+            fonts: fonts.as_deref(),
         };
         let staged = stage_entries(&mut self.board, vec![entry], how, None, frame)?;
         Ok(staged.changes)

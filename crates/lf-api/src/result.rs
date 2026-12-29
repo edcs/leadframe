@@ -555,6 +555,12 @@ pub struct DuplicateItemsResult {
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// What `exchange_footprints` did to one footprint.
@@ -617,6 +623,12 @@ pub struct PlaceFootprintResult {
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// The result of `group_items`.
@@ -659,6 +671,12 @@ pub struct PasteResult {
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// A property `set_properties` left alone on an item that doesn't have it.

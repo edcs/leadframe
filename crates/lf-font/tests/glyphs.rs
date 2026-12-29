@@ -129,10 +129,22 @@ fn a_missing_character_draws_the_fonts_notdef() {
 
 #[test]
 fn a_glyph_that_fails_to_load_is_tofu() {
+    // A glyph past the font's last has no advance (hb-ft asks FreeType, which fails), so the
+    // box is KiCad's tofu for an advance of 0: its outer corners run from x 0.03 to -0.02 of
+    // the char size and y 0 to 0.72.
     let face = liberation_mono();
     let tofu = face.glyph_contours(u32::from(u16::MAX), FACE_SIZE, PLAIN);
-    assert!(tofu.tofu);
-    assert!(!tofu.outlines.is_empty());
+    assert_eq!(tofu, tofu_contours(0, FACE_SIZE));
+    let s = f64::from(FACE_SIZE);
+    assert_eq!(
+        tofu.outlines[0].points,
+        vec![
+            (s * 0.03, 0.0),
+            (-s * 0.02, 0.0),
+            (-s * 0.02, s * 0.72),
+            (s * 0.03, s * 0.72),
+        ]
+    );
 }
 
 #[test]

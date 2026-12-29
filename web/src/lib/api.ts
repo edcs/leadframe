@@ -1362,6 +1362,10 @@ export type DuplicateItemsResult = {
    */
   changed: ItemSummary[];
   /**
+   * Each face that outline-font text the call laid out again asked for, and the font it was laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was laid out in another font, the regular style's font is named. Left out when the call laid no text out.
+   */
+  fonts_used?: Record<string, unknown>;
+  /**
    * The frame the coordinates are in, when the command was given one.
    */
   frame?: Frame | null;
@@ -4133,6 +4137,10 @@ export type PasteResult = {
    */
   changed: ItemSummary[];
   /**
+   * Each face that outline-font text the call laid out again asked for, and the font it was laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was laid out in another font, the regular style's font is named. Left out when the call laid no text out.
+   */
+  fonts_used?: Record<string, unknown>;
+  /**
    * The frame the coordinates are in, when the command was given one.
    */
   frame?: Frame | null;
@@ -4205,6 +4213,10 @@ export type PlaceFootprintResult = {
    * The top-level items that changed: the new footprint.
    */
   changed: ItemSummary[];
+  /**
+   * Each face that outline-font text the call laid out again asked for, and the font it was laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was laid out in another font, the regular style's font is named. Left out when the call laid no text out.
+   */
+  fonts_used?: Record<string, unknown>;
   /**
    * The frame the coordinates are in, when the command was given one.
    */

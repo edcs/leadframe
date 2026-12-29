@@ -1,5 +1,5 @@
 // Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Offset, Compare, GetTextBox), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION), include/font/font.h (FONT::GetTextAsGlyphs, GetInterline, GetName), common/font/font.cpp (FONT::GetFont), common/eda_text.cpp (GetRenderCache) @ e3efa3e
-// Deliberate differences: a text's font is its face name as the file wrote it, and `FONT::GetFont` is a `FontResolver` the caller supplies, which finds nothing where there is no font lookup (wasm32), so the text keeps the stroke font. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them; `layout_render_cache` lays them out again in a resolved font as `GetRenderCache` does, but the caller decides when (as a board is read with a font lookup, and in the commit of an edit that clears the cache), where KiCad lays out whenever the cache is stale. The glyphs have KiCad's shape but not its bytes: KiCad unions and fractures each glyph with Clipper2 before caching it, and Leadframe keeps a glyph's holes as further outlines of its polygon. Embedded fonts are looked up by family name before the system's. The cache's key (font, offset and mirroring) isn't stored: a cache is laid out from scratch or kept whole. The bounding-box and shown-text caches are not ported. GetTextBox measures with the stroke font whatever the text's font: outline-font measuring isn't wired into it yet.
+// Deliberate differences: a text's font is its face name as the file wrote it, and `FONT::GetFont` is a `FontResolver` the caller supplies, which finds nothing where there is no font lookup (wasm32), so the text keeps the stroke font. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them; `layout_render_cache_at` lays them out again in a resolved font as `GetRenderCache` does, from where `outline_text::text_placement` puts the text, but the caller decides when (as a board is read with a font lookup, and in the commit of an edit that clears the cache), where KiCad lays out whenever the cache is stale. The glyphs have KiCad's shape but not its bytes: KiCad unions and fractures each glyph with Clipper2 before caching it, and Leadframe keeps a glyph's holes as further outlines of its polygon. Embedded fonts are looked up by family name before the system's. The cache's key (font, offset and mirroring) isn't stored: a cache is laid out from scratch or kept whole. The bounding-box and shown-text caches are not ported. GetTextBox measures with the stroke font whatever the text's font: outline-font measuring isn't wired into it yet.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Text attributes shared by board text, text boxes and footprint text.
@@ -388,19 +388,6 @@ impl EdaText {
         }
         self.attributes.stroke_width =
             std::cmp::max(2, ki_round(f64::from(thickness) / BOLD_STROKE_MULTIPLIER));
-    }
-
-    /// `GetRenderCache` for a text with no owner to place it: laid out at its own position,
-    /// size and thickness, turned by its angle. See [`EdaText::layout_render_cache_at`].
-    pub fn layout_render_cache(&self, shown_text: &str, font: &DynOutlineFont) -> RenderCache {
-        self.layout_render_cache_at(
-            shown_text,
-            self.pos,
-            orientation(self.attributes.angle),
-            self.attributes.size,
-            self.attributes.stroke_width,
-            font,
-        )
     }
 
     /// `EDA_TEXT::GetRenderCache` laying the glyphs out again: `GetLinesAsGlyphs` over

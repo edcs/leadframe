@@ -7,9 +7,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use lf_api::{ApiError, ChangeSet, Command, Envelope, ErrorCode, Workspace};
-use lf_board::{Board, BoardItem, ItemId, Kiid};
+use lf_board::{Board, BoardItem, DynOutlineFont, EmbeddedFiles, FontResolver, ItemId, Kiid};
 use lf_commit::Origin;
 use serde_json::{Value, json};
 
@@ -490,14 +491,32 @@ fn fonts_installed() -> bool {
 
 /// A copy of Leadframe's outline-font board, opened, with the system's fonts if `fonts`.
 fn outline_workspace(name: &str, fonts: bool) -> Workspace {
+    let lookup: Option<Arc<dyn FontResolver>> = match fonts {
+        true => Some(Arc::new(lf_font::SystemFonts::new())),
+        false => None,
+    };
+    outline_workspace_with(name, lookup)
+}
+
+/// A lookup that finds nothing, as the server's does where fontconfig can't be opened.
+struct NoFonts;
+
+impl FontResolver for NoFonts {
+    fn resolve(&self, _: &str, _: bool, _: bool, _: &EmbeddedFiles) -> Option<Arc<DynOutlineFont>> {
+        None
+    }
+}
+
+/// [`outline_workspace`] with the font lookup `fonts`, or none.
+fn outline_workspace_with(name: &str, fonts: Option<Arc<dyn FontResolver>>) -> Workspace {
     let dir = scratch(name);
     let src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../corpus/text")
         .join(OUTLINE);
     std::fs::copy(src, dir.join(OUTLINE)).unwrap();
     let mut ws = Workspace::new(dir);
-    if fonts {
-        ws.set_fonts(std::sync::Arc::new(lf_font::SystemFonts::new()));
+    if let Some(fonts) = fonts {
+        ws.set_fonts(fonts);
     }
     run(
         &mut ws,
@@ -527,7 +546,6 @@ fn reference_field(board: &Board, fp: &ItemId) -> (ItemId, lf_board::Field) {
 
 /// The cache `GetRenderCache` gives item `id` in the font the system's lookup finds.
 fn laid_out(board: &Board, id: &ItemId) -> lf_board::RenderCache {
-    use lf_board::FontResolver;
     let owners = lf_board::outline_text::footprint_owners(board);
     let placement =
         lf_board::text_placement(board.item(id).unwrap(), owners.get(id).copied()).unwrap();
@@ -568,6 +586,7 @@ fn a_pasted_outline_font_reference_is_laid_out_again() {
     let cache = field.text.text.render_cache.expect("laid out");
     assert_eq!(cache.text, "U8");
     assert_eq!(cache, laid_out(board, &id));
+    assert_eq!(result["fonts_used"]["Lato"], "Lato", "{result}");
 }
 
 /// Without fonts, pasted outline-font text is refused, as it was before Leadframe laid text
@@ -584,4 +603,48 @@ fn without_fonts_pasted_outline_font_text_is_refused() {
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
     assert!(e.message.contains("Lato"), "{e:?}");
+}
+
+/// A lookup that finds no font is the same as none: pasted outline-font text is refused,
+/// naming the face, rather than added without glyphs.
+#[test]
+fn when_no_font_is_found_pasted_outline_font_text_is_refused() {
+    let mut ws = outline_workspace_with("outline-paste-none-found", Some(Arc::new(NoFonts)));
+    let text = copy(&mut ws, OUTLINE, &["U7"]);
+    let e = run(
+        &mut ws,
+        Some(OUTLINE),
+        json!({"command": "paste", "text": text, "x": 150, "y": 60}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
+    assert!(e.message.contains("\"Lato\""), "{e:?}");
+    assert!(e.message.contains("no font was found"), "{e:?}");
+}
+
+/// Duplicating outline-font text that has no glyphs (the file's fields cache none) is refused
+/// without a font for it, whether there is no lookup or the lookup finds nothing.
+#[test]
+fn without_a_font_duplicated_outline_text_without_glyphs_is_refused() {
+    let lookups: [(&str, Option<Arc<dyn FontResolver>>); 2] = [
+        ("outline-duplicate-no-lookup", None),
+        ("outline-duplicate-none-found", Some(Arc::new(NoFonts))),
+    ];
+    for (name, fonts) in lookups {
+        let mut ws = outline_workspace_with(name, fonts);
+        let fp = lf_api::resolve(demo(&ws), "U7").unwrap();
+        let (_, field) = reference_field(demo(&ws), &fp);
+        assert!(
+            field.text.text.render_cache.is_none(),
+            "{name}: the file caches none"
+        );
+        let e = run(
+            &mut ws,
+            Some(OUTLINE),
+            json!({"command": "duplicate_items", "ids": ["U7"], "dx": 10, "dy": 0}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unsupported, "{name}: {e:?}");
+        assert!(e.message.contains("\"Lato\""), "{name}: {e:?}");
+    }
 }

@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use lf_board::selection::{modification_point, selection};
-use lf_board::{Board, BoardChild, BoardItem, ItemId, PcbLayerId};
+use lf_board::{Board, BoardChild, BoardItem, FontResolver, ItemId, PcbLayerId};
 use lf_commit::Change;
 use lf_geom::{Box2I, Vector2I};
 use lf_inspect::{Inspector, ResolvedFrame};
@@ -120,12 +120,12 @@ pub fn stage_paste(
     board: &mut Board,
     command: &Command,
     frame: &ResolvedFrame,
-    lay_out: bool,
+    fonts: Option<&dyn FontResolver>,
 ) -> Result<StagedPaste, ApiError> {
     // As for `add_items`: a net made for the call is on the board's list while it is staged,
     // and comes off again. The commit adds it.
     let listed = board.nets.len();
-    let staged = stage(board, command, frame, lay_out);
+    let staged = stage(board, command, frame, fonts);
     board.nets.truncate(listed);
     staged
 }
@@ -134,7 +134,7 @@ fn stage(
     board: &mut Board,
     command: &Command,
     frame: &ResolvedFrame,
-    lay_out: bool,
+    fonts: Option<&dyn FontResolver>,
 ) -> Result<StagedPaste, ApiError> {
     let Command::Paste {
         text,
@@ -204,7 +204,7 @@ fn stage(
     let how = Placing {
         create_nets: true,
         keep_paths: false,
-        lay_out,
+        fonts,
     };
     let staged = stage_entries(board, entries, how, None, frame)?;
     let mut changes = staged.changes;

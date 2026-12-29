@@ -13,9 +13,9 @@ use lf_board::net_settings::CompiledNetSettings;
 use lf_board::outline_text::{needs_layout, text_of};
 use lf_board::padstack::is_back_layer;
 use lf_board::{
-    Arc, Board, BoardChild, BoardItem, EdaText, Footprint, GeneratorKind, HorizAlign, ItemId, Kiid,
-    LAYER_CLASS_COUNT, LayerClass, NetClass, PcbLayerId, ProjectSettings, Shape, Text, Track,
-    VertAlign, Via, ViaType,
+    Arc, Board, BoardChild, BoardItem, EdaText, FontResolver, Footprint, GeneratorKind, HorizAlign,
+    ItemId, Kiid, LAYER_CLASS_COUNT, LayerClass, NetClass, PcbLayerId, ProjectSettings, Shape,
+    Text, Track, VertAlign, Via, ViaType,
 };
 use lf_commit::{Change, Commit};
 use lf_geom::{Vector2I, mm_to_iu};
@@ -32,6 +32,7 @@ use crate::command::{Command, NewItem};
 use crate::dispatch::{board_error, connection_error, resolve};
 use crate::error::ApiError;
 use crate::result::Skipped;
+use crate::text_layout::layout_refusal;
 
 /// What a `set_properties` call would change.
 #[derive(Debug, Default)]
@@ -717,11 +718,12 @@ pub fn stage_add_items(
     request: AddRequest,
     defaults: &NewItemDefaults,
     frame: &ResolvedFrame,
+    fonts: Option<&dyn FontResolver>,
 ) -> Result<StagedAdd, ApiError> {
     // As for `set_properties`: a net made for the call is on the board's list while it is
     // staged, and comes off again. The commit adds it.
     let listed = board.nets.len();
-    let staged = stage_add(board, request, defaults, frame);
+    let staged = stage_add(board, request, defaults, frame, fonts);
     board.nets.truncate(listed);
     staged
 }
@@ -731,6 +733,7 @@ fn stage_add(
     request: AddRequest,
     defaults: &NewItemDefaults,
     frame: &ResolvedFrame,
+    fonts: Option<&dyn FontResolver>,
 ) -> Result<StagedAdd, ApiError> {
     if request.items.is_empty() {
         return Err(ApiError::invalid("give the items to add in items"));
@@ -761,8 +764,7 @@ fn stage_add(
     let how = Placing {
         create_nets: request.create_nets,
         keep_paths: false,
-        // `add_items` checks the fonts itself, naming a face the server can't find too.
-        lay_out: true,
+        fonts,
     };
     stage_entries(board, entries, how, Some(defaults), frame)
 }
@@ -786,15 +788,16 @@ pub(crate) enum Source<'a> {
 }
 
 /// What differs between a paste and a duplicate.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Placing {
+#[derive(Clone, Copy)]
+pub(crate) struct Placing<'f> {
     /// Add a net the board lacks, rather than refuse it.
     pub create_nets: bool,
     /// Keep a footprint's `path`, as `Duplicate` does; a paste clears it.
     pub keep_paths: bool,
-    /// Whether the server has fonts to lay outline-font text out with. Without them, an item
-    /// with outline-font text and no render cache is refused.
-    pub lay_out: bool,
+    /// The font lookup outline-font text is laid out with, `None` without one. An item with
+    /// outline-font text and no render cache is refused when there is no lookup or it finds
+    /// no font for the text's face.
+    pub fonts: Option<&'f dyn FontResolver>,
 }
 
 /// The items `entries` stand for, staged off the board: the board is left as it was, but for
@@ -929,13 +932,8 @@ pub(crate) fn stage_entries(
                      table cells aren't laid out again"
                 )));
             }
-            if !how.lay_out
-                && let Some(face) = outline_face_without_cache(&item)
-            {
-                return Err(ApiError::unsupported(format!(
-                    "{given}: outline-font text in {face:?} can't be laid out: the server has \
-                     no fonts"
-                )));
+            if let Some(reason) = layout_refusal(None, &item, how.fonts, &cx.board.embedded_files) {
+                return Err(ApiError::unsupported(format!("{given}: {reason}")));
             }
             // A key another item holds, as its key or as its UUID, can't be written for a
             // second item. Every UUID the text gives is replaced by a random one and the keys
@@ -1385,12 +1383,6 @@ fn table_cell_without_cache(item: &BoardItem) -> bool {
 
 /// The face of the outline-font text without a render cache that `item` holds, if any: text a
 /// commit would lay out.
-fn outline_face_without_cache(item: &BoardItem) -> Option<String> {
-    text_of(item)
-        .filter(|t| needs_layout(t))
-        .map(|t| t.attributes.font_name.clone())
-}
-
 /// Gives `after` the render cache of `before` when its text lost it and nothing else in the
 /// text changed.
 fn keep_unchanged_cache(before: &BoardItem, after: &mut BoardItem) {

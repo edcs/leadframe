@@ -177,11 +177,22 @@ jobs:
           LEADFRAME_REQUIRE_FONTS: "1"
 
       # The font tests need the faces installed above at Fedora's paths and Fedora's fontconfig
-      # substitutes, which the Ubuntu test job in ci.yml hasn't got, so they run here.
+      # substitutes, which the Ubuntu test job in ci.yml hasn't got, so they run here: lf-font's,
+      # the outline-font layout on read, the editing tests that lay text out (each skips without
+      # LEADFRAME_REQUIRE_FONTS), and the server opening a board with fonts. `--test fonts`
+      # needs no fonts (its lookup is a stub) and comes along as it tests the same wiring.
       - name: Run the font tests with the corpus fonts
         run: |
           cargo test -j 8 -p lf-font -- --test-threads=8
-          cargo test -j 8 -p lf-api --test outline_text --test fonts -- --test-threads=8
+          cargo test -j 8 -p lf-api --test outline_text --test fonts --test properties --test add_items --test clipboard --test global_edit --test libraries -- --test-threads=8
+          cargo test -j 8 -p lf-server --lib -- --test-threads=8 project::
+        env:
+          LEADFRAME_REQUIRE_FONTS: "1"
+
+      # A property change on outline-font text, laid out again in its commit, answers in at most
+      # 50 ms, median, on VCU118.
+      - name: Time an outline-font text change with the corpus fonts
+        run: cargo test --release -j 8 -p lf-api --test perf -- --ignored --test-threads=1 --nocapture set_properties_text_on_an_outline_font_item
         env:
           LEADFRAME_REQUIRE_FONTS: "1"
 

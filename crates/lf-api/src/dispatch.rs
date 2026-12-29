@@ -158,7 +158,9 @@ impl Workspace {
     }
 
     /// Finds outline fonts with `fonts` for every board here, open now or opened later. Without
-    /// it boards find none, and an edit that would lay outline-font text out again is refused.
+    /// it boards find none: a change to an outline-font text's font, size, style, angle,
+    /// mirroring or justification is refused, and so is new outline-font text without glyphs,
+    /// as they are where `fonts` finds nothing for a face (see `crate::text_layout`).
     ///
     /// Each open board's outline-font text is laid out again at once, replacing its caches
     /// outside the history: an undo of an earlier edit would then put back glyphs from before.
@@ -582,12 +584,18 @@ impl Document {
                 let request = AddRequest::of(&command)
                     .ok_or_else(|| ApiError::internal("add_items has no request"))?;
                 let defaults = NewItemDefaults::of(&self.board, self.project_view.as_ref());
+                let fonts = self.fonts().cloned();
                 let StagedAdd {
                     changes,
                     nets_added,
                     added,
-                } = stage_add_items(&mut self.board, request, &defaults, &at.resolved)?;
-                check_layout(&self.board, &changes, self.fonts().map(|f| f.as_ref()))?;
+                } = stage_add_items(
+                    &mut self.board,
+                    request,
+                    &defaults,
+                    &at.resolved,
+                    fonts.as_deref(),
+                )?;
                 let (mutation, set) = self.commit("add_items", changes, nets_added, origin, &at)?;
                 let (shorted, nets_added) = match &set {
                     Some(_) => (
@@ -673,9 +681,9 @@ impl Document {
                 Ok((to_json(&mutation)?, set))
             }
             command @ Command::DuplicateItems { .. } => {
-                let has_fonts = self.fonts().is_some();
+                let fonts = self.fonts().cloned();
                 let StagedDuplicate { changes, added } =
-                    stage_duplicate(&mut self.board, &command, &at.resolved, has_fonts)?;
+                    stage_duplicate(&mut self.board, &command, &at.resolved, fonts.as_deref())?;
                 let (mutation, set) =
                     self.commit("duplicate_items", changes, Vec::new(), origin, &at)?;
                 let result = DuplicateItemsResult {
@@ -683,6 +691,7 @@ impl Document {
                     changed: mutation.changed,
                     added: added.iter().map(ToString::to_string).collect(),
                     frame: mutation.frame,
+                    fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -695,12 +704,12 @@ impl Document {
                 Ok((to_json(&result)?, None))
             }
             command @ Command::Paste { .. } => {
-                let has_fonts = self.fonts().is_some();
+                let fonts = self.fonts().cloned();
                 let StagedPaste {
                     changes,
                     nets_added,
                     added,
-                } = stage_paste(&mut self.board, &command, &at.resolved, has_fonts)?;
+                } = stage_paste(&mut self.board, &command, &at.resolved, fonts.as_deref())?;
                 let (mutation, set) = self.commit("paste", changes, nets_added, origin, &at)?;
                 let nets_added = match &set {
                     Some(_) => self
@@ -715,6 +724,7 @@ impl Document {
                     added: added.iter().map(ToString::to_string).collect(),
                     nets_added,
                     frame: mutation.frame,
+                    fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -727,6 +737,7 @@ impl Document {
                     changed: mutation.changed,
                     added: vec![staged.added.to_string()],
                     frame: mutation.frame,
+                    fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -1697,13 +1708,15 @@ impl Document {
             Command::AddItems { .. } => match AddRequest::of(command) {
                 Some(request) => {
                     let defaults = NewItemDefaults::of(&self.board, self.project_view.as_ref());
-                    stage_add_items(&mut self.board, request, &defaults, &at.resolved).and_then(
-                        |s| {
-                            let fonts = self.fonts().map(|f| f.as_ref());
-                            check_layout(&self.board, &s.changes, fonts)?;
-                            Ok((s.changes, s.nets_added))
-                        },
+                    let fonts = self.fonts().cloned();
+                    stage_add_items(
+                        &mut self.board,
+                        request,
+                        &defaults,
+                        &at.resolved,
+                        fonts.as_deref(),
                     )
+                    .map(|s| (s.changes, s.nets_added))
                 }
                 None => Err(ApiError::internal("add_items has no request")),
             },
@@ -1713,15 +1726,15 @@ impl Document {
                 None => Err(ApiError::internal("delete_items has no request")),
             },
             Command::DuplicateItems { .. } => {
-                let has_fonts = self.fonts().is_some();
-                stage_duplicate(&mut self.board, command, &at.resolved, has_fonts)
+                let fonts = self.fonts().cloned();
+                stage_duplicate(&mut self.board, command, &at.resolved, fonts.as_deref())
                     .map(|s| (s.changes, Vec::new()))
             }
             Command::GroupItems { .. } => stage_group_items(&self.board, command, &at.resolved)
                 .map(|s| (s.changes, Vec::new())),
             Command::Paste { .. } => {
-                let has_fonts = self.fonts().is_some();
-                stage_paste(&mut self.board, command, &at.resolved, has_fonts)
+                let fonts = self.fonts().cloned();
+                stage_paste(&mut self.board, command, &at.resolved, fonts.as_deref())
                     .map(|s| (s.changes, s.nets_added))
             }
             Command::PlaceFootprint { .. } => self
