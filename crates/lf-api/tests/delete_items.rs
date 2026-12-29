@@ -575,6 +575,49 @@ fn generators_go_as_kicad_removes_them() {
     assert_eq!(state(&ws), before);
 }
 
+/// `BOARD_COMMIT::Push` removes a generator that `RequiresMembers` and has none on every
+/// commit: a board read with a tuning pattern whose members are all missing loses it on its
+/// next edit of any kind,
+/// and an undo puts it back where it was.
+#[test]
+fn an_empty_tuning_pattern_goes_on_the_next_commit() {
+    let dir = scratch("an_empty_tuning_pattern_goes_on_the_next_commit");
+    let path = dir.join(format!("{DEMO}.kicad_pcb"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let pattern = "\t(generated\n\t\t(uuid \"abababab-0000-4000-8000-0000000000aa\")\n\
+                   \t\t(type tuning_pattern)\n\t\t(name \"Tuning Pattern\")\n\
+                   \t\t(layer \"F.Cu\")\n\t\t(members \"abababab-0000-4000-8000-0000000000bb\")\n\t)\n";
+    // Before the first track, so the pattern isn't the board's last item.
+    let at = text.find("\t(segment").unwrap();
+    std::fs::write(&path, format!("{}{pattern}{}", &text[..at], &text[at..])).unwrap();
+    let mut ws = Workspace::new(dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: format!("{DEMO}.kicad_pcb"),
+        },
+    )
+    .unwrap();
+    let id = "abababab-0000-4000-8000-0000000000aa";
+    // `resolveGroups` skips a member the board lacks, so the pattern reads in empty. (One the
+    // file gives no members at all, `parseGENERATOR` drops as a ghost.)
+    assert!(exists(&ws, id), "the reader keeps the tuning pattern");
+    let before = state(&ws);
+
+    // An edit that has nothing to do with the pattern.
+    let (track, _) = first_track(&ws);
+    run(
+        &mut ws,
+        command(json!({"command": "set_properties", "ids": [track], "properties": {"Width": 0.3}})),
+    )
+    .unwrap();
+    assert!(!exists(&ws, id));
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+    redo(&mut ws);
+    assert!(!exists(&ws, id));
+}
+
 #[test]
 fn locked_needs_include_locked() {
     let mut ws = opened("locked_needs_include_locked");

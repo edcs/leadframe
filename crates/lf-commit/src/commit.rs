@@ -316,6 +316,22 @@ impl Commit {
         }
     }
 
+    /// The generators on the board that `RequiresMembers` and have none, in ID order:
+    /// `BOARD_COMMIT::Push` removes them on every commit. Only a tuning pattern requires
+    /// members.
+    pub fn orphaned_generators(board: &Board) -> Vec<ItemId> {
+        let mut ids: Vec<ItemId> = board
+            .items_unordered()
+            .filter(|(_, item)| {
+                matches!(item, BoardItem::Generator(g)
+                    if g.kind == GeneratorKind::TuningPattern && g.members.is_empty())
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
     /// [`Commit::removal_changes`] of `ids` alone.
     fn removal_changes_once(board: &Board, ids: &[ItemId]) -> Result<Vec<Change>, CommitError> {
         if let Some(missing) = ids.iter().find(|id| board.item(id).is_none()) {
