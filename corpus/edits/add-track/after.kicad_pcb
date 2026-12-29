@@ -17450,7 +17450,7 @@
 		(width 0.25)
 		(layer "F.Cu")
 		(net "GND")
-		(uuid "f13ee70d-277d-4635-92e9-d5efdb266ee8")
+		(uuid "481ee33f-7c9b-439d-a2f4-bf358b9ecbfc")
 	)
 	(segment
 		(start 124.46 48.26)

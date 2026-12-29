@@ -1,4 +1,4 @@
-// Ported from KiCad: common/paths.cpp (PATHS::GetUserSettingsPath, PATHS::CalculateUserSettingsPath, PATHS::GetStockDataPath, PATHS::GetStockEDALibraryPath, PATHS::GetStockFootprintsPath, PATHS::GetStockTemplatesPath, PATHS::GetOSXKicadDataDir, PATHS::getWindowsKiCadRoot, getOSXBundleRoot), common/settings/settings_manager.cpp (SETTINGS_MANAGER::GetSettingsVersion), common/settings/common_settings.cpp (the `environment.vars` parameter) @ 717864d
+// Ported from KiCad: common/paths.cpp (PATHS::GetUserSettingsPath, PATHS::CalculateUserSettingsPath, PATHS::GetStockDataPath, PATHS::GetStockEDALibraryPath, PATHS::GetStockFootprintsPath, PATHS::GetStockTemplatesPath, PATHS::GetOSXKicadDataDir, PATHS::getWindowsKiCadRoot, getOSXBundleRoot), common/settings/settings_manager.cpp (SETTINGS_MANAGER::GetSettingsVersion), common/settings/common_settings.cpp (the `environment.vars` parameter) @ e3efa3e
 // Deliberate differences: `data_dir`, `FOOTPRINTS_PIN` and the fetched library's paths are Leadframe's, not KiCad's; the platform's config directory is worked out from `HOME`, `XDG_CONFIG_HOME` and `APPDATA` as `KIPLATFORM::ENV::GetUserConfigPath` does, from a map of variables the caller gives rather than the process; the stock library path (`GetStockEDALibraryPath`) is found from the kicad-cli on `PATH`, or else in the folders KiCad's macOS and Windows installers use, rather than from the running executable, and Linux has no fixed folder in place of the compiled-in `KICAD_LIBRARY_DATA`; only the string values of `environment.vars` are read, as KiCad's loader skips the others.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -211,8 +211,8 @@ pub struct FootprintsPin {
 /// The `kicad-footprints` commit whose `.pretty` folders are the ones installed with the pinned
 /// KiCad package.
 pub const FOOTPRINTS_PIN: FootprintsPin = FootprintsPin {
-    commit: "eccfd9e53926f0d28096f0b80a9e49ecb21f19f5",
-    sha256: "5e4dc1c2ab4ea369850a4c71b6c37e70cae0614dd0ce9347896c53758b240a04",
+    commit: "a2aff252521d9e11c0b157b3d99c910e47f3ccfc",
+    sha256: "2bc09995eb42010be3410b3fae0a68654e7a999944f8072c9989824bae29713f",
 };
 
 /// Leadframe's data directory from a map of variables: `$LEADFRAME_DATA_DIR`, else

@@ -4,7 +4,7 @@
 # the layer filter leaves the vias as they are. The classes are in the project, which the replay
 # reads (`project = true`).
 source = "vendor/kicad/qa/data/pcbnew/issue18878.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 project = true
 new_ids = "none"

@@ -1,4 +1,4 @@
-// Ported from KiCad: common/dsnlexer.cpp @ 717864d
+// Ported from KiCad: common/dsnlexer.cpp @ e3efa3e
 // Deliberate differences: lists nested deeper than `MAX_DEPTH` are a parse error; the lexer builds a node tree directly instead of feeding a per-format parser; parse errors carry 1-based line and column; bytes produced by escapes must form valid UTF-8; the DSN dash, bar and specctra modes are not ported.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

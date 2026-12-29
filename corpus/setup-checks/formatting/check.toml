@@ -1,7 +1,7 @@
 # Text & Graphics > Formatting on the styled empty board, read from the page's text boxes and
 # check boxes.
 source = "corpus/edits/empty-styled.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 
 [[leadframe]]
 command = "set_board_setup"

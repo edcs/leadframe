@@ -4,7 +4,7 @@
 # R21, the paste's anchor, lands at (150, 60). Both sides keep the reference, so the board has
 # two R21s, and the pasted track keeps its net.
 source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 new_ids = "in_order"
 

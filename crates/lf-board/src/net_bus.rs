@@ -1,4 +1,4 @@
-// Ported from KiCad: common/project/net_settings.cpp (NET_SETTINGS::ParseBusVector, NET_SETTINGS::ParseBusGroup, NET_SETTINGS::ForEachBusMember, isSuperSubOverbar, isEscaped), common/string_utils.cpp (EscapeString for CTX_NETNAME, ConvertToNewOverbarNotation) @ 717864d
+// Ported from KiCad: common/project/net_settings.cpp (NET_SETTINGS::ParseBusVector, NET_SETTINGS::ParseBusGroup, NET_SETTINGS::ForEachBusMember, isSuperSubOverbar, isEscaped), common/string_utils.cpp (EscapeString for CTX_NETNAME, ConvertToNewOverbarNotation) @ e3efa3e
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

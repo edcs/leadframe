@@ -5,7 +5,7 @@
 # and the blind via go with their layers; the through via and the F.Cu track stay, and the
 # stackup page spreads the board's thickness over the one dielectric left.
 source = "corpus/edits/stackup-4.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 compare = "project"
 new_ids = "in_order"

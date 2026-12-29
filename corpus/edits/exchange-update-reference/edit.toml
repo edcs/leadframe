@@ -3,7 +3,7 @@
 # reference goes back where the library puts it. The source is exchange-update-all's: R2 has
 # thicker silkscreen lines and its reference moved up.
 source = "corpus/edits/exchange.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 new_ids = "in_order"
 

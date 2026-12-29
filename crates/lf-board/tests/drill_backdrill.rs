@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_cam_backdrill.cpp (PadBackdrillCamOutputs, OffStackPadBackdrillIsSkipped) @ 717864d
+// Ported from KiCad: qa/tests/pcbnew/test_cam_backdrill.cpp (PadBackdrillCamOutputs, OffStackPadBackdrillIsSkipped) @ e3efa3e
 // Deliberate differences: there are no drill file writers, so the cases check the spans and operations the writers are fed: a pad backdrill shares its span with a via's, and a backdrill to a layer the board lacks makes no span. `backdrill_stub_is_the_stackup_depth` is Leadframe's own; KiCad's tests pin no stub length, so its value is worked out by hand from `GetDrillDepth`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

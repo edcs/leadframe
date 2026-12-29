@@ -130,7 +130,7 @@
 			(at 0 0 150)
 			(layer "B.Fab")
 			(hide yes)
-			(uuid "dcbae2f4-0c6f-4c40-a805-1e970899c9a5")
+			(uuid "0a95f195-9652-41b0-8ccd-1bf97df2f44b")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -142,7 +142,7 @@
 			(at 0 0 150)
 			(layer "B.Fab")
 			(hide yes)
-			(uuid "7a741fc7-e6e7-4ac1-b14d-dfa4851e4c86")
+			(uuid "16854f6e-9577-417b-abf9-1e88468796e5")
 			(effects
 				(font
 					(size 1.27 1.27)

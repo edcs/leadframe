@@ -1,6 +1,6 @@
 # A footprint, a track, a rectangle and a zone copied together: the pads keep their nets.
 source = "vendor/kicad/qa/data/pcbnew/issue22316/issue22316.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 compare = "copy"
 new_ids = "none"

@@ -1117,6 +1117,9 @@ path = "vendor/kicad/qa/data/pcbnew/issue2568.kicad_pcb"
 path = "vendor/kicad/qa/data/pcbnew/issue25680.kicad_pcb"
 
 [[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue25889/issue25889.kicad_pcb"
+
+[[bare_board]]
 path = "vendor/kicad/qa/data/pcbnew/issue26055/issue26055.kicad_pcb"
 
 [[bare_board]]

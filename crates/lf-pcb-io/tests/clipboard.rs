@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_clipboard_group.cpp (CopyPasteGroupPreservesMembership, CopyPasteNestedGroupPreservesMembership, CopyPasteLoneFootprintKeepsBody) @ 717864d
+// Ported from KiCad: qa/tests/pcbnew/test_clipboard_group.cpp (CopyPasteGroupPreservesMembership, CopyPasteNestedGroupPreservesMembership, CopyPasteLoneFootprintKeepsBody) @ e3efa3e
 // Deliberate differences: the KiCad tests build the items in memory; these read them from board text. The last test isn't KiCad's: it checks what `SaveSelection` does to the copies (moved to the reference point, unlocked, a lone footprint's pads without nets).
 // SPDX-License-Identifier: GPL-3.0-or-later
 

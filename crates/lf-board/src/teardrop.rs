@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/teardrop/teardrop_parameters.h (TEARDROP_PARAMETERS) @ 717864d
+// Ported from KiCad: pcbnew/teardrop/teardrop_parameters.h (TEARDROP_PARAMETERS) @ e3efa3e
 // Deliberate differences: plain data with the constructor's defaults; the teardrop zone generator is not part of the board model.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

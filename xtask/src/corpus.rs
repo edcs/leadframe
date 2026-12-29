@@ -219,7 +219,10 @@ pub fn check_oracle(root: &Path, record: bool) -> Result<(), String> {
         let pin = lf_library::FOOTPRINTS_PIN;
         let path = oracle::recorded_path(root);
         let text = format!(
-            "{}footprints_commit = \"{}\"\nfootprints_sha256 = \"{}\"\n",
+            "{}# The kicad-footprints commit whose .pretty folders are the ones that package installs, and the\n\
+             # SHA-256 of its GitLab archive. `leadframe libraries fetch` downloads it; `cargo xtask\n\
+             # oracle-check` compares both with FOOTPRINTS_PIN in lf-library.\n\
+             footprints_commit = \"{}\"\nfootprints_sha256 = \"{}\"\n",
             oracle::record_text(&installed),
             pin.commit,
             pin.sha256

@@ -1,4 +1,4 @@
-// Ported from KiCad: none (Leadframe's wgpu renderer; KiCad's OpenGL GAL plays this part); the least line width from common/gal/graphics_abstraction_layer.cpp (GAL::SetMinLineWidth) and common/gal/shaders/kicad_vert.glsl (u_minLinePixelWidth) @ 717864d
+// Ported from KiCad: none (Leadframe's wgpu renderer; KiCad's OpenGL GAL plays this part); the least line width from common/gal/graphics_abstraction_layer.cpp (GAL::SetMinLineWidth) and common/gal/shaders/kicad_vert.glsl (u_minLinePixelWidth) @ e3efa3e
 // Deliberate differences: strokes are widened to a pixel from each vertex's offset to its centre line, without the GAL's rounding of line widths to whole pixels.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

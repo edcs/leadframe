@@ -3,7 +3,7 @@
 # after OK: the panel sorts each list and stores it behind the "use net class" slot, as
 # Leadframe does.
 source = "corpus/edits/empty-styled.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 resave = true
 shows = ["Tracks", "Vias", "Differential Pairs"]
 

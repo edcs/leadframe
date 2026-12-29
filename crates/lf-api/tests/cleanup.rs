@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_tracks_cleaner.cpp (FailedToCleanRegressionTests, TrackCleanerRegressionTests) @ 717864d
+// Ported from KiCad: qa/tests/pcbnew/test_tracks_cleaner.cpp (FailedToCleanRegressionTests, TrackCleanerRegressionTests) @ e3efa3e
 // Deliberate differences: KiCad fills the zones before it cleans; the boards' stored fills are used here, as Leadframe never fills zones. `TrackCleanerRegressionTests` runs the cleaner twice as a dry run and then runs the DRC; here the second run changes the board, and the missing connections are compared before and after it, which is what the DRC check is for.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

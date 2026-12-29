@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/footprint_info_impl.cpp (FOOTPRINT_INFO_IMPL::load, FOOTPRINT_LIST_IMPL::loadFootprints), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FP_CACHE::Load) @ 717864d
+// Ported from KiCad: pcbnew/footprint_info_impl.cpp (FOOTPRINT_INFO_IMPL::load, FOOTPRINT_LIST_IMPL::loadFootprints), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FP_CACHE::Load) @ e3efa3e
 // Deliberate differences: KiCad loads a library when something asks for it and refreshes it when the files' timestamps change; these check the catalog `Libraries::catalog` builds from rows, its refresh when a folder's modification time changes, and the footprint text `footprint_text` reads, with no KiCad counterpart for the last two
 // SPDX-License-Identifier: GPL-3.0-or-later
 

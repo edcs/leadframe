@@ -1639,6 +1639,13 @@ current_format = false
 source = "kicad-qa"
 
 [[board]]
+path = "vendor/kicad/qa/data/pcbnew/issue25889/issue25889.kicad_pcb"
+tier = 1
+version = 20261217
+current_format = true
+source = "kicad-qa"
+
+[[board]]
 path = "vendor/kicad/qa/data/pcbnew/issue25955/issue25955.kicad_pcb"
 tier = 1
 version = 20260206

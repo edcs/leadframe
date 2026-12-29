@@ -91,7 +91,7 @@
 	)
 	(footprint "Resistor_SMD:R_0603_1608Metric"
 		(layer "F.Cu")
-		(uuid "dac1862c-da6f-4453-9bc5-a17c38fb67bf")
+		(uuid "97394a45-96eb-44ef-a944-0e8f91f3fc96")
 		(transform
 			(translate 100 80)
 			(rotate 0)
@@ -103,7 +103,7 @@
 			(at 0 -1.43 0)
 			(unlocked yes)
 			(layer "F.SilkS")
-			(uuid "deafc127-6acf-4e1a-ac5a-17093f2a4b2c")
+			(uuid "3144e981-8e0a-468d-978a-1f3fcb669b95")
 			(effects
 				(font
 					(size 1 1)
@@ -115,7 +115,7 @@
 			(at 0 1.43 0)
 			(unlocked yes)
 			(layer "F.Fab")
-			(uuid "49a4cc17-e1e4-412f-a16d-cb21e51d43a9")
+			(uuid "93047a1b-0995-496c-aaef-aa47311246cb")
 			(effects
 				(font
 					(size 1 1)
@@ -128,7 +128,7 @@
 			(unlocked yes)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "e0424e20-c331-4291-8c7f-b49def89924b")
+			(uuid "240f82d6-ee26-4d5d-bf78-09d50eb07475")
 			(effects
 				(font
 					(size 1 1)
@@ -141,7 +141,7 @@
 			(unlocked yes)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "522411f9-a772-44b1-b517-1f62fcb12782")
+			(uuid "345a7f2a-ec42-4ca1-9d17-ca94c386356e")
 			(effects
 				(font
 					(size 1 1)
@@ -154,7 +154,7 @@
 			(unlocked yes)
 			(layer "F.SilkS")
 			(hide yes)
-			(uuid "789fb2dd-c289-4127-8a13-f1ec436770c9")
+			(uuid "3471ddd4-377b-43b4-b8ad-d91dace1af95")
 			(effects
 				(font
 					(size 1 1)
@@ -172,7 +172,7 @@
 				(type solid)
 			)
 			(layer "F.SilkS")
-			(uuid "1a3c3761-0650-4e8f-aa13-5c42bd7bf820")
+			(uuid "4770dd69-4079-44b9-b00a-f6f7dd9900e3")
 		)
 		(fp_line
 			(start -0.237258 0.5225)
@@ -182,7 +182,7 @@
 				(type solid)
 			)
 			(layer "F.SilkS")
-			(uuid "90ad85fc-dbf9-40f3-aa77-8356ec7c2d27")
+			(uuid "9b399fb0-02e0-4498-8621-6e6a5c094d59")
 		)
 		(fp_rect
 			(start -1.48 -0.73)
@@ -193,7 +193,7 @@
 			)
 			(fill no)
 			(layer "F.CrtYd")
-			(uuid "bdf1df8d-7b54-4e04-8ab6-0f9ba4360f7e")
+			(uuid "1f935631-aeb3-4673-8cf1-4f7e568b2f98")
 		)
 		(fp_rect
 			(start -0.8 -0.4125)
@@ -204,13 +204,13 @@
 			)
 			(fill no)
 			(layer "F.Fab")
-			(uuid "623f403b-edc0-4c09-94fe-02b791c0fb51")
+			(uuid "a4fc8462-4b02-42e4-a87d-3a8d7ef10638")
 		)
 		(fp_text user "${REFERENCE}"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
-			(uuid "e802f6b9-270a-4b8a-87d1-46b78c0560f7")
+			(uuid "e1c250df-856a-4473-ae45-06eca5d24aa6")
 			(effects
 				(font
 					(size 1 1)
@@ -223,14 +223,14 @@
 			(size 0.8 0.95)
 			(layers "F.Cu" "F.Mask" "F.Paste")
 			(roundrect_rratio 0.25)
-			(uuid "a0438334-018d-4ff1-a311-8e6e73360d21")
+			(uuid "47534f7d-c2a1-48f2-8925-4ada7eb83377")
 		)
 		(pad "2" smd roundrect
 			(at 0.825 0)
 			(size 0.8 0.95)
 			(layers "F.Cu" "F.Mask" "F.Paste")
 			(roundrect_rratio 0.25)
-			(uuid "fa84935e-0cb1-408c-aaa0-f576ad9024da")
+			(uuid "5cebc98f-3411-4650-b616-9cbd8c284de2")
 		)
 		(embedded_fonts no)
 		(model "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step"

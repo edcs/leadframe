@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_fp_lib_differ.cpp (IdenticalLibrariesDiffEmpty, FootprintChangesCarryDrawableBBoxes, FootprintElementsFindTheEditedPad, FootprintElementsFindAMovedPolygonCorner, DiffReportsWhilePairingOneFootprintsPads) @ 717864d
+// Ported from KiCad: qa/tests/pcbnew/test_fp_lib_differ.cpp (IdenticalLibrariesDiffEmpty, FootprintChangesCarryDrawableBBoxes, FootprintElementsFindTheEditedPad, FootprintElementsFindAMovedPolygonCorner, DiffReportsWhilePairingOneFootprintsPads) @ e3efa3e
 // Deliberate differences: KiCad's tests run its library differ; these run the same edits through `FootprintNeedsUpdate`, the comparison an update uses, so where the differ lists a change these say whether the footprint needs an update. A footprint moved on the board needs none, and a pad's clearance override needs none either, as `FootprintNeedsUpdate` checks a pad's overrides only when it reports. The differ's JSON, ordering, cancelling and progress cases have no counterpart.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

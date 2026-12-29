@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/common/test_library_tables.cpp (NestedTablesDisabledHidden, the cycle fixtures of ParseFromFile) @ 717864d
+// Ported from KiCad: qa/tests/common/test_library_tables.cpp (NestedTablesDisabledHidden, the cycle fixtures of ParseFromFile) @ e3efa3e
 // Deliberate differences: KiCad's symbol-table fixtures are read as footprint tables by swapping the header word; KiCad checks the nested cases through its library manager, and these check the rows `Libraries::rows` gives; the project-over-global, versioned-variable, first-run, not-loading and settings cases have no KiCad counterpart
 // SPDX-License-Identifier: GPL-3.0-or-later
 

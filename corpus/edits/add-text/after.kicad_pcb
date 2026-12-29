@@ -15891,7 +15891,7 @@
 	(gr_text "HELLO"
 		(at 20 40 0)
 		(layer "F.SilkS")
-		(uuid "3095f93c-448b-42e7-8056-66ef0072553c")
+		(uuid "707817d5-a932-48e6-bbb1-84af44741447")
 		(effects
 			(font
 				(size 1.524 1.524)
