@@ -422,9 +422,11 @@ fn a_schematic_already_there_is_left_alone() {
     );
 }
 
+/// KiCad would write through a dangling link; Leadframe leaves any link alone, as the write
+/// could land outside the workspace (a deliberate difference).
 #[cfg(unix)]
 #[test]
-fn a_schematic_link_is_left_alone() {
+fn a_dangling_schematic_link_is_not_written_through() {
     let (mut ws, dir) = workspace("sch-link");
     std::os::unix::fs::symlink("gone.kicad_sch", dir.join("x.kicad_sch")).unwrap();
     ok(

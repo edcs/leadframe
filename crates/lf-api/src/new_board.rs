@@ -1,5 +1,5 @@
 // Ported from KiCad: kicad/tools/kicad_manager_control.cpp (KICAD_MANAGER_CONTROL::NewProject), kicad/kicad_manager_frame.cpp (KICAD_MANAGER_FRAME::CreateNewProject) @ e3efa3e
-// Deliberate differences: New Project asks for a folder and a project name, and offers templates; here the board's path names both, and the project is always the default template's. The project is written first, then the schematic stub (left alone when a file or link is there already), then the board, as KiCad writes them, but no `.kicad_prl` and no template files are written: Leadframe edits the board. A board or a project already there is refused, where KiCad asks before writing over files and keeps an existing project file (and board) it finds. Only the board's own folder is made, as New Project's `Mkdir` makes it; a deeper missing folder is refused. The copper layer count, which New Project leaves at two, can be set in the same command, as a change after the board is opened.
+// Deliberate differences: New Project asks for a folder and a project name, and offers templates; here the board's path names both, and the project is always the default template's. The project is written first, then the schematic stub, then the board, as KiCad writes them; the stub is left alone when anything is at its path, a link included (KiCad's `FileExists` follows a link, so it writes through a dangling one, which can land outside the workspace), and a stub that can't be written is skipped, as KiCad skips a file it can't open, but no `.kicad_prl` and no template files are written: Leadframe edits the board. A board or a project already there is refused, where KiCad asks before writing over files and keeps an existing project file (and board) it finds. Only the board's own folder is made, as New Project's `Mkdir` makes it; a deeper missing folder is refused. The copper layer count, which New Project leaves at two, can be set in the same command, as a change after the board is opened.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `new_board`: the files KiCad's New Project writes, and the board opened from them.
@@ -102,25 +102,22 @@ fn write_files(place: &NewBoardPlace) -> Result<(), ApiError> {
     written
 }
 
-/// The project, the schematic stub unless a file or link is at its path, then the board. If
-/// one can't be written, what this call wrote is taken away again.
+/// The project, the schematic stub unless something is at its path or it can't be written,
+/// then the board. If the project or the board can't be written, what this call wrote is
+/// taken away again.
 fn write_files_in(project: &Path, schematic: &Path, board: &Path) -> Result<(), ApiError> {
     let name = project
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // Made before anything is written, so a failure leaves no file behind.
+    let uuid = fresh_kiid()?.to_string();
     write_new(project, &ProjectFile::new_project_text(&name))?;
-    // `FileExists` in KiCad: whatever is at the path stays, a link included.
-    let stub_written = if std::fs::symlink_metadata(schematic).is_ok() {
-        false
-    } else {
-        let uuid = fresh_kiid()?.to_string();
-        if let Err(e) = write_new(schematic, &schematic_stub(&uuid)) {
-            let _ = std::fs::remove_file(project);
-            return Err(e);
-        }
-        true
-    };
+    // KiCad's `FileExists` follows links, so a dangling link reads as absent and KiCad writes
+    // through it. Here anything at the path, a link included, stays: writing through a link
+    // can land outside the workspace. KiCad also goes on when the stub can't be opened.
+    let stub_written = std::fs::symlink_metadata(schematic).is_err()
+        && write_new(schematic, &schematic_stub(&uuid)).is_ok();
     write_new(board, &board_stub()).inspect_err(|_| {
         let _ = std::fs::remove_file(project);
         if stub_written {
@@ -145,6 +142,21 @@ fn write_new(path: &Path, text: &str) -> Result<(), ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// KiCad goes on without the stub when it can't open it.
+    #[test]
+    fn an_unwritable_schematic_stub_is_skipped() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp/lf-api-new-board-unit/stub-unwritable");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("no-such-folder").join("x.kicad_sch");
+        write_files_in(&dir.join("x.kicad_pro"), &missing, &dir.join("x.kicad_pcb")).unwrap();
+        assert!(dir.join("x.kicad_pro").is_file());
+        assert!(dir.join("x.kicad_pcb").is_file());
+        assert!(!missing.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A board path that is a folder can't be written, so the board is the step that fails.
     fn failing_board(name: &str) -> std::path::PathBuf {
