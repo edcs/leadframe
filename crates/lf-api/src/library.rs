@@ -355,13 +355,9 @@ impl Document {
         let how = Placing {
             create_nets: false,
             keep_paths: false,
+            lay_out: self.fonts().is_some(),
         };
         let staged = stage_entries(&mut self.board, vec![entry], how, None, frame)?;
-        crate::text_layout::check_layout(
-            &self.board,
-            &staged.changes,
-            self.fonts().map(|f| f.as_ref()),
-        )?;
         Ok(staged.changes)
     }
 
@@ -528,7 +524,9 @@ fn set_reference(board: &mut Board, footprint: &ItemId, reference: &str) {
         if let Some(BoardItem::Field(field)) = board.item_mut(&key)
             && field.id == FieldId::Reference
         {
+            // `SetReference` through `SetText`, which clears the render cache.
             field.text.text.text = reference.to_string();
+            field.text.text.render_cache = None;
             return;
         }
     }

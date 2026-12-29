@@ -120,11 +120,12 @@ pub fn stage_paste(
     board: &mut Board,
     command: &Command,
     frame: &ResolvedFrame,
+    lay_out: bool,
 ) -> Result<StagedPaste, ApiError> {
     // As for `add_items`: a net made for the call is on the board's list while it is staged,
     // and comes off again. The commit adds it.
     let listed = board.nets.len();
-    let staged = stage(board, command, frame);
+    let staged = stage(board, command, frame, lay_out);
     board.nets.truncate(listed);
     staged
 }
@@ -133,6 +134,7 @@ fn stage(
     board: &mut Board,
     command: &Command,
     frame: &ResolvedFrame,
+    lay_out: bool,
 ) -> Result<StagedPaste, ApiError> {
     let Command::Paste {
         text,
@@ -202,6 +204,7 @@ fn stage(
     let how = Placing {
         create_nets: true,
         keep_paths: false,
+        lay_out,
     };
     let staged = stage_entries(board, entries, how, None, frame)?;
     let mut changes = staged.changes;
@@ -391,7 +394,9 @@ fn set_reference(changes: &mut [Change], fp: &ItemId, reference: &str) {
     if let Some(i) = reference_at(changes, &at, fp)
         && let Some(BoardItem::Field(field)) = &mut changes[i].after
     {
+        // `SetReference` through `SetText`, which clears the render cache.
         field.text.text.text = reference.to_string();
+        field.text.text.render_cache = None;
     }
 }
 
@@ -453,6 +458,7 @@ fn reannotate_duplicates(board: &Board, changes: &mut [Change]) {
             used.entry(current.clone()).or_default().push(fp);
             if let Some(BoardItem::Field(f)) = &mut changes[field].after {
                 f.text.text.text = current;
+                f.text.text.render_cache = None;
             }
         }
     }

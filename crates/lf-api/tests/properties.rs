@@ -982,11 +982,19 @@ fn without_a_resolver_outline_edits_are_still_refused() {
     let before = cache_of(&ws, CALIBRI_TEXT);
     for properties in [
         serde_json::json!({"Height": 2.5}),
-        serde_json::json!({"Text": "RELEASE"}),
+        serde_json::json!({"Font": "Liberation Mono"}),
+        serde_json::json!({"Bold": false}),
+        serde_json::json!({"Italic": true}),
+        serde_json::json!({"Orientation": 90}),
+        serde_json::json!({"Mirrored": false}),
+        serde_json::json!({"Horizontal Justification": "Right"}),
+        serde_json::json!({"Text": "RELEASE", "Height": 2.5}),
     ] {
         let e = set(&mut ws, &[CALIBRI_TEXT], properties.clone()).expect_err("the call is refused");
         assert_eq!(e.code, ErrorCode::Unsupported, "{properties}: {e:?}");
-        assert!(e.message.contains("Calibri"), "{properties}: {e:?}");
+        // The message names the font the text would need: the new one for a new font.
+        let face = properties["Font"].as_str().unwrap_or("Calibri");
+        assert!(e.message.contains(face), "{properties}: {e:?}");
         assert!(!e.message.contains("ported"), "{properties}: {e:?}");
     }
     assert_eq!(cache_of(&ws, CALIBRI_TEXT), before);
@@ -998,6 +1006,104 @@ fn without_a_resolver_outline_edits_are_still_refused() {
         serde_json::json!({"Locked": true}),
     )
     .unwrap();
+    // So does a change to the text alone, which went through before Leadframe laid text out:
+    // the text loses its glyphs and is drawn approximately.
+    set(
+        &mut ws,
+        &[CALIBRI_TEXT],
+        serde_json::json!({"Locked": false}),
+    )
+    .unwrap();
+    set(
+        &mut ws,
+        &[CALIBRI_TEXT],
+        serde_json::json!({"Text": "RELEASE"}),
+    )
+    .unwrap();
+    assert_eq!(cache_of(&ws, CALIBRI_TEXT), None);
+}
+
+/// Leadframe's outline-font board with a stand-in glyph cached for each of U7's fields, as a
+/// board saved by KiCad carries them.
+fn outline_board_with_cached_fields() -> String {
+    let src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/text/outline-fonts.kicad_pcb");
+    let text = std::fs::read_to_string(src).unwrap();
+    let footprint = text
+        .find("(footprint \"Leadframe:Outline_Fields\"")
+        .unwrap();
+    let start = footprint
+        + text[footprint..]
+            .find("\t\t(property \"Reference\"")
+            .unwrap();
+    let end = start
+        + text[start..]
+            .find("\t\t(duplicate_pad_numbers_are_jumpers")
+            .unwrap();
+    let cache =
+        "\t\t\t(render_cache \"x\" 0 (polygon (pts (xy 250 42) (xy 251 42) (xy 251 41))))\n";
+    let fields = text[start..end].replace(
+        "\t\t)\n\t\t(property",
+        &format!("{cache}\t\t)\n\t\t(property"),
+    );
+    let fields = format!("{}{cache}\t\t)\n", fields.strip_suffix("\t\t)\n").unwrap());
+    format!("{}{fields}{}", &text[..start], &text[end..])
+}
+
+/// Without a font lookup, a footprint whose fields are in an outline font can still be
+/// renamed, as before Leadframe laid text out: its reference loses its glyphs and is drawn
+/// approximately, and an undo puts them back.
+#[test]
+fn without_a_resolver_a_footprint_with_outline_fields_is_renamed() {
+    let to = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../target/tmp/lf-api-properties/without_a_resolver_a_footprint_with_outline_fields_is_renamed",
+    );
+    let _ = std::fs::remove_dir_all(&to);
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::write(
+        to.join("outline-fonts.kicad_pcb"),
+        outline_board_with_cached_fields(),
+    )
+    .unwrap();
+    let mut ws = Workspace::new(&to);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "outline-fonts.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let field = reference_field(&ws, "U7");
+    let before = cache_of(&ws, &field).expect("read with its cache");
+    set(&mut ws, &["U7"], serde_json::json!({"Reference": "U70"})).unwrap();
+    assert_eq!(
+        value_of(&mut ws, "U70", "Reference").as_deref(),
+        Some("U70")
+    );
+    assert_eq!(cache_of(&ws, &field), None);
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(cache_of(&ws, &field), Some(before));
+}
+
+/// A property given the value the text already has changes nothing: the glyphs stay and
+/// nothing is laid out.
+#[test]
+fn an_outline_font_property_set_to_its_value_changes_nothing() {
+    if !fonts_installed() {
+        return;
+    }
+    let mut ws = opened_copy(
+        "an_outline_font_property_set_to_its_value_changes_nothing",
+        "qa/data/pcbnew",
+        "issue14549",
+    );
+    ws.set_fonts(std::sync::Arc::new(lf_font::SystemFonts::new()));
+    let before = cache_of(&ws, CALIBRI_TEXT);
+    let result = set(&mut ws, &[CALIBRI_TEXT], serde_json::json!({"Bold": true})).unwrap();
+    assert_eq!(result["changed"], serde_json::json!([]), "{result}");
+    assert!(result.get("fonts_used").is_none(), "{result}");
+    assert_eq!(revision(&mut ws), 0);
+    assert_eq!(cache_of(&ws, CALIBRI_TEXT), before);
 }
 
 #[test]

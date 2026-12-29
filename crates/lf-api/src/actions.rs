@@ -1123,6 +1123,7 @@ pub fn stage_duplicate(
     board: &mut Board,
     command: &Command,
     frame: &ResolvedFrame,
+    lay_out: bool,
 ) -> Result<StagedDuplicate, ApiError> {
     let Command::DuplicateItems {
         ids,
@@ -1193,6 +1194,7 @@ pub fn stage_duplicate(
     let how = Placing {
         create_nets: false,
         keep_paths: true,
+        lay_out,
     };
     let staged = stage_entries(board, entries, how, None, frame)?;
     let added: Vec<ItemId> = tops.iter().map(|&at| staged.added[at]).collect();

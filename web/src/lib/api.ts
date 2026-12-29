@@ -18,7 +18,7 @@ export type About = AboutName | {
 export type AboutName = "centre" | "anchor";
 
 /**
- * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (a font not found), `revision_mismatch`.
+ * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.
  */
 export type AddItemsCommand = {
   /**

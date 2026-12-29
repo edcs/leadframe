@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use lf_board::effective_shape::board_net_settings;
 use lf_board::footprint_defaults::ItemStyles;
 use lf_board::net_settings::CompiledNetSettings;
-use lf_board::outline_text::needs_layout;
+use lf_board::outline_text::{needs_layout, text_of};
 use lf_board::padstack::is_back_layer;
 use lf_board::{
     Arc, Board, BoardChild, BoardItem, EdaText, Footprint, GeneratorKind, HorizAlign, ItemId, Kiid,
@@ -229,11 +229,33 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
         )));
     }
     let board = &*cx.board;
+    // Footprints whose place changed: their children's caches were dropped for the new place.
+    let moved: HashSet<ItemId> = cx
+        .work
+        .iter()
+        .filter(|(id, after)| match (board.item(id), after) {
+            (Some(BoardItem::Footprint(old)), BoardItem::Footprint(new)) => {
+                old.transform != new.transform || old.layer != new.layer
+            }
+            _ => false,
+        })
+        .map(|(id, _)| *id)
+        .collect();
     staged.changes = cx
         .work
         .into_iter()
-        .filter_map(|(id, after)| {
+        .filter_map(|(id, mut after)| {
             let before = board.item(&id)?.clone();
+            // A setter given the value the text has clears its cache all the same; nothing
+            // changed, so the glyphs stay.
+            let in_moved = board
+                .index()
+                .listed_by(&id)
+                .iter()
+                .any(|o| moved.contains(o));
+            if !in_moved {
+                keep_unchanged_cache(&before, &mut after);
+            }
             (before != after).then_some(Change {
                 id,
                 before: Some(before),
@@ -739,6 +761,8 @@ fn stage_add(
     let how = Placing {
         create_nets: request.create_nets,
         keep_paths: false,
+        // `add_items` checks the fonts itself, naming a face the server can't find too.
+        lay_out: true,
     };
     stage_entries(board, entries, how, Some(defaults), frame)
 }
@@ -768,6 +792,9 @@ pub(crate) struct Placing {
     pub create_nets: bool,
     /// Keep a footprint's `path`, as `Duplicate` does; a paste clears it.
     pub keep_paths: bool,
+    /// Whether the server has fonts to lay outline-font text out with. Without them, an item
+    /// with outline-font text and no render cache is refused.
+    pub lay_out: bool,
 }
 
 /// The items `entries` stand for, staged off the board: the board is left as it was, but for
@@ -900,6 +927,14 @@ pub(crate) fn stage_entries(
                 return Err(ApiError::unsupported(format!(
                     "{given}: a table cell in an outline font needs its render cache, as \
                      table cells aren't laid out again"
+                )));
+            }
+            if !how.lay_out
+                && let Some(face) = outline_face_without_cache(&item)
+            {
+                return Err(ApiError::unsupported(format!(
+                    "{given}: outline-font text in {face:?} can't be laid out: the server has \
+                     no fonts"
                 )));
             }
             // A key another item holds, as its key or as its UUID, can't be written for a
@@ -1345,5 +1380,33 @@ fn table_cell_without_cache(item: &BoardItem) -> bool {
     match item {
         BoardItem::Table(t) => t.cells.iter().any(|c| needs_layout(&c.text_box.text)),
         _ => false,
+    }
+}
+
+/// The face of the outline-font text without a render cache that `item` holds, if any: text a
+/// commit would lay out.
+fn outline_face_without_cache(item: &BoardItem) -> Option<String> {
+    text_of(item)
+        .filter(|t| needs_layout(t))
+        .map(|t| t.attributes.font_name.clone())
+}
+
+/// Gives `after` the render cache of `before` when its text lost it and nothing else in the
+/// text changed.
+fn keep_unchanged_cache(before: &BoardItem, after: &mut BoardItem) {
+    let Some(old) = text_of(before) else {
+        return;
+    };
+    let cache = old.render_cache.clone();
+    let same = text_of(after).is_some_and(|new| {
+        new.render_cache.is_none()
+            && cache.is_some()
+            && new.text == old.text
+            && new.attributes == old.attributes
+            && new.pos == old.pos
+            && new.visible == old.visible
+    });
+    if same && let Some(new) = lf_board::outline_text::text_of_mut(after) {
+        new.render_cache = cache;
     }
 }

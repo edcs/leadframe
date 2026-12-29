@@ -477,3 +477,111 @@ fn two_zones_of_one_name_in_one_paste_get_unique_names() {
     names.sort();
     assert_eq!(names, ["Pour", "Pour_1"]);
 }
+
+const OUTLINE: &str = "outline-fonts.kicad_pcb";
+
+fn fonts_installed() -> bool {
+    if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+        eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+        return false;
+    }
+    true
+}
+
+/// A copy of Leadframe's outline-font board, opened, with the system's fonts if `fonts`.
+fn outline_workspace(name: &str, fonts: bool) -> Workspace {
+    let dir = scratch(name);
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/text")
+        .join(OUTLINE);
+    std::fs::copy(src, dir.join(OUTLINE)).unwrap();
+    let mut ws = Workspace::new(dir);
+    if fonts {
+        ws.set_fonts(std::sync::Arc::new(lf_font::SystemFonts::new()));
+    }
+    run(
+        &mut ws,
+        None,
+        json!({"command": "open_board", "path": OUTLINE}),
+    )
+    .unwrap();
+    ws
+}
+
+/// The Reference field of footprint `fp`, with its cache.
+fn reference_field(board: &Board, fp: &ItemId) -> (ItemId, lf_board::Field) {
+    let Some(BoardItem::Footprint(footprint)) = board.item(fp) else {
+        panic!("{fp} isn't a footprint");
+    };
+    footprint
+        .fields
+        .iter()
+        .find_map(|f| match board.item(f) {
+            Some(BoardItem::Field(field)) if field.name() == "Reference" => {
+                Some((*f, (**field).clone()))
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// The cache `GetRenderCache` gives item `id` in the font the system's lookup finds.
+fn laid_out(board: &Board, id: &ItemId) -> lf_board::RenderCache {
+    use lf_board::FontResolver;
+    let owners = lf_board::outline_text::footprint_owners(board);
+    let placement =
+        lf_board::text_placement(board.item(id).unwrap(), owners.get(id).copied()).unwrap();
+    let a = &placement.text.attributes;
+    let font = lf_font::SystemFonts::new()
+        .resolve(&a.font_name, a.bold, a.italic, &board.embedded_files)
+        .unwrap();
+    let resolved = placement.resolved_text(board, &Default::default());
+    placement.layout(&resolved, font.as_ref())
+}
+
+/// A pasted footprint whose reference is taken gets the next one (`ReannotateDuplicates`,
+/// through `SetText`), and its outline-font reference is laid out in the new text, not kept
+/// in the glyphs the clipboard text cached for the old one, as KiCad's clipboard text does.
+#[test]
+fn a_pasted_outline_font_reference_is_laid_out_again() {
+    if !fonts_installed() {
+        return;
+    }
+    let mut ws = outline_workspace("outline-paste", true);
+    let mut text = copy(&mut ws, OUTLINE, &["U7"]);
+    let reference = text.find("(property \"Reference\" \"U7\"").unwrap();
+    let effects = reference + text[reference..].find("(effects").unwrap();
+    text.insert_str(
+        effects,
+        "(render_cache \"U7\" 0 (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))) ",
+    );
+    let result = run(
+        &mut ws,
+        Some(OUTLINE),
+        json!({"command": "paste", "text": text, "x": 150, "y": 60}),
+    )
+    .unwrap();
+    let board = demo(&ws);
+    let fp = added(&result)[0];
+    let (id, field) = reference_field(board, &fp);
+    assert_eq!(field.text.text.text, "U8");
+    let cache = field.text.text.render_cache.expect("laid out");
+    assert_eq!(cache.text, "U8");
+    assert_eq!(cache, laid_out(board, &id));
+}
+
+/// Without fonts, pasted outline-font text is refused, as it was before Leadframe laid text
+/// out: clipboard text carries no glyphs, and the server can't lay them out.
+#[test]
+fn without_fonts_pasted_outline_font_text_is_refused() {
+    let mut ws = outline_workspace("outline-paste-no-fonts", false);
+    let text = copy(&mut ws, OUTLINE, &["U7"]);
+    let e = run(
+        &mut ws,
+        Some(OUTLINE),
+        json!({"command": "paste", "text": text, "x": 150, "y": 60}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
+    assert!(e.message.contains("Lato"), "{e:?}");
+}

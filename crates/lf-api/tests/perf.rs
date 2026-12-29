@@ -8,11 +8,12 @@
 //! on this board. Setting one property of one item must take a median of under 50 ms, and adding
 //! one track through `add_items`, deleting one through `delete_items`, and deleting one pad and
 //! undoing that, under 5 ms, also for a pad of U1, the board's largest footprint with 2104
-//! pads. Turning U1 must take
-//! a median of under 50 ms, as must changing the text of an outline-font text on the Jetson AGX
-//! Thor baseboard, laid out again in its font, and building a freshly read board's indices under 200 ms. A search
-//! of KiCad's stock footprint library, once it is read, must take a median of under 100 ms. Run
-//! them with `cargo test --release -p lf-api --test perf -- --ignored`.
+//! pads. Turning U1 must take a median of under 50 ms, as must changing the text of an
+//! outline-font text on the Jetson AGX Thor baseboard, laid out again in its font (with
+//! `LEADFRAME_REQUIRE_FONTS` set, as it needs Lato), and building a freshly read board's indices
+//! under 200 ms. A search of KiCad's stock footprint library, once it is read, must take a
+//! median of under 100 ms. Run them with `cargo test --release -p lf-api --test perf --
+//! --ignored`.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -481,6 +482,10 @@ fn set_orientation_large_footprint_vcu118() {
 #[test]
 #[ignore = "a timing test: run it in a release build"]
 fn set_properties_text_on_an_outline_font_item() {
+    if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+        eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+        return;
+    }
     const JETSON: &str = "jetson-agx-thor-baseboard";
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-api/perf-outline-text");

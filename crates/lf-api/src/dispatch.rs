@@ -673,9 +673,9 @@ impl Document {
                 Ok((to_json(&mutation)?, set))
             }
             command @ Command::DuplicateItems { .. } => {
+                let has_fonts = self.fonts().is_some();
                 let StagedDuplicate { changes, added } =
-                    stage_duplicate(&mut self.board, &command, &at.resolved)?;
-                check_layout(&self.board, &changes, self.fonts().map(|f| f.as_ref()))?;
+                    stage_duplicate(&mut self.board, &command, &at.resolved, has_fonts)?;
                 let (mutation, set) =
                     self.commit("duplicate_items", changes, Vec::new(), origin, &at)?;
                 let result = DuplicateItemsResult {
@@ -695,12 +695,12 @@ impl Document {
                 Ok((to_json(&result)?, None))
             }
             command @ Command::Paste { .. } => {
+                let has_fonts = self.fonts().is_some();
                 let StagedPaste {
                     changes,
                     nets_added,
                     added,
-                } = stage_paste(&mut self.board, &command, &at.resolved)?;
-                check_layout(&self.board, &changes, self.fonts().map(|f| f.as_ref()))?;
+                } = stage_paste(&mut self.board, &command, &at.resolved, has_fonts)?;
                 let (mutation, set) = self.commit("paste", changes, nets_added, origin, &at)?;
                 let nets_added = match &set {
                     Some(_) => self
@@ -1263,9 +1263,12 @@ impl Document {
             commit = commit.with_setup(staged);
         }
         let fonts = self.fonts().cloned();
-        let variables = fonts
-            .as_ref()
-            .map(|_| crate::document::index_settings(self.project_view.as_ref()).1);
+        let variables = fonts.as_ref().map(|_| {
+            self.project_view
+                .as_ref()
+                .map(|p| p.text_variables.clone())
+                .unwrap_or_default()
+        });
         let mut fonts_used = BTreeMap::new();
         let Document {
             history,
@@ -1710,18 +1713,16 @@ impl Document {
                 None => Err(ApiError::internal("delete_items has no request")),
             },
             Command::DuplicateItems { .. } => {
-                stage_duplicate(&mut self.board, command, &at.resolved).and_then(|s| {
-                    check_layout(&self.board, &s.changes, self.fonts().map(|f| f.as_ref()))?;
-                    Ok((s.changes, Vec::new()))
-                })
+                let has_fonts = self.fonts().is_some();
+                stage_duplicate(&mut self.board, command, &at.resolved, has_fonts)
+                    .map(|s| (s.changes, Vec::new()))
             }
             Command::GroupItems { .. } => stage_group_items(&self.board, command, &at.resolved)
                 .map(|s| (s.changes, Vec::new())),
             Command::Paste { .. } => {
-                stage_paste(&mut self.board, command, &at.resolved).and_then(|s| {
-                    check_layout(&self.board, &s.changes, self.fonts().map(|f| f.as_ref()))?;
-                    Ok((s.changes, s.nets_added))
-                })
+                let has_fonts = self.fonts().is_some();
+                stage_paste(&mut self.board, command, &at.resolved, has_fonts)
+                    .map(|s| (s.changes, s.nets_added))
             }
             Command::PlaceFootprint { .. } => self
                 .stage_place_footprint(command, &at.resolved)
