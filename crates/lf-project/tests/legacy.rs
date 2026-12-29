@@ -255,3 +255,27 @@ fn a_file_that_isnt_utf8_reads_as_latin1() {
     let config = LegacyConfig::parse_bytes(b"[text_variables]\n1=N:caf\xe9\n");
     assert_eq!(config.get("/text_variables", "1"), Some("N:caf\u{e9}"));
 }
+
+const LF_PRO: &str = "update=22/05/2015 07:44:53\n[pcbnew]\nMinTrackWidth=0.3\nTrackWidth1=0.25\n\
+                      ViaDrill1=0.4\n[general]\nTextVar=\"a b\"\n";
+
+/// A `.pro` KiCad 5 wrote on Windows has CRLF line endings.
+#[test]
+fn crlf_line_endings_read_as_lf_does() {
+    let crlf = LF_PRO.replace('\n', "\r\n");
+    assert_eq!(migrated(&crlf).settings(), migrated(LF_PRO).settings());
+    let config = LegacyConfig::parse_bytes(crlf.as_bytes());
+    assert_eq!(config.get("/pcbnew", "MinTrackWidth"), Some("0.3"));
+    assert_eq!(config.get("/general", "TextVar"), Some("a b"));
+}
+
+#[test]
+fn a_utf8_byte_order_mark_reads_as_none_does() {
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(LF_PRO.as_bytes());
+    let config = LegacyConfig::parse_bytes(&bytes);
+    let mut with_bom = ProjectFile::new("board.kicad_pro");
+    with_bom.migrate_from_legacy(&config);
+    assert_eq!(with_bom.settings(), migrated(LF_PRO).settings());
+    assert_eq!(config.get("", "update"), Some("22/05/2015 07:44:53"));
+}
