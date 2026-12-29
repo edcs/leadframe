@@ -1,14 +1,13 @@
-// Ported from KiCad: common/font/stroke_font.cpp (STROKE_FONT::loadNewStrokeFont, GetInterline, GetTextAsGlyphs), common/font/glyph.cpp (STROKE_GLYPH::Transform), common/font/font.cpp (FONT::Draw, getLinePositions, drawMarkup, drawSingleLineText, boundingBoxSingleLine, StringBoundaryLimits), include/font/font.h (ITALIC_TILT), include/font/font_metrics.h (METRICS), include/font/stroke_font.h (the super and subscript constants), common/newstroke_font.cpp (the glyph table, through `cargo xtask gen-font`), pcbnew/pcb_painter.cpp (PCB_PAINTER::strokeText) @ e3efa3e
-// Deliberate differences: the glyph table is the strings of newstroke_font.cpp in a binary file, decoded when a glyph is first used rather than all at once at start-up; glyphs below U+0100 are kept after decoding. A glyph's strokes are `(f64, f64)` polylines and a text's strokes come back as polylines, because the GAL draws them as doubles; `stroke_text` rounds them to the nearest nanometre. Underline and hover are left out, as a board file can't set them. The text's angle is an argument instead of the attributes' `angle`, so a caller can pass a footprint field's draw rotation. `stroke_polylines` includes the half-pen shift `PCB_PAINTER::strokeText` applies before it calls `FONT::Draw`; `draw_polylines` leaves it out, as the plotter and `TransformTextToPolySet` do. Outline fonts aren't loaded: a text in one with no stored glyph cache falls back to this font.
+// Ported from KiCad: common/font/stroke_font.cpp (STROKE_FONT::loadNewStrokeFont, GetInterline, GetTextAsGlyphs), common/font/glyph.cpp (STROKE_GLYPH::Transform), common/font/font.cpp (FONT::Draw, getLinePositions, drawMarkup, drawSingleLineText, boundingBoxSingleLine, StringBoundaryLimits, LinebreakText), common/font/outline_font.cpp (OUTLINE_FONT::GetLinesAsGlyphs), include/font/font.h (ITALIC_TILT), include/font/font_metrics.h (METRICS), include/font/stroke_font.h (the super and subscript constants), common/newstroke_font.cpp (the glyph table, through `cargo xtask gen-font`), pcbnew/pcb_painter.cpp (PCB_PAINTER::strokeText) @ e3efa3e
+// Deliberate differences: the glyph table is the strings of newstroke_font.cpp in a binary file, decoded when a glyph is first used rather than all at once at start-up; glyphs below U+0100 are kept after decoding. A glyph's strokes are `(f64, f64)` polylines and a text's strokes come back as polylines, because the GAL draws them as doubles; `stroke_text` rounds them to the nearest nanometre. Underline and hover are left out, as a board file can't set them. The text's angle is an argument instead of the attributes' `angle`, so a caller can pass a footprint field's draw rotation. `stroke_polylines` includes the half-pen shift `PCB_PAINTER::strokeText` applies before it calls `FONT::Draw`; `draw_polylines` leaves it out, as the plotter and `TransformTextToPolySet` do. The layout of lines and markup is generic over `OutlineFont`, with this font as one implementation; KiCad's `FONT` is a class hierarchy. `drawMarkup` hands a font's `add_bar` the overbar where KiCad pushes a `STROKE_GLYPH`, so an outline font can add the bar as the oval polygon it is saved as.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! KiCad's stroke font and the layout of text drawn with it.
+//! KiCad's stroke font, and the layout of lines and markup shared by every font.
 //!
-//! Text is drawn with the stroke font in two cases: its font is the default one, or it names
-//! an outline font but the board has no cached glyph outlines for it (`render_cache`). KiCad
-//! would draw the second kind with the named font from the system; Leadframe has no outline
-//! fonts, so it uses the stroke font instead, and the lines come out at the stroke font's
-//! widths.
+//! Lines, alignment, subscript, superscript and overbars are laid out the same way whatever
+//! the font (`FONT::getLinePositions` and `drawMarkup`); only the stroke font adds its fudge
+//! to match KiCad 6.0. The functions named `..._in` and [`lines_as_glyphs`] take any
+//! [`OutlineFont`]; the others use [`StrokeFont`].
 //!
 //! A glyph table entry is a run of two-character pairs (offsets from `R`): the glyph's left
 //! and right edges, then its points, with `" R"` lifting the pen. Coordinates are 1/21 of the
@@ -20,7 +19,7 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use crate::TextAttributes;
-use crate::eda_text::{HorizAlign, VertAlign};
+use crate::eda_text::{HorizAlign, OutlineFont, VertAlign};
 use lf_geom::{EdaAngle, Vector2I, ki_round, rotate_point_f64};
 
 use markup::{Kind, Node};
@@ -244,6 +243,21 @@ struct Placement {
     angle: EdaAngle,
     mirror: bool,
     origin: Vector2I,
+    /// The pen width an overbar is drawn with (`GetTextThickness`).
+    thickness: i32,
+}
+
+impl Placement {
+    /// Upright and unmirrored about the origin, as text is measured.
+    fn measuring(size: Vector2I) -> Placement {
+        Placement {
+            size,
+            angle: EdaAngle::ANGLE_0,
+            mirror: false,
+            origin: Vector2I::default(),
+            thickness: 0,
+        }
+    }
 }
 
 /// A bounding box as `[x_min, y_min, x_max, y_max]`, or `None` before anything is in it, as
@@ -266,7 +280,7 @@ pub fn merge_bounds(bounds: &mut Bounds, other: [i32; 4]) {
 /// `STROKE_FONT::GetTextAsGlyphs`: lays a run out from `position` and returns where the next
 /// run starts. With `out` set, the glyph strokes are added to it; with `bbox` set, the run's
 /// box is merged into it.
-fn text_as_glyphs(
+fn stroke_text_as_glyphs(
     text: &str,
     at: &Placement,
     position: Vector2I,
@@ -363,14 +377,76 @@ fn text_as_glyphs(
     Vector2I::new(cursor.x, position.y)
 }
 
-/// `drawMarkup` (the free function of `font.cpp`): draws a node and its children, returning
-/// where the next text starts.
-fn draw_markup(
+/// KiCad's stroke font as an [`OutlineFont`], so the layout that is generic over fonts
+/// (`drawMarkup`, `getLinePositions`) draws with it as it does with an outline font. Its glyphs
+/// are polylines.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StrokeFont;
+
+impl OutlineFont for StrokeFont {
+    type Glyphs = Strokes;
+
+    fn text_as_glyphs(
+        &self,
+        run: &str,
+        size: Vector2I,
+        position: Vector2I,
+        angle: EdaAngle,
+        mirror: bool,
+        origin: Vector2I,
+        style: u32,
+        out: Option<&mut Strokes>,
+        bbox: Option<&mut Bounds>,
+    ) -> Vector2I {
+        let at = Placement {
+            size,
+            angle,
+            mirror,
+            origin,
+            thickness: 0,
+        };
+        stroke_text_as_glyphs(run, &at, position, style, out, bbox)
+    }
+
+    /// The bar as a `STROKE_GLYPH` of two points, transformed with no scale, offset or tilt.
+    fn add_bar(
+        &self,
+        start: (f64, f64),
+        end: (f64, f64),
+        _thickness: i32,
+        angle: EdaAngle,
+        mirror: bool,
+        origin: Vector2I,
+        out: &mut Strokes,
+    ) {
+        out.push(vec![
+            place_point(start, angle, mirror, origin),
+            place_point(end, angle, mirror, origin),
+        ]);
+    }
+
+    fn is_stroke(&self) -> bool {
+        true
+    }
+
+    fn interline(&self, glyph_height: f64, line_spacing: f64) -> i32 {
+        (interline(glyph_height) * line_spacing) as i32
+    }
+
+    fn name(&self) -> &str {
+        "KiCad Font"
+    }
+}
+
+/// `drawMarkup` (the free function of `font.cpp`): draws a node and its children in `font`,
+/// returning where the next text starts.
+fn draw_markup<F: OutlineFont + ?Sized>(
+    font: &F,
     node: &Node,
     position: Vector2I,
     at: &Placement,
     style: u32,
-    mut out: Option<&mut Strokes>,
+    mut out: Option<&mut F::Glyphs>,
     mut bbox: Option<&mut Bounds>,
 ) -> Vector2I {
     let mut next = position;
@@ -384,10 +460,13 @@ fn draw_markup(
         }
         overbar = node.kind == Kind::Overbar;
         if node.has_content() {
-            next = text_as_glyphs(
+            next = font.text_as_glyphs(
                 &node.text,
-                at,
+                at.size,
                 next,
+                at.angle,
+                at.mirror,
+                at.origin,
                 style,
                 out.as_deref_mut(),
                 bbox.as_deref_mut(),
@@ -396,6 +475,7 @@ fn draw_markup(
     }
     for child in &node.children {
         next = draw_markup(
+            font,
             child,
             next,
             at,
@@ -410,31 +490,30 @@ fn draw_markup(
         let offset = f64::from(at.size.y) * OVERBAR_HEIGHT;
         let start = (f64::from(position.x) + trim, f64::from(position.y) - offset);
         let end = (f64::from(next.x) - trim, f64::from(next.y) - offset);
-        let bar = Glyph {
-            strokes: vec![vec![start, end]],
-            width: 0.0,
-            bbox: [0.0; 4],
-        };
-        let xf = GlyphXform {
-            size: (1.0, 1.0),
-            offset: Vector2I::default(),
-            tilt: 0.0,
-        };
-        transform_glyph(&bar, &xf, at, out);
+        font.add_bar(
+            start,
+            end,
+            at.thickness,
+            at.angle,
+            at.mirror,
+            at.origin,
+            out,
+        );
     }
     next
 }
 
 /// `FONT::drawMarkup` for a line: parses it and draws it.
-fn draw_line(
+fn draw_line<F: OutlineFont + ?Sized>(
+    font: &F,
     line: &str,
     position: Vector2I,
     at: &Placement,
     style: u32,
-    out: Option<&mut Strokes>,
+    out: Option<&mut F::Glyphs>,
 ) -> Vector2I {
     let root = markup::parse(line);
-    draw_markup(&root, position, at, style, out, None)
+    draw_markup(font, &root, position, at, style, out, None)
 }
 
 /// `wxStringSplit( text, lines, '\n' )`: each `\n` ends a line, and a last line with nothing
@@ -447,18 +526,20 @@ fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-/// `FONT::getLinePositions`: where each line of a text starts, and what the lines measure.
-fn line_positions(lines: &[&str], position: Vector2I, attrs: &TextAttributes) -> Vec<Vector2I> {
+/// `FONT::getLinePositions`: where each line of a text starts in `font`, and what the lines
+/// measure. The stroke font's fudge to match 6.0 is applied only when `font` is the stroke
+/// font.
+fn line_positions<F: OutlineFont + ?Sized>(
+    font: &F,
+    lines: &[&str],
+    position: Vector2I,
+    attrs: &TextAttributes,
+) -> Vec<Vector2I> {
     let size = attrs.size;
-    let at = Placement {
-        size,
-        angle: EdaAngle::ANGLE_0,
-        mirror: false,
-        origin: Vector2I::default(),
-    };
+    let at = Placement::measuring(size);
     let style = if attrs.italic { STYLE_ITALIC } else { 0 };
     // `int interline = GetInterline( ... ) * lineSpacing`.
-    let line_pitch = (interline(f64::from(size.y)) * attrs.line_spacing) as i32;
+    let line_pitch = font.interline(f64::from(size.y), attrs.line_spacing);
     let mut extents = Vec::with_capacity(lines.len());
     let mut height: i32 = 0;
     for (i, line) in lines.iter().enumerate() {
@@ -466,7 +547,7 @@ fn line_positions(lines: &[&str], position: Vector2I, attrs: &TextAttributes) ->
             position.x,
             position.y.wrapping_add((i as i32).wrapping_mul(line_pitch)),
         );
-        let end = draw_line(line, pos, &at, style, None);
+        let end = draw_line(font, line, pos, &at, style, None);
         extents.push(end - pos);
         height = if i == 0 {
             // 1.17 is a fudge to match 6.0 positioning.
@@ -477,9 +558,11 @@ fn line_positions(lines: &[&str], position: Vector2I, attrs: &TextAttributes) ->
     }
 
     let mut offset = Vector2I::new(0, size.y);
-    // The stroke font's fudge factors to match 6.0 positioning.
-    offset.x = (f64::from(offset.x) + f64::from(attrs.stroke_width) / 1.52) as i32;
-    offset.y = (f64::from(offset.y) - f64::from(attrs.stroke_width) * 0.052) as i32;
+    if font.is_stroke() {
+        // The stroke font's fudge factors to match 6.0 positioning.
+        offset.x = (f64::from(offset.x) + f64::from(attrs.stroke_width) / 1.52) as i32;
+        offset.y = (f64::from(offset.y) - f64::from(attrs.stroke_width) * 0.052) as i32;
+    }
 
     match attrs.v_align {
         VertAlign::Top => {}
@@ -501,6 +584,33 @@ fn line_positions(lines: &[&str], position: Vector2I, attrs: &TextAttributes) ->
         positions.push(position + line_offset);
     }
     positions
+}
+
+/// `OUTLINE_FONT::GetLinesAsGlyphs`, for any font: every line of `text` laid out in `font`
+/// from `pos` with the attributes' size, justification, line spacing, italic and mirroring,
+/// turned by `angle` about `pos`, its glyphs added to `out`. An overbar is drawn
+/// `attrs.stroke_width` wide. The attributes' own `angle` isn't used.
+pub fn lines_as_glyphs<F: OutlineFont + ?Sized>(
+    font: &F,
+    text: &str,
+    attrs: &TextAttributes,
+    pos: Vector2I,
+    angle: EdaAngle,
+    out: &mut F::Glyphs,
+) {
+    let lines = split_lines(text);
+    let positions = line_positions(font, &lines, pos, attrs);
+    let at = Placement {
+        size: attrs.size,
+        angle,
+        mirror: attrs.mirrored,
+        origin: pos,
+        thickness: attrs.stroke_width,
+    };
+    let style = if attrs.italic { STYLE_ITALIC } else { 0 };
+    for (line, line_pos) in lines.iter().zip(positions) {
+        draw_line(font, line, line_pos, &at, style, Some(&mut *out));
+    }
 }
 
 /// `FONT::Draw` as `PCB_PAINTER::strokeText` calls it: the strokes of `text` anchored at `pos`
@@ -540,19 +650,8 @@ pub fn draw_polylines(
     if text.is_empty() {
         return Vec::new();
     }
-    let lines = split_lines(text);
-    let positions = line_positions(&lines, pos, attrs);
-    let at = Placement {
-        size: attrs.size,
-        angle,
-        mirror: attrs.mirrored,
-        origin: pos,
-    };
-    let style = if attrs.italic { STYLE_ITALIC } else { 0 };
     let mut out = Vec::new();
-    for (line, line_pos) in lines.iter().zip(positions) {
-        draw_line(line, line_pos, &at, style, Some(&mut out));
-    }
+    lines_as_glyphs(&StrokeFont, text, attrs, pos, angle, &mut out);
     // A single point draws nothing in the GAL.
     out.retain(|s| s.len() >= 2);
     out
@@ -581,16 +680,25 @@ pub fn string_boundary_limits(
     thickness: i32,
     italic: bool,
 ) -> Vector2I {
-    let at = Placement {
-        size,
-        angle: EdaAngle::ANGLE_0,
-        mirror: false,
-        origin: Vector2I::default(),
-    };
+    string_boundary_limits_in(&StrokeFont, text, size, thickness, italic)
+}
+
+/// `FONT::StringBoundaryLimits` in any font: the size of a line's box, laid out at the
+/// origin. Only the stroke font's box grows by one and a half pen widths; an outline font
+/// has its thickness built in.
+pub fn string_boundary_limits_in<F: OutlineFont + ?Sized>(
+    font: &F,
+    text: &str,
+    size: Vector2I,
+    thickness: i32,
+    italic: bool,
+) -> Vector2I {
+    let at = Placement::measuring(size);
     let style = if italic { STYLE_ITALIC } else { 0 };
     let mut bbox: Bounds = None;
     let root = markup::parse(text);
     draw_markup(
+        font,
         &root,
         Vector2I::default(),
         &at,
@@ -600,7 +708,11 @@ pub fn string_boundary_limits(
     );
     let [x0, y0, x1, y1] = bbox.unwrap_or([0; 4]);
     // `BOX2I::Inflate( KiROUND( aThickness * 1.5 ) )` grows each side.
-    let grow = ki_round(f64::from(thickness) * 1.5);
+    let grow = if font.is_stroke() {
+        ki_round(f64::from(thickness) * 1.5)
+    } else {
+        0
+    };
     Vector2I::new(
         x1.wrapping_sub(x0).wrapping_add(grow.wrapping_mul(2)),
         y1.wrapping_sub(y0).wrapping_add(grow.wrapping_mul(2)),
@@ -624,21 +736,27 @@ fn tokens_keeping_spaces(text: &str) -> Vec<String> {
     tokens
 }
 
-/// The width a run draws to: `GetTextAsGlyphs( ... ).x` from the origin.
-fn run_width(text: &str, size: Vector2I, style: u32) -> i32 {
-    let at = Placement {
+/// The width a run draws to in `font`: `GetTextAsGlyphs( ... ).x` from the origin.
+fn run_width<F: OutlineFont + ?Sized>(font: &F, text: &str, size: Vector2I, style: u32) -> i32 {
+    font.text_as_glyphs(
+        text,
         size,
-        angle: EdaAngle::ANGLE_0,
-        mirror: false,
-        origin: Vector2I::default(),
-    };
-    text_as_glyphs(text, &at, Vector2I::default(), style, None, None).x
+        Vector2I::default(),
+        EdaAngle::ANGLE_0,
+        false,
+        Vector2I::default(),
+        style,
+        None,
+        None,
+    )
+    .x
 }
 
 /// `wordbreakMarkup` (the free function of `font.cpp`): breaks marked-up text into "words": a
 /// run of markup (subscript, superscript or overbar) is one, and plain text splits after each
 /// space.
-fn wordbreak_markup(
+fn wordbreak_markup<F: OutlineFont + ?Sized>(
+    font: &F,
     words: &mut Vec<(String, i32)>,
     node: &Node,
     size: Vector2I,
@@ -667,12 +785,12 @@ fn wordbreak_markup(
             let mut word = format!("{escape}{{");
             let mut width = 0;
             if node.has_content() {
-                width += run_width(&node.text, size, style);
+                width += run_width(font, &node.text, size, style);
                 word.push_str(&node.text);
             }
             let mut child_words = Vec::new();
             for child in &node.children {
-                wordbreak_markup(&mut child_words, child, size, style, true);
+                wordbreak_markup(font, &mut child_words, child, size, style, true);
             }
             for (w, cw) in child_words {
                 word.push_str(&w);
@@ -684,11 +802,12 @@ fn wordbreak_markup(
         } else if inside_markup {
             // Inside markup the content is kept as it is: the tokenizer would collapse the
             // spaces of something like `~{     }`.
-            words.push((node.text.clone(), run_width(&node.text, size, style)));
+            words.push((node.text.clone(), run_width(font, &node.text, size, style)));
         } else {
             for word in tokens_keeping_spaces(&node.text) {
                 let trimmed = word.trim_end();
                 let w = run_width(
+                    font,
                     if trimmed.is_empty() { &word } else { trimmed },
                     size,
                     style,
@@ -698,12 +817,12 @@ fn wordbreak_markup(
         }
     }
     for child in &node.children {
-        wordbreak_markup(words, child, size, style, inside_markup);
+        wordbreak_markup(font, words, child, size, style, inside_markup);
     }
 }
 
-/// `FONT::LinebreakText`: puts line breaks into `text` so that each line fits `column_width`
-/// (less the pen `thickness`), breaking after spaces.
+/// `FONT::LinebreakText` in the stroke font: puts line breaks into `text` so that each line
+/// fits `column_width` (less the pen `thickness`), breaking after spaces.
 pub fn linebreak_text(
     text: &str,
     column_width: i32,
@@ -711,8 +830,20 @@ pub fn linebreak_text(
     thickness: i32,
     italic: bool,
 ) -> String {
+    linebreak_text_in(&StrokeFont, text, column_width, size, thickness, italic)
+}
+
+/// `FONT::LinebreakText` in any font: see [`linebreak_text`].
+pub fn linebreak_text_in<F: OutlineFont + ?Sized>(
+    font: &F,
+    text: &str,
+    column_width: i32,
+    size: Vector2I,
+    thickness: i32,
+    italic: bool,
+) -> String {
     let style = if italic { STYLE_ITALIC } else { 0 };
-    let space_width = run_width(" ", size, style);
+    let space_width = run_width(font, " ", size, style);
     let lines: Vec<&str> = {
         // `wxStringSplit` again: no line for what follows a last newline.
         split_lines(text)
@@ -720,7 +851,14 @@ pub fn linebreak_text(
     let mut out = String::new();
     for (ii, line) in lines.iter().enumerate() {
         let mut markup_words: Vec<(String, i32)> = Vec::new();
-        wordbreak_markup(&mut markup_words, &markup::parse(line), size, style, false);
+        wordbreak_markup(
+            font,
+            &mut markup_words,
+            &markup::parse(line),
+            size,
+            style,
+            false,
+        );
         let mut words: Vec<(String, i32)> = Vec::new();
         for (run, run_w) in markup_words {
             match words.last_mut() {
@@ -773,4 +911,187 @@ pub fn linebreak_text(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf_geom::{ShapeLineChain, ShapePolySet};
+
+    /// A font that is not the stroke font and draws every character as a box half the text
+    /// width wide, so the layout around it can be checked without a real face.
+    struct BoxFont;
+
+    impl BoxFont {
+        fn place(p: (f64, f64), angle: EdaAngle, mirror: bool, origin: Vector2I) -> Vector2I {
+            let (x, y) = place_point(p, angle, mirror, origin);
+            Vector2I::new(x as i32, y as i32)
+        }
+    }
+
+    impl OutlineFont for BoxFont {
+        type Glyphs = Vec<ShapePolySet>;
+
+        fn text_as_glyphs(
+            &self,
+            run: &str,
+            size: Vector2I,
+            position: Vector2I,
+            angle: EdaAngle,
+            mirror: bool,
+            origin: Vector2I,
+            _style: u32,
+            mut out: Option<&mut Vec<ShapePolySet>>,
+            bbox: Option<&mut Bounds>,
+        ) -> Vector2I {
+            let mut cursor = position;
+            for _ in run.chars() {
+                let (x, y) = (f64::from(cursor.x), f64::from(cursor.y));
+                let (w, h) = (f64::from(size.x / 2), f64::from(size.y));
+                if let Some(out) = out.as_deref_mut() {
+                    let corners = [(x, y), (x + w, y), (x + w, y - h), (x, y - h)]
+                        .map(|p| BoxFont::place(p, angle, mirror, origin));
+                    let mut glyph = ShapePolySet::new();
+                    glyph.add_outline(ShapeLineChain::from_points(corners.to_vec(), true));
+                    out.push(glyph);
+                }
+                cursor.x += size.x / 2;
+            }
+            if let Some(bbox) = bbox {
+                merge_bounds(
+                    bbox,
+                    [position.x, position.y - size.y, cursor.x, position.y],
+                );
+            }
+            cursor
+        }
+
+        /// The bar as an open chain of its two ends, so a test can read them.
+        fn add_bar(
+            &self,
+            start: (f64, f64),
+            end: (f64, f64),
+            _thickness: i32,
+            angle: EdaAngle,
+            mirror: bool,
+            origin: Vector2I,
+            out: &mut Vec<ShapePolySet>,
+        ) {
+            let ends = vec![
+                BoxFont::place(start, angle, mirror, origin),
+                BoxFont::place(end, angle, mirror, origin),
+            ];
+            let mut bar = ShapePolySet::new();
+            bar.add_outline(ShapeLineChain::from_points(ends, false));
+            out.push(bar);
+        }
+
+        fn is_stroke(&self) -> bool {
+            false
+        }
+
+        fn interline(&self, glyph_height: f64, line_spacing: f64) -> i32 {
+            (glyph_height * INTERLINE_PITCH * line_spacing) as i32
+        }
+
+        fn name(&self) -> &str {
+            "Box"
+        }
+    }
+
+    fn attrs(h_align: HorizAlign, v_align: VertAlign) -> TextAttributes {
+        TextAttributes {
+            font_name: "Box".into(),
+            size: Vector2I::new(1000, 2001),
+            stroke_width: 301,
+            h_align,
+            v_align,
+            ..TextAttributes::default()
+        }
+    }
+
+    fn layout(text: &str, attrs: &TextAttributes) -> Vec<ShapePolySet> {
+        let mut out = Vec::new();
+        lines_as_glyphs(
+            &BoxFont,
+            text,
+            attrs,
+            Vector2I::new(5000, 7000),
+            EdaAngle::ANGLE_0,
+            &mut out,
+        );
+        out
+    }
+
+    #[test]
+    fn an_empty_text_has_no_glyphs() {
+        let a = attrs(HorizAlign::Center, VertAlign::Center);
+        assert!(layout("", &a).is_empty());
+    }
+
+    #[test]
+    fn a_trailing_newline_adds_no_line() {
+        for v_align in [VertAlign::Top, VertAlign::Center, VertAlign::Bottom] {
+            let a = attrs(HorizAlign::Center, v_align);
+            let plain = layout("AB", &a);
+            assert_eq!(plain.len(), 2);
+            assert_eq!(layout("AB\n", &a), plain);
+            // A second newline does make a line, an empty one, which moves the first up.
+            if v_align != VertAlign::Top {
+                assert_ne!(layout("AB\n\n", &a), plain);
+            }
+        }
+    }
+
+    #[test]
+    fn outline_lines_skip_the_stroke_fudge() {
+        let mut a = attrs(HorizAlign::Left, VertAlign::Top);
+        a.line_spacing = 1.1;
+        let origin = Vector2I::new(0, 0);
+        let interline = (2001.0 * 1.68 * 1.1) as i32;
+        let top = line_positions(&BoxFont, &["A", "B"], origin, &a);
+        assert_eq!(
+            top,
+            vec![Vector2I::new(0, 2001), Vector2I::new(0, 2001 + interline)]
+        );
+
+        // The first line counts `size.y * 1.17`, truncated, and each further one the pitch.
+        a.v_align = VertAlign::Bottom;
+        let height = (2001.0 * 1.17) as i32 + interline;
+        let bottom = line_positions(&BoxFont, &["A", "B"], origin, &a);
+        assert_eq!(bottom[0], Vector2I::new(0, 2001 - height));
+        a.v_align = VertAlign::Center;
+        let center = line_positions(&BoxFont, &["A", "B"], origin, &a);
+        assert_eq!(center[0], Vector2I::new(0, 2001 - height / 2));
+
+        // Right alignment moves by the line's extent alone: no `stroke_width / 1.52`.
+        a.h_align = HorizAlign::Right;
+        a.v_align = VertAlign::Top;
+        let right = line_positions(&BoxFont, &["AB"], origin, &a);
+        assert_eq!(right, vec![Vector2I::new(-1000, 2001)]);
+
+        // The stroke font keeps its fudge on the same attributes.
+        let stroke = line_positions(&StrokeFont, &["AB"], origin, &a);
+        let fudge_y = (2001.0 - 301.0 * 0.052) as i32;
+        assert_eq!(stroke[0].y, fudge_y);
+    }
+
+    #[test]
+    fn an_overbar_runs_from_0_1_to_0_1_widths_in() {
+        let a = attrs(HorizAlign::Left, VertAlign::Top);
+        let glyphs = layout("~{AB}", &a);
+        assert_eq!(glyphs.len(), 3, "two boxes, then the bar");
+        let bar = glyphs[2].outline(0);
+        // The line starts at the origin, moved down by the text height; the bar rises 1.23
+        // heights from that baseline and is trimmed by a tenth of the width at each end.
+        let baseline = 7000 + 2001;
+        let y = (f64::from(baseline) - 1.23 * 2001.0) as i32;
+        assert_eq!(
+            bar.points,
+            vec![
+                Vector2I::new(5000 + 100, y),
+                Vector2I::new(5000 + 1000 - 100, y)
+            ]
+        );
+    }
 }

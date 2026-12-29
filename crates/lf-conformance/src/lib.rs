@@ -14,6 +14,7 @@ pub mod pending;
 pub mod project;
 pub mod scratch;
 pub mod setup_checks;
+pub mod text_shape;
 
 pub use compare::{
     Outcome, check_board, check_board_in, check_oracle_idempotent, check_oracle_idempotent_in,

@@ -380,11 +380,13 @@ sudo dnf install kicad-nightly liberation-mono-fonts lato-fonts gnu-free-mono-fo
 
 KiCad lays outline-font text out again when it loads a board, so its output depends on the fonts installed. The corpus names Liberation Mono, Lato and FreeMono, which those packages install, and Ubuntu Sans and Calibri, which fontconfig then replaces with Noto Sans. CI installs the same packages. With fewer or other fonts installed, fontconfig picks another face, and the boards with outline-font text stop matching their `corpus/allowlist.toml` entries. Run `fc-match FreeMono` and `fc-match Lato` to check: they should print FreeMono and Lato.
 
+`corpus/text/outline-fonts.kicad_pcb` is Leadframe's own board of outline-font text: each of those faces, bold, italic and a faked bold, overbars, superscript and subscript, tabs, several lines, all nine alignments, turned and mirrored text, a footprint field, a text box, a long text and an empty one. The `outline_text` test lays out every outline-font text of that board and of the corpus boards that have some, and compares the shape with KiCad's resave to within 50 µm. It runs only with `LEADFRAME_REQUIRE_FONTS=1`, as the Oracle workflow sets it, since the result depends on the fonts installed.
+
 Set `LEADFRAME_KICAD_CLI` to the `kicad-cli` path, or leave `kicad-cli-nightly` or `kicad-cli` on your `PATH`. Then:
 
 ```sh
 cargo xtask oracle-check   # check the installed kicad-nightly is the one the baselines were made with
-cargo xtask corpus   # rescan vendor/kicad into corpus/manifest.toml and corpus/projects.toml, and build kicad-yaml's examples
+cargo xtask corpus   # rescan vendor/kicad and corpus/text into corpus/manifest.toml and corpus/projects.toml, and build kicad-yaml's examples
 cargo xtask oracle   # run kicad-cli over the current-format boards, cached in target/oracle/
 cargo xtask project-oracle   # have KiCad resave each project of corpus/projects.toml, cached in target/oracle/projects/
 cargo xtask census   # list the raw nodes each board still keeps, by tier
@@ -492,7 +494,7 @@ gh run download <run-id> --name kicad-oracle --dir target/oracle
 | `crates/lf-sexpr` | S-expression lexer, node tree and writers |
 | `crates/lf-geom` | Units and geometry, and KiCad's polygon approximations of shapes |
 | `crates/lf-board` | The board model, pad shapes, text variables and the stroke font |
-| `crates/lf-font` | Outline-font glyphs as KiCad gets them from FreeType and HarfBuzz: loading, shaping, hinted outlines, fake bold and italic. Finds a text's font as KiCad does, through the system's libfontconfig, opened at run time so building needs no fontconfig headers |
+| `crates/lf-font` | Outline-font glyphs as KiCad gets them from FreeType and HarfBuzz: loading, shaping, hinted outlines, fake bold and italic, and text laid out in them as KiCad lays it out. Finds a text's font as KiCad does, through the system's libfontconfig, opened at run time so building needs no fontconfig headers |
 | `crates/lf-props` | KiCad's item properties, one table per class: how each is read and set, and when it shows; and the coordinate frames they use |
 | `crates/lf-inspect` | The query core for the server and the browser: item geometry and properties, hit testing and what a click selects |
 | `crates/lf-library` | KiCad's library tables, and the libraries a board sees |

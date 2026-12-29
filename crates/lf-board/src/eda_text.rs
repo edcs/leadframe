@@ -1,5 +1,5 @@
-// Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Offset, Compare, GetTextBox), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION), include/font/font.h (FONT::GetTextAsGlyphs, GetInterline, GetName), common/font/font.cpp (FONT::GetFont) @ e3efa3e
-// Deliberate differences: a text's font is its face name as the file wrote it; KiCad resolves the name to a font object after loading, which Leadframe doesn't do. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them and never regenerated. The bounding-box and shown-text caches are not ported. `FONT::GetFont` is a `FontResolver` the caller supplies, which finds nothing where there is no font lookup (wasm32), so the text keeps the stroke font. GetTextBox measures with the stroke font whatever the text's font, as Leadframe has no outline fonts.
+// Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Offset, Compare, GetTextBox), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION), include/font/font.h (FONT::GetTextAsGlyphs, GetInterline, GetName), common/font/font.cpp (FONT::GetFont), common/eda_text.cpp (GetRenderCache) @ e3efa3e
+// Deliberate differences: a text's font is its face name as the file wrote it, and `FONT::GetFont` is a `FontResolver` the caller supplies, which finds nothing where there is no font lookup (wasm32), so the text keeps the stroke font. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them; `layout_render_cache` lays them out again in a resolved font as `GetRenderCache` does, but the caller decides when, where KiCad lays out whenever the cache is stale. The cache's key (font, offset and mirroring) isn't stored: a cache is laid out from scratch or kept whole. The bounding-box and shown-text caches are not ported. GetTextBox measures with the stroke font whatever the text's font: outline-font measuring isn't wired into it yet.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Text attributes shared by board text, text boxes and footprint text.
@@ -388,6 +388,46 @@ impl EdaText {
         }
         self.attributes.stroke_width =
             std::cmp::max(2, ki_round(f64::from(thickness) / BOLD_STROKE_MULTIPLIER));
+    }
+
+    /// `GetRenderCache` for a text with no owner to place it: laid out at its own position,
+    /// size and thickness, turned by its angle. See [`EdaText::layout_render_cache_at`].
+    pub fn layout_render_cache(&self, shown_text: &str, font: &DynOutlineFont) -> RenderCache {
+        self.layout_render_cache_at(
+            shown_text,
+            self.pos,
+            orientation(self.attributes.angle),
+            self.attributes.size,
+            self.attributes.stroke_width,
+            font,
+        )
+    }
+
+    /// `EDA_TEXT::GetRenderCache` laying the glyphs out again: `GetLinesAsGlyphs` over
+    /// `shown_text` in `font` from `draw_pos` (`GetDrawPos`), with the text's attributes but
+    /// `size` (`GetTextSize`) and turned by `draw_angle` (`GetDrawRotation`). An overbar is
+    /// `thickness` (`GetTextThickness`) wide, as `CALLBACK_GAL` strokes it when the cache is
+    /// saved. The cache's text is the shown text and its angle the draw rotation.
+    pub fn layout_render_cache_at(
+        &self,
+        shown_text: &str,
+        draw_pos: Vector2I,
+        draw_angle: EdaAngle,
+        size: Vector2I,
+        thickness: i32,
+        font: &DynOutlineFont,
+    ) -> RenderCache {
+        let mut attrs = self.attributes.clone();
+        attrs.angle = draw_angle;
+        attrs.size = size;
+        attrs.stroke_width = thickness;
+        let mut glyphs = Vec::new();
+        crate::font::lines_as_glyphs(font, shown_text, &attrs, draw_pos, draw_angle, &mut glyphs);
+        RenderCache {
+            text: shown_text.to_string(),
+            angle: draw_angle,
+            glyphs,
+        }
     }
 
     /// `EDA_TEXT::Compare`, as an ordering.

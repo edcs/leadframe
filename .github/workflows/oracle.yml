@@ -173,6 +173,8 @@ jobs:
         run: cargo test -j 8 -p lf-conformance -- --skip seeded_runs_stay_consistent --skip kicad_accepts_the_result
         env:
           LEADFRAME_REQUIRE_ORACLE: "1"
+          # The fonts installed above: outline-font text is laid out and checked against KiCad's.
+          LEADFRAME_REQUIRE_FONTS: "1"
 
       # Every project in corpus/projects.toml reads and writes back as KiCad's resave, alone and
       # through a board's load and save.

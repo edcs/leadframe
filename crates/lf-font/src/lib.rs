@@ -14,6 +14,7 @@ mod decompose;
 mod embolden;
 mod face;
 mod ftcalc;
+mod layout;
 mod outline;
 #[cfg(not(target_arch = "wasm32"))]
 mod resolve;

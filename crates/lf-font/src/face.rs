@@ -268,6 +268,48 @@ impl Face {
         div_fix(scaled_size(char_size), i64::from(self.units_per_em))
     }
 
+    /// `face->size->metrics.ascender` and `descender` at a char size, in 26.6 units: the
+    /// face's ascender and descender (`hhea`, or `OS/2` when `hhea` has neither) times the
+    /// y scale. With head flag bit 3 FreeType scales them for the whole-number ppem and
+    /// rounds them to whole pixels (`tt_size_reset`). Variation deltas (`MVAR`) aren't
+    /// applied; KiCad uses these for a run's box alone.
+    pub fn size_metrics(&self, char_size: u32) -> (i64, i64) {
+        let font = self.font();
+        let (mut asc, mut desc) = font.hhea().map_or((0, 0), |h| {
+            (
+                i64::from(h.ascender().to_i16()),
+                i64::from(h.descender().to_i16()),
+            )
+        });
+        if asc == 0
+            && desc == 0
+            && let Ok(os2) = font.os2()
+        {
+            (asc, desc) = (
+                i64::from(os2.s_typo_ascender()),
+                i64::from(os2.s_typo_descender()),
+            );
+            if asc == 0 && desc == 0 {
+                (asc, desc) = (
+                    i64::from(os2.us_win_ascent()),
+                    -i64::from(os2.us_win_descent()),
+                );
+            }
+        }
+        let upem = i64::from(self.units_per_em);
+        if self.force_integer_ppem {
+            let y_scale = div_fix(((scaled_size(char_size) + 32) >> 6) << 6, upem);
+            let round = |v: i64| (crate::ftcalc::mul_fix(v, y_scale) + 32) & !63;
+            (round(asc), round(desc))
+        } else {
+            let y_scale = self.x_scale(char_size);
+            (
+                crate::ftcalc::mul_fix(asc, y_scale),
+                crate::ftcalc::mul_fix(desc, y_scale),
+            )
+        }
+    }
+
     /// The glyph HarfBuzz's FreeType font functions map a character to: `FT_Get_Char_Index`
     /// on the selected charmap, then for a symbol charmap the character moved to U+F000
     /// (`hb_ft_get_nominal_glyph`). 0 when the font has none.
