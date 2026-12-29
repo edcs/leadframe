@@ -87,8 +87,9 @@ fn parse_textbox_content(
                 for point in a {
                     parse_outline_points(point, &mut outline, section)?;
                 }
-                // `NewOutline` closes the empty chain, and the points go in after it.
-                outline.closed = true;
+                // `NewOutline` closes the empty chain, and the points go in after it; then a last
+                // point that repeats the first is merged.
+                outline.set_closed(true);
                 tb.shape.poly.add_outline(outline);
             }
             // Set the angle of the text only; the coordinates of the box (a polygon) are

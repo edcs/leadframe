@@ -609,6 +609,8 @@ fn parse_filled_polygon(
     for point in pts.children() {
         parse_outline_points(point, &mut chain, S)?;
     }
+    // `NewOutline` gives a closed chain; a last point that repeats the first is merged.
+    chain.set_closed(true);
     poly.add_outline(chain);
     if island {
         islands.push((layer, idx));

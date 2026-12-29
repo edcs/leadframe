@@ -316,9 +316,13 @@ fn parse_geometry(
             for point in pts {
                 parse_outline_points(point, &mut outline, section)?;
             }
-            // `SetPolyPoints( {} )` makes a closed outline from the points as they are, with no
-            // merge of a last point that repeats the first.
+            // `SetPolyPoints( {} )` makes a closed outline from the points as they are. A last
+            // point that repeats the first is then merged, but A B A is kept, as two points are
+            // too few to save.
             outline.closed = true;
+            if outline.point_count() > 3 {
+                outline.set_closed(true);
+            }
             shape.poly.add_outline(outline);
         }
         // Ellipses give everything in the token loop.
