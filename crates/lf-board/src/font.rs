@@ -181,10 +181,15 @@ pub fn interline(glyph_height: f64) -> f64 {
     glyph_height * INTERLINE_PITCH * LEGACY_INTERLINE_FACTOR
 }
 
-// TEXT_STYLE_FLAGS, as far as the stroke font uses them.
-const STYLE_ITALIC: u32 = 1 << 1;
-const STYLE_SUBSCRIPT: u32 = 1 << 2;
-const STYLE_SUPERSCRIPT: u32 = 1 << 3;
+// `TEXT_STYLE`, the flags a run's `style` holds, as far as layout uses them.
+/// `TEXT_STYLE::ITALIC`.
+pub const STYLE_ITALIC: u32 = 1 << 1;
+/// `TEXT_STYLE::SUBSCRIPT`.
+pub const STYLE_SUBSCRIPT: u32 = 1 << 2;
+/// `TEXT_STYLE::SUPERSCRIPT`.
+pub const STYLE_SUPERSCRIPT: u32 = 1 << 3;
+/// `TEXT_STYLE::OVERBAR`.
+pub const STYLE_OVERBAR: u32 = 1 << 4;
 
 /// How `STROKE_GLYPH::Transform` places one glyph.
 struct GlyphXform {
@@ -195,11 +200,25 @@ struct GlyphXform {
     tilt: f64,
 }
 
+/// The last step of `STROKE_GLYPH::Transform` for one point: mirrored in x about `origin`
+/// when `mirror` is set, then turned by `angle` about it, in doubles. An overbar is placed
+/// with this alone, as `drawMarkup` transforms its bar with no scale, offset or tilt.
+pub fn place_point(p: (f64, f64), angle: EdaAngle, mirror: bool, origin: Vector2I) -> (f64, f64) {
+    let (ox, oy) = (f64::from(origin.x), f64::from(origin.y));
+    let (mut x, mut y) = p;
+    if mirror {
+        x = ox - (x - ox);
+    }
+    if angle.normalized() != EdaAngle::ANGLE_0 {
+        let (rx, ry) = rotate_point_f64(x - ox, y - oy, angle);
+        x = rx + ox;
+        y = ry + oy;
+    }
+    (x, y)
+}
+
 /// `STROKE_GLYPH::Transform` for every stroke of a glyph, appended to `out`.
 fn transform_glyph(glyph: &Glyph, xf: &GlyphXform, at: &Placement, out: &mut Vec<Vec<(f64, f64)>>) {
-    let (angle, mirror, origin) = (at.angle, at.mirror, at.origin);
-    let (ox, oy) = (f64::from(origin.x), f64::from(origin.y));
-    let turned = angle.normalized() != EdaAngle::ANGLE_0;
     for stroke in &glyph.strokes {
         let mut points = Vec::with_capacity(stroke.len());
         for &(px, py) in stroke {
@@ -209,15 +228,7 @@ fn transform_glyph(glyph: &Glyph, xf: &GlyphXform, at: &Placement, out: &mut Vec
             }
             x += f64::from(xf.offset.x);
             y += f64::from(xf.offset.y);
-            if mirror {
-                x = ox - (x - ox);
-            }
-            if turned {
-                let (rx, ry) = rotate_point_f64(x - ox, y - oy, angle);
-                x = rx + ox;
-                y = ry + oy;
-            }
-            points.push((x, y));
+            points.push(place_point((x, y), at.angle, at.mirror, at.origin));
         }
         out.push(points);
     }
@@ -634,7 +645,6 @@ fn wordbreak_markup(
     style: u32,
     inside_markup: bool,
 ) {
-    const STYLE_OVERBAR: u32 = 1 << 4;
     let mut style = style;
     if !node.is_root() {
         let mut escape = None;

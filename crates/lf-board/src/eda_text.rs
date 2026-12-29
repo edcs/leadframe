@@ -180,6 +180,28 @@ pub trait OutlineFont: Send + Sync {
         bbox: Option<&mut Bounds>,
     ) -> Vector2I;
 
+    /// `drawMarkup`'s overbar: a bar from `start` to `end` (`barStart` and `barEnd`, before
+    /// any mirroring or rotation), `thickness` wide, mirrored about `origin` when `mirror` is
+    /// set and turned by `angle` about it, added to `out`. KiCad adds a `STROKE_GLYPH`; the
+    /// stroke font keeps it a stroke, and an outline font adds the oval polygon
+    /// `CALLBACK_GAL::DrawGlyph` makes of it, so its glyphs stay polygon sets.
+    #[allow(clippy::too_many_arguments)]
+    fn add_bar(
+        &self,
+        start: (f64, f64),
+        end: (f64, f64),
+        thickness: i32,
+        angle: EdaAngle,
+        mirror: bool,
+        origin: Vector2I,
+        out: &mut Self::Glyphs,
+    );
+
+    /// `FONT::IsStroke`: whether layout applies the stroke font's own adjustments, the
+    /// line-position fudge of `getLinePositions` and the thickness margin of
+    /// `StringBoundaryLimits`.
+    fn is_stroke(&self) -> bool;
+
     /// `GetInterline( glyph_height ) * line_spacing`, truncated to an `int` as
     /// `getLinePositions` stores it.
     fn interline(&self, glyph_height: f64, line_spacing: f64) -> i32;
@@ -462,5 +484,110 @@ mod tests {
         check(|a| a.mirrored = true);
         check(|a| a.size.x += 1);
         check(|a| a.keep_upright = !a.keep_upright);
+    }
+
+    /// A font that draws each character as a stroke from its cell's corner to corner, as the
+    /// generic layout will call it.
+    struct DiagonalFont;
+
+    impl OutlineFont for DiagonalFont {
+        type Glyphs = Vec<Vec<(f64, f64)>>;
+
+        fn text_as_glyphs(
+            &self,
+            run: &str,
+            size: Vector2I,
+            position: Vector2I,
+            angle: EdaAngle,
+            mirror: bool,
+            origin: Vector2I,
+            _style: u32,
+            mut out: Option<&mut Self::Glyphs>,
+            bbox: Option<&mut Bounds>,
+        ) -> Vector2I {
+            let mut cursor = position;
+            for _ in run.chars() {
+                let (x, y) = (f64::from(cursor.x), f64::from(cursor.y));
+                if let Some(out) = out.as_deref_mut() {
+                    let place = |p| crate::font::place_point(p, angle, mirror, origin);
+                    out.push(vec![
+                        place((x, y)),
+                        place((x + f64::from(size.x), y - f64::from(size.y))),
+                    ]);
+                }
+                cursor.x += size.x;
+            }
+            if let Some(bbox) = bbox {
+                crate::font::merge_bounds(
+                    bbox,
+                    [position.x, position.y - size.y, cursor.x, position.y],
+                );
+            }
+            cursor
+        }
+
+        fn add_bar(
+            &self,
+            start: (f64, f64),
+            end: (f64, f64),
+            _thickness: i32,
+            angle: EdaAngle,
+            mirror: bool,
+            origin: Vector2I,
+            out: &mut Self::Glyphs,
+        ) {
+            let place = |p| crate::font::place_point(p, angle, mirror, origin);
+            out.push(vec![place(start), place(end)]);
+        }
+
+        fn is_stroke(&self) -> bool {
+            true
+        }
+
+        fn interline(&self, glyph_height: f64, line_spacing: f64) -> i32 {
+            (glyph_height * line_spacing) as i32
+        }
+
+        fn name(&self) -> &str {
+            "Diagonal"
+        }
+    }
+
+    /// Lays a run out and bars it through the trait alone, as generic layout code does.
+    fn barred<F: OutlineFont + ?Sized>(font: &F, run: &str, out: &mut F::Glyphs) -> Bounds {
+        let size = Vector2I::new(100, 200);
+        let mut bbox: Bounds = None;
+        let end = font.text_as_glyphs(
+            run,
+            size,
+            Vector2I::default(),
+            EdaAngle::ANGLE_0,
+            true,
+            Vector2I::default(),
+            crate::font::STYLE_OVERBAR,
+            Some(&mut *out),
+            Some(&mut bbox),
+        );
+        font.add_bar(
+            (0.0, -246.0),
+            (f64::from(end.x), -246.0),
+            20,
+            EdaAngle::ANGLE_0,
+            true,
+            Vector2I::default(),
+            out,
+        );
+        bbox
+    }
+
+    #[test]
+    fn a_font_implementing_the_whole_trait_lays_out_and_bars_a_run() {
+        let mut strokes = Vec::new();
+        let bbox = barred(&DiagonalFont, "ab", &mut strokes);
+        assert_eq!(bbox, Some([0, -200, 200, 0]));
+        assert_eq!(strokes.len(), 3);
+        // The bar is mirrored about the origin like the glyphs.
+        assert_eq!(strokes[2], vec![(0.0, -246.0), (-200.0, -246.0)]);
+        assert!(DiagonalFont.is_stroke());
     }
 }

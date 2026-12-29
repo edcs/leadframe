@@ -244,3 +244,58 @@ fn linuxbrew_on_the_library_path_still_loads_the_systems() {
     assert!(out.status.success(), "{text}");
     assert!(text.contains("1 passed"), "{text}");
 }
+
+#[test]
+fn an_outline_overbar_is_an_oval() {
+    use lf_font::{Face, FaceStyle, ResolvedFont};
+    use lf_geom::{EdaAngle, Vector2I};
+
+    let face = Face::from_bytes(liberation_mono_bytes().into(), 0).unwrap();
+    let font = ResolvedFont::new(face.into(), FaceStyle::default(), "Liberation Mono".into());
+    assert!(!font.is_stroke());
+    let mut out = Vec::new();
+    // A bar 1 mm long and 0.15 mm thick, turned 90 degrees about (0, 0) and mirrored first.
+    font.add_bar(
+        (1000.0, -2000.0),
+        (1_001_000.0, -2000.0),
+        150_000,
+        EdaAngle(90.0),
+        true,
+        Vector2I::default(),
+        &mut out,
+    );
+    assert_eq!(out.len(), 1, "one polygon set");
+    assert_eq!(out[0].outline_count(), 1, "one outline, no holes");
+    let outline = out[0].outline(0);
+    assert!(outline.closed);
+    // Mirrored, the bar runs from x = -1000 to -1001000 at y = -2000. `RotatePoint` by 90
+    // degrees takes (x, y) to (y, -x), so turned it runs along x = -2000 from y = 1000 to
+    // 1001000.
+    let (a, b) = ((-2000.0, 1000.0), (-2000.0, 1_001_000.0));
+    let (mut min, mut max) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    for p in &outline.points {
+        let (x, y) = (f64::from(p.x), f64::from(p.y));
+        // Every corner lies on the oval's edge, the error inside: no further than half the
+        // width from the bar, and no nearer than half the width less 1/180 of it.
+        let t = ((y - a.1) / (b.1 - a.1)).clamp(0.0, 1.0);
+        let d = (x - a.0).hypot(y - (a.1 + t * (b.1 - a.1)));
+        assert!(
+            (75_000.0 - 150_000.0 / 180.0 - 1.0..=75_001.0).contains(&d),
+            "{p:?} at {d}"
+        );
+        min = (min.0.min(x), min.1.min(y));
+        max = (max.0.max(x), max.1.max(y));
+    }
+    assert!(outline.points.len() > 8, "the ends are rounded");
+    // With the error inside, each rounded end may fall short by up to 1/180 of the width.
+    let slack = 2.0 * 150_000.0 / 180.0 + 2.0;
+    let (width, length) = (max.0 - min.0, max.1 - min.1);
+    assert!(
+        width <= 150_000.0 && width >= 150_000.0 - slack,
+        "width {width}"
+    );
+    assert!(
+        length <= 1_150_000.0 && length >= 1_150_000.0 - slack,
+        "length {length}"
+    );
+}
