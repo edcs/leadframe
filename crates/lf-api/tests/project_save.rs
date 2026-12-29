@@ -390,18 +390,10 @@ fn a_board_without_a_project_gets_one_on_every_save() {
     );
 }
 
-/// Boards with a legacy `.pro` beside them, whose settings KiCad migrates into the project it
-/// writes (`PROJECT_FILE::MigrateFromLegacy`). Leadframe migrates only the text variables: a
-/// listed difference.
-const LEGACY_PRO_MIGRATION: [&str; 2] = [
-    "vendor/kicad/qa/data/pcbnew/issue4257.kicad_pcb",
-    "vendor/kicad/qa/data/pcbnew/issue7004.kicad_pcb",
-];
-
 /// Every corpus board with no project file gets the project KiCad's first save gives it: the
-/// default project, or for a board from before KiCad 6, one with the board's own net classes
-/// and design settings. Those boards save without loss, since what the board file drops goes
-/// into the project.
+/// default project, or the one a legacy `.pro` beside it migrates into, and for a board from
+/// before KiCad 6, with the board's own net classes and design settings. Those boards save
+/// without loss, since what the board file drops goes into the project.
 #[test]
 fn a_saved_board_without_a_project_gets_the_one_kicads_save_writes() {
     let root = workspace_root();
@@ -410,14 +402,6 @@ fn a_saved_board_without_a_project_gets_the_one_kicads_save_writes() {
     let mut lossy = Vec::new();
     for entry in &set.bare_boards {
         let source = root.join(&entry.path);
-        if source.with_extension("pro").exists() {
-            assert!(
-                LEGACY_PRO_MIGRATION.contains(&entry.path.as_str()),
-                "{}: a legacy .pro that isn't listed",
-                entry.path
-            );
-            continue;
-        }
         let Some(expected) = require(
             lf_conformance::project::expected_project_of_bare_board(&source),
             &entry.path,
@@ -429,6 +413,10 @@ fn a_saved_board_without_a_project_gets_the_one_kicads_save_writes() {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::copy(&source, dir.join(format!("{stem}.kicad_pcb"))).unwrap();
+        let legacy = source.with_extension("pro");
+        if legacy.exists() {
+            std::fs::copy(&legacy, dir.join(format!("{stem}.pro"))).unwrap();
+        }
         let mut doc = open(&dir, &stem);
         if let Some(reason) = &doc.lossy {
             // A board this can't save at all, for reasons of its own items.
@@ -450,8 +438,9 @@ fn a_saved_board_without_a_project_gets_the_one_kicads_save_writes() {
     if compared.is_empty() {
         return;
     }
-    // The boards from before KiCad 6 with net classes and design settings of their own.
-    for old in OLD_BOARDS {
+    // The boards from before KiCad 6 with net classes and design settings of their own, and
+    // those with a legacy `.pro`.
+    for old in OLD_BOARDS.iter().chain(&LEGACY_PRO_BOARDS) {
         assert!(
             compared.iter().any(|p| p == old),
             "{old} wasn't compared (lossy: {lossy:?})"
@@ -466,6 +455,13 @@ const OLD_BOARDS: [&str; 3] = [
     "vendor/kicad/qa/data/pcbnew/c4_motherboard.kicad_pcb",
     "vendor/kicad/qa/data/pcbnew/issue4139.kicad_pcb",
     "vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb",
+];
+
+/// Corpus boards with a legacy `.pro` beside them and no project file, whose first save
+/// writes the project the `.pro` migrates into.
+const LEGACY_PRO_BOARDS: [&str; 2] = [
+    "vendor/kicad/qa/data/pcbnew/issue4257.kicad_pcb",
+    "vendor/kicad/qa/data/pcbnew/issue7004.kicad_pcb",
 ];
 
 /// Shapes take the project's maximum error (`board.design_settings.rules.max_error`), and the
