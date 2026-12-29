@@ -4,13 +4,13 @@
 
 //! `PCB_DRILL_MAP`'s properties, and the drill map table.
 
-use lf_board::{Board, BoardItem, DrillMap, ItemId, is_documentation_layer};
+use lf_board::{Board, BoardItem, DrillMap, ItemId, PcbLayerId, is_documentation_layer};
 use lf_geom::Vector2I;
 
 use crate::classes::board_item;
 use crate::desc::{PropError, PropType, PropertyDesc};
 use crate::frame::{PointMm, ResolvedFrame};
-use crate::value::{PropValue, as_bool, as_number, length, size_iu};
+use crate::value::{PropValue, as_bool, as_number, as_text, length, size_iu};
 
 const CLASS: &str = "PCB_DRILL_MAP";
 const GROUP: &str = "Drill Map Properties";
@@ -93,7 +93,10 @@ fn set_offset_y(
     Ok(())
 }
 
-/// `PCB_DRILL_MAP::SetLayerProp`.
+/// `PCB_DRILL_MAP::SetLayerProp`: a layer that isn't a documentation layer is ignored and the
+/// map stays where it is, as when the panel sets a mixed selection's layer on each item in
+/// turn, so a track and a map given `F.Cu` move the track alone. A documentation layer must be
+/// one of the choices.
 fn set_layer_prop(
     board: &Board,
     _: &ItemId,
@@ -105,10 +108,12 @@ fn set_layer_prop(
         BoardItem::DrillMap(m) => Some(m.layer),
         _ => None,
     };
-    let layer = board_item::parse_layer(&LAYER, board, &v, current)?;
-    if is_documentation_layer(layer) {
-        map_mut(item)?.layer = layer;
+    let name = as_text(&LAYER, &v)?;
+    if PcbLayerId::from_name(name).is_some_and(|l| !is_documentation_layer(l)) {
+        return Ok(());
     }
+    let layer = board_item::parse_layer(&LAYER, board, &v, current)?;
+    map_mut(item)?.layer = layer;
     Ok(())
 }
 
@@ -249,7 +254,7 @@ pub static TABLE: &[&PropertyDesc] = &[
 
 #[cfg(test)]
 mod tests {
-    use lf_board::{BoardItem, ItemId, LayerSet, PcbLayerId};
+    use lf_board::{BoardItem, ItemId, LayerSet};
 
     use super::*;
 
@@ -277,7 +282,7 @@ mod tests {
 
     /// After KiCad's `MapLayerPropertyKeepsTheMapOnADocumentationLayer` (test_drill_chart.cpp):
     /// the choices are documentation layers and include the map's own, a copper layer is
-    /// refused, a documentation layer is taken, and with none enabled the layer is read-only.
+    /// ignored, a documentation layer is taken, and with none enabled the layer is read-only.
     #[test]
     fn the_layer_keeps_a_map_on_a_documentation_layer() {
         let (mut board, id) = kitchen_sink();
@@ -291,8 +296,10 @@ mod tests {
 
         let frame = crate::frame::Frame::default().resolve(&board);
         let mut item = board.item(&id).unwrap().clone();
+        // A copper layer is ignored: the map stays on its layer.
         let copper = PropValue::Text(PcbLayerId::F_CU.name());
-        assert!(LAYER.apply(&board, &id, &mut item, copper, &frame).is_err());
+        LAYER.apply(&board, &id, &mut item, copper, &frame).unwrap();
+        assert!(matches!(&item, BoardItem::DrillMap(m) if m.layer == own));
         let fab = PropValue::Text(PcbLayerId::F_FAB.name());
         LAYER.apply(&board, &id, &mut item, fab, &frame).unwrap();
         assert!(matches!(&item, BoardItem::DrillMap(m) if m.layer == PcbLayerId::F_FAB));
