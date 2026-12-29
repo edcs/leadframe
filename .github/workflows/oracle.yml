@@ -13,9 +13,11 @@ on:
       - "interface/**"
       - "schemas/**"
   workflow_dispatch:
-  # Weekly, the render and connectivity checks sweep all of tier 1 rather than their CI sets.
+  # Twice a week, the render and connectivity checks sweep all of tier 1 rather than their CI
+  # sets. Twice, not weekly, so the cached KiCad package (below) is used well inside the 7 days
+  # after which GitHub evicts a cache nobody reads, even when nothing else runs this workflow.
   schedule:
-    - cron: "23 3 * * 1"
+    - cron: "23 3 * * 1,4"
 
 permissions:
   contents: read
@@ -59,13 +61,28 @@ jobs:
           dnf copr enable -y @kicad/kicad
           mkdir -p .kicad-rpm
           set -- .kicad-rpm/*.rpm
+          # When the cached package won't install, COPR and then the newest nightly are tried, as
+          # when nothing is cached, into a folder of their own that is never saved.
           if [ -e "$1" ]; then
-            dnf install -y ./.kicad-rpm/*.rpm
+            if dnf install -y ./.kicad-rpm/*.rpm; then
+              exit 0
+            fi
+            echo "::warning::the cached $PACKAGE didn't install; trying COPR"
+            rm -rf .kicad-rpm.copr
+            mkdir -p .kicad-rpm.copr
+            dir=.kicad-rpm.copr
+            cached=true
+          else
+            dir=.kicad-rpm
+            cached=false
+          fi
           # COPR's packages carry epoch 1; try the name as recorded, then with the epoch.
-          elif dnf download --destdir .kicad-rpm "$PACKAGE" \
-              || dnf download --destdir .kicad-rpm "kicad-nightly-1:${PACKAGE#kicad-nightly-}"; then
-            dnf install -y ./.kicad-rpm/*.rpm
-            echo "save=true" >> "$GITHUB_OUTPUT"
+          if dnf download --destdir "$dir" "$PACKAGE" \
+              || dnf download --destdir "$dir" "kicad-nightly-1:${PACKAGE#kicad-nightly-}"; then
+            dnf install -y "./$dir"/*.rpm
+            if [ "$cached" = false ]; then
+              echo "save=true" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "::warning::$PACKAGE is no longer in CI's cache or COPR; installing the newest kicad-nightly"
             dnf install -y kicad-nightly
@@ -271,13 +288,28 @@ jobs:
           dnf copr enable -y @kicad/kicad
           mkdir -p .kicad-rpm
           set -- .kicad-rpm/*.rpm
+          # When the cached package won't install, COPR and then the newest nightly are tried, as
+          # when nothing is cached, into a folder of their own that is never saved.
           if [ -e "$1" ]; then
-            dnf install -y ./.kicad-rpm/*.rpm
+            if dnf install -y ./.kicad-rpm/*.rpm; then
+              exit 0
+            fi
+            echo "::warning::the cached $PACKAGE didn't install; trying COPR"
+            rm -rf .kicad-rpm.copr
+            mkdir -p .kicad-rpm.copr
+            dir=.kicad-rpm.copr
+            cached=true
+          else
+            dir=.kicad-rpm
+            cached=false
+          fi
           # COPR's packages carry epoch 1; try the name as recorded, then with the epoch.
-          elif dnf download --destdir .kicad-rpm "$PACKAGE" \
-              || dnf download --destdir .kicad-rpm "kicad-nightly-1:${PACKAGE#kicad-nightly-}"; then
-            dnf install -y ./.kicad-rpm/*.rpm
-            echo "save=true" >> "$GITHUB_OUTPUT"
+          if dnf download --destdir "$dir" "$PACKAGE" \
+              || dnf download --destdir "$dir" "kicad-nightly-1:${PACKAGE#kicad-nightly-}"; then
+            dnf install -y "./$dir"/*.rpm
+            if [ "$cached" = false ]; then
+              echo "save=true" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "::warning::$PACKAGE is no longer in CI's cache or COPR; installing the newest kicad-nightly"
             dnf install -y kicad-nightly
