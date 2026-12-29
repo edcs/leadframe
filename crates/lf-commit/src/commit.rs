@@ -318,18 +318,13 @@ impl Commit {
 
     /// The generators on the board that `RequiresMembers` and have none, in ID order:
     /// `BOARD_COMMIT::Push` removes them on every commit. Only a tuning pattern requires
-    /// members.
+    /// members. It walks only the board's generators, as KiCad walks `BOARD::m_generators`.
     pub fn orphaned_generators(board: &Board) -> Vec<ItemId> {
-        let mut ids: Vec<ItemId> = board
-            .items_unordered()
-            .filter(|(_, item)| {
-                matches!(item, BoardItem::Generator(g)
-                    if g.kind == GeneratorKind::TuningPattern && g.members.is_empty())
-            })
+        board
+            .generators()
+            .filter(|(_, g)| g.kind == GeneratorKind::TuningPattern && g.members.is_empty())
             .map(|(id, _)| *id)
-            .collect();
-        ids.sort();
-        ids
+            .collect()
     }
 
     /// [`Commit::removal_changes`] of `ids` alone.
