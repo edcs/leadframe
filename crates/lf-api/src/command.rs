@@ -289,7 +289,7 @@ pub enum Command {
     },
     /// Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text)
     /// with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors:
-    /// `invalid_argument`, `unsupported` (outline-font text), `revision_mismatch`.
+    /// `invalid_argument`, `unsupported` (a font not found), `revision_mismatch`.
     AddItems {
         /// The items, in order.
         items: Vec<NewItem>,
@@ -581,9 +581,9 @@ pub enum Command {
     /// style for its layer class) or values: `layer`, `visible` (fields), `line_width`, `font`,
     /// `bold`, `italic`, `text_width`, `text_height`, `text_thickness`, `auto_thickness`,
     /// `keep_upright` and `center_on_footprint` (footprint text). Lengths are millimetres.
-    /// Locked items, and outline-font text whose glyphs the change would lay out again, are
-    /// left alone and listed in `skipped` with the reason. Errors: `invalid_argument` (a layer
-    /// the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    /// Locked items, and outline-font text without a font, are left alone and listed in
+    /// `skipped` with the reason. Errors: `invalid_argument` (a layer the board lacks, a bad
+    /// size), `not_found`, `ambiguous_ref`, `revision_mismatch`.
     EditTextAndGraphics {
         /// Which items to edit. Left out, all of them.
         #[serde(default)]

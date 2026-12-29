@@ -829,21 +829,100 @@ fn line_width_on_one_layer() {
     );
 }
 
-/// An outline-font text whose size would change is left alone and listed with the reason; the
-/// stroke-font texts beside it change.
+/// `TRIGGERS ASSERT` of the text QA board set in Arial.
+fn in_arial(text: String) -> String {
+    let at = text.find("(gr_text \"TRIGGERS ASSERT\"").unwrap();
+    let bold = at + text[at..].find("(bold yes)").unwrap();
+    let mut text = text;
+    text.insert_str(bold, "(face \"Arial\")\n\t\t\t\t");
+    text
+}
+
+fn fonts_installed() -> bool {
+    if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+        eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+        return false;
+    }
+    true
+}
+
+/// The render cache of the board text `id`.
+fn text_cache(ws: &Workspace, id: &ItemId) -> Option<lf_board::RenderCache> {
+    match board(ws).item(id) {
+        Some(BoardItem::Text(t)) => t.text.render_cache.clone(),
+        _ => panic!("{id} is not a board text"),
+    }
+}
+
+/// With a font lookup, outline-font text changes with the stroke-font text beside it and is
+/// laid out again in the same commit; one undo puts its old glyphs back.
+#[test]
+fn outline_font_text_is_laid_out_again() {
+    if !fonts_installed() {
+        return;
+    }
+    let mut ws = open_copy(
+        "outline_font_text_is_laid_out_again",
+        TEXT_QA,
+        in_arial,
+        |_| {},
+    );
+    ws.set_fonts(std::sync::Arc::new(lf_font::SystemFonts::new()));
+    let face = drawn(board(&ws))
+        .into_iter()
+        .find(|d| d.what == "TRIGGERS ASSERT")
+        .unwrap();
+    let before = text_cache(&ws, &face.id).expect("laid out as it was read");
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"board_text": true}, "set": {"text_height": 2.0}}),
+    )
+    .unwrap();
+    assert_eq!(result["skipped"], json!([]), "{result}");
+    assert!(
+        ids(&result, "changed").contains(&face.id.to_string()),
+        "{result}"
+    );
+    assert!(result["fonts_used"]["Arial"].is_string(), "{result}");
+    let after = text_cache(&ws, &face.id).expect("laid out again");
+    assert_ne!(after, before);
+    run(&mut ws, json!({"command": "undo"})).unwrap();
+    assert_eq!(text_cache(&ws, &face.id), Some(before.clone()));
+    // A size the outline text already has changes nothing.
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"selected_items": [face.id.to_string()]},
+               "set": {"text_height": 1.5}}),
+    )
+    .unwrap();
+    assert_eq!(result["changed"], json!([]), "{result}");
+    assert_eq!(text_cache(&ws, &face.id), Some(before));
+    // Stroke-font text takes an outline font and is laid out in it.
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"board_text": true}, "set": {"font": "Arial"}}),
+    )
+    .unwrap();
+    assert_eq!(result["skipped"], json!([]), "{result}");
+    let changed = ids(&result, "changed");
+    assert_eq!(changed.len(), 2, "{result}");
+    for id in changed {
+        let id = lf_board::Kiid::parse(&id).unwrap();
+        assert!(text_cache(&ws, &id).is_some(), "{id}");
+    }
+}
+
+/// Without a font lookup, an outline-font text whose size would change is left alone and
+/// listed with a reason that names its font; the stroke-font texts beside it change.
 #[test]
 fn outline_font_text_is_skipped_with_a_reason() {
-    let outline = |text: String| {
-        let at = text.find("(gr_text \"TRIGGERS ASSERT\"").unwrap();
-        let bold = at + text[at..].find("(bold yes)").unwrap();
-        let mut text = text;
-        text.insert_str(bold, "(face \"Arial\")\n\t\t\t\t");
-        text
-    };
     let mut ws = open_copy(
         "outline_font_text_is_skipped_with_a_reason",
         TEXT_QA,
-        outline,
+        in_arial,
         |_| {},
     );
     let before = drawn(board(&ws));
@@ -864,7 +943,7 @@ fn outline_font_text_is_skipped_with_a_reason() {
         result["skipped"][0]["reason"]
             .as_str()
             .unwrap()
-            .contains("outline-font"),
+            .contains("Arial"),
         "{result}"
     );
     let after = drawn(board(&ws));
@@ -894,7 +973,8 @@ fn outline_font_text_is_skipped_with_a_reason() {
     .unwrap();
     assert_eq!(result["skipped"], json!([]), "{result}");
     assert_eq!(result["changed"], json!([]), "{result}");
-    // An outline font on stroke-font text would need its glyphs laid out.
+    // An outline font on stroke-font text would need its glyphs laid out, in a font the
+    // server can't find.
     let result = run(
         &mut ws,
         json!({"command": "edit_text_and_graphics",
@@ -905,10 +985,17 @@ fn outline_font_text_is_skipped_with_a_reason() {
     let skipped = ids(&result, "skipped");
     assert_eq!(skipped.len(), 2, "{result}");
     assert!(!skipped.contains(&face.id.to_string()), "{result}");
+    assert!(
+        result["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Arial"),
+        "{result}"
+    );
 }
 
 /// A text whose file names the stroke font, as `KiCad Font` or the legacy `Default Font`, is
-/// stroke text: it can't take an outline font either.
+/// stroke text: without a font lookup it can't take an outline font either.
 #[test]
 fn named_stroke_font_text_cant_take_an_outline_font() {
     let named = |text: String| {

@@ -1,5 +1,5 @@
 // Ported from KiCad: common/eda_text.cpp (EDA_TEXT_DESC, SetText, SetTextThickness, SetAutoThickness, SetTextAngle, SetItalic, SetBold, SetVisible, SetMirrored, SetHorizJustify, SetVertJustify, SetTextWidth, SetTextHeight, GetFontProp, SetFontProp, GetEffectiveTextPenWidth), include/eda_text.h (GetTextThicknessProperty), pcbnew/pcb_text.cpp (GetTextSize, GetTextThickness, SetTextThickness, SetTextAngle), pcbnew/pcb_textbox.cpp (GetTextAngle, GetTextSize, GetTextThickness, SetTextThickness), common/gr_text.cpp (GetPenSizeForNormal) @ e3efa3e
-// Deliberate differences: `Text` is the only property that doesn't clear the render cache in KiCad; every other setter does, and a text in an outline font answers `Unsupported` for those, since its glyphs can't be laid out again yet. A text in the stroke font has no cache, so the setter clears nothing. `Font` takes any face name (KiCad lists the fonts the machine has) and `KiCad Font` is the empty name the file leaves for the stroke font. `Width` and `Height` set the library size as `EDA_TEXT::SetTextWidth` does, without undoing a footprint's scale, as KiCad doesn't. A text box in a footprint can't change `Orientation` yet (KiCad rotates the box about its position). `Color` and `Hyperlink` are masked by every board class (see desc_pending.toml).
+// Deliberate differences: each setter clears the render cache where KiCad's does, `SetText` included (through `cacheShownText`); the caller lays an outline-font text out again, where KiCad does so the next time it draws or saves the text. A text in the stroke font has no cache, so the setter clears nothing. `Font` takes any face name (KiCad lists the fonts the machine has) and `KiCad Font` is the empty name the file leaves for the stroke font. `Width` and `Height` set the library size as `EDA_TEXT::SetTextWidth` does, without undoing a footprint's scale, as KiCad doesn't. A text box in a footprint can't change `Orientation` yet (KiCad rotates the box about its position). `Color` and `Hyperlink` are masked by every board class (see desc_pending.toml).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `EDA_TEXT`'s properties, which board text, fields, text boxes and table cells share.
@@ -47,26 +47,12 @@ pub(crate) fn text_mut(item: &mut BoardItem) -> Result<&mut EdaText, PropError> 
     }
 }
 
-/// `ClearRenderCache` before a change: a stroke-font text has no cache to clear, and an
-/// outline-font one can't be laid out again yet.
+/// `ClearRenderCache` before a change: an outline-font text is laid out again by the caller,
+/// and a stroke-font text has no cache to clear.
 pub(crate) fn clearing(item: &mut BoardItem) -> Result<&mut EdaText, PropError> {
     let text = text_mut(item)?;
-    if !lf_board::eda_text::is_stroke_font_name(&text.attributes.font_name) {
-        return Err(outline_unsupported());
-    }
     text.render_cache = None;
     Ok(text)
-}
-
-/// Whether a change that clears the item's render cache can be made: refused, as by every
-/// such setter here, for a text in an outline font. An item without text passes.
-pub fn check_clearable(item: &BoardItem) -> Result<(), PropError> {
-    match text(item) {
-        Some(t) if !lf_board::eda_text::is_stroke_font_name(&t.attributes.font_name) => {
-            Err(outline_unsupported())
-        }
-        _ => Ok(()),
-    }
 }
 
 /// The orientation as the board has it: a footprint's text turns with the footprint.
@@ -152,9 +138,6 @@ fn set_orientation(
     let a = as_angle(&ORIENTATION, frame, &v)?;
     match item {
         BoardItem::TextBox(tb) => {
-            if !lf_board::eda_text::is_stroke_font_name(&tb.text.attributes.font_name) {
-                return Err(outline_unsupported());
-            }
             if t.is_some() {
                 return Err(PropError::Unsupported(
                     "a text box in a footprint can't be turned yet".into(),
@@ -178,17 +161,13 @@ fn set_orientation(
     Ok(())
 }
 
-fn outline_unsupported() -> PropError {
-    PropError::Unsupported("outline-font text can't be changed until text layout is ported".into())
-}
-
 // The text itself.
 
 getter!(get_text, |_b, _i, x, _t, _f| PropValue::Text(
     x.text.clone()
 ));
 
-/// `SetText`: KiCad doesn't clear the render cache here.
+/// `SetText`, whose `cacheShownText` clears the render cache.
 fn set_text(
     _: &Board,
     _: &ItemId,
@@ -197,7 +176,7 @@ fn set_text(
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
     let s = as_text(&TEXT, &v)?.to_string();
-    text_mut(item)?.text = s;
+    clearing(item)?.text = s;
     Ok(())
 }
 

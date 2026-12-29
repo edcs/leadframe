@@ -177,12 +177,50 @@ pub fn text_placement<'a>(
     }
 }
 
+/// Each face texts asked for and the font one of them was laid out in. Bold and italic texts in
+/// one face can be laid out in different fonts, so the font named for a face is that of its
+/// regular style when a regular text asked for it, and otherwise of the first style asked for
+/// in the order bold, italic, bold italic.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FontsUsed {
+    /// By face: the rank of the style the font was found for, and the font.
+    by_face: BTreeMap<String, (u8, String)>,
+}
+
+impl FontsUsed {
+    /// Notes that a text in `face`, bold and italic as given, was laid out in `font`.
+    pub fn note(&mut self, face: &str, bold: bool, italic: bool, font: &str) {
+        let rank = u8::from(bold) + 2 * u8::from(italic);
+        match self.by_face.get_mut(face) {
+            Some(held) if held.0 <= rank => {}
+            Some(held) => *held = (rank, font.to_string()),
+            None => {
+                self.by_face
+                    .insert(face.to_string(), (rank, font.to_string()));
+            }
+        }
+    }
+
+    /// Whether no text was laid out.
+    pub fn is_empty(&self) -> bool {
+        self.by_face.is_empty()
+    }
+
+    /// Each face and the font named for it.
+    pub fn into_map(self) -> BTreeMap<String, String> {
+        self.by_face
+            .into_iter()
+            .map(|(face, (_, font))| (face, font))
+            .collect()
+    }
+}
+
 /// What [`Board::relayout_outline_text`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayoutReport {
     /// How many texts were laid out.
     pub laid_out: usize,
-    /// Each face a text asked for, and the font it was laid out in.
+    /// Each face a text asked for, and the font it was laid out in, as [`FontsUsed`] names it.
     pub fonts_used: BTreeMap<String, String>,
     /// The items whose caches were laid out, in board order.
     pub items: Vec<ItemId>,
@@ -199,7 +237,7 @@ impl Board {
         fonts: &dyn FontResolver,
         resolve_text: impl Fn(&Board, &TextPlacement) -> String,
     ) -> RelayoutReport {
-        let mut report = RelayoutReport::default();
+        let mut used = FontsUsed::default();
         let mut caches = Vec::new();
         {
             let owners = footprint_owners(self);
@@ -207,38 +245,142 @@ impl Board {
                 let Some(placement) = text_placement(item, owners.get(id).copied()) else {
                     continue;
                 };
-                let a = &placement.text.attributes;
-                if is_stroke_font_name(&a.font_name) {
-                    continue;
+                if let Some(cache) = self.cache_for(&placement, fonts, &resolve_text, &mut used) {
+                    caches.push((*id, cache));
                 }
-                let Some(font) =
-                    fonts.resolve(&a.font_name, a.bold, a.italic, &self.embedded_files)
-                else {
-                    continue;
-                };
-                report
-                    .fonts_used
-                    .insert(a.font_name.clone(), font.name().to_string());
-                let resolved = resolve_text(self, &placement);
-                let shown = placement.shown_text(&resolved, font.as_ref());
-                caches.push((*id, placement.layout(&shown, font.as_ref())));
             }
         }
-        for (id, cache) in caches {
-            let Some(item) = self.item_mut(&id) else {
+        self.put_caches(caches, used)
+    }
+
+    /// Lays out the outline-font text of the items `ids` that has no render cache, as KiCad
+    /// lays out a text whose cache a change cleared the next time it draws or saves it. A text
+    /// with a cache, in the stroke font, in a table, or whose face `fonts` can't find is left
+    /// as it is.
+    pub fn lay_out_cleared_text(
+        &mut self,
+        ids: &[ItemId],
+        fonts: &dyn FontResolver,
+        resolve_text: impl Fn(&Board, &TextPlacement) -> String,
+    ) -> RelayoutReport {
+        let mut used = FontsUsed::default();
+        let mut caches = Vec::new();
+        for id in ids {
+            let Some(item) = self.item(id) else {
                 continue;
             };
-            let eda = match item {
-                BoardItem::Text(t) => &mut t.text,
-                BoardItem::Field(f) => &mut f.text.text,
-                BoardItem::Dimension(d) => &mut d.text.text,
-                BoardItem::TextBox(tb) => &mut tb.text,
-                _ => continue,
+            if !text_of(item).is_some_and(needs_layout) {
+                continue;
+            }
+            let owner =
+                self.index()
+                    .listed_by(id)
+                    .iter()
+                    .find_map(|owner| match self.item(owner) {
+                        Some(BoardItem::Footprint(fp)) => Some(&**fp),
+                        _ => None,
+                    });
+            let Some(placement) = text_placement(item, owner) else {
+                continue;
+            };
+            if let Some(cache) = self.cache_for(&placement, fonts, &resolve_text, &mut used) {
+                caches.push((*id, cache));
+            }
+        }
+        self.put_caches(caches, used)
+    }
+
+    /// The cache `placement`'s text gets in the font `fonts` finds for it, noted in `used`;
+    /// `None` for stroke-font text and a face that can't be found.
+    fn cache_for(
+        &self,
+        placement: &TextPlacement,
+        fonts: &dyn FontResolver,
+        resolve_text: &impl Fn(&Board, &TextPlacement) -> String,
+        used: &mut FontsUsed,
+    ) -> Option<RenderCache> {
+        let a = &placement.text.attributes;
+        if is_stroke_font_name(&a.font_name) {
+            return None;
+        }
+        let font = fonts.resolve(&a.font_name, a.bold, a.italic, &self.embedded_files)?;
+        used.note(&a.font_name, a.bold, a.italic, font.name());
+        let resolved = resolve_text(self, placement);
+        let shown = placement.shown_text(&resolved, font.as_ref());
+        Some(placement.layout(&shown, font.as_ref()))
+    }
+
+    /// Puts each cache in its item's text.
+    fn put_caches(
+        &mut self,
+        caches: Vec<(ItemId, RenderCache)>,
+        used: FontsUsed,
+    ) -> RelayoutReport {
+        let mut report = RelayoutReport::default();
+        for (id, cache) in caches {
+            let Some(eda) = self.item_mut(&id).and_then(text_of_mut) else {
+                continue;
             };
             eda.render_cache = Some(cache);
             report.laid_out += 1;
             report.items.push(id);
         }
+        report.fonts_used = used.into_map();
         report
+    }
+}
+
+/// The text of a board text, a field, a dimension or a text box: the items whose text a
+/// [`TextPlacement`] places.
+pub fn text_of(item: &BoardItem) -> Option<&EdaText> {
+    match item {
+        BoardItem::Text(t) => Some(&t.text),
+        BoardItem::Field(f) => Some(&f.text.text),
+        BoardItem::Dimension(d) => Some(&d.text.text),
+        BoardItem::TextBox(tb) => Some(&tb.text),
+        _ => None,
+    }
+}
+
+/// [`text_of`], to change.
+pub fn text_of_mut(item: &mut BoardItem) -> Option<&mut EdaText> {
+    match item {
+        BoardItem::Text(t) => Some(&mut t.text),
+        BoardItem::Field(f) => Some(&mut f.text.text),
+        BoardItem::Dimension(d) => Some(&mut d.text.text),
+        BoardItem::TextBox(tb) => Some(&mut tb.text),
+        _ => None,
+    }
+}
+
+/// Whether `text` is in an outline font and has no render cache: a change cleared it, as
+/// KiCad's setters do, or the text is new.
+pub fn needs_layout(text: &EdaText) -> bool {
+    !is_stroke_font_name(&text.attributes.font_name) && text.render_cache.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The font named for a face is the regular style's, whatever order the texts come in, and
+    /// otherwise the first of bold, italic and bold italic.
+    #[test]
+    fn fonts_used_names_the_regular_styles_font() {
+        let named = |notes: &[(bool, bool, &str)]| {
+            let mut used = FontsUsed::default();
+            for (bold, italic, font) in notes {
+                used.note("Calibri", *bold, *italic, font);
+            }
+            used.into_map()["Calibri"].clone()
+        };
+        let regular = (false, false, "Noto Sans");
+        let bold = (true, false, "Noto Sans Bold");
+        let italic = (false, true, "Noto Sans Italic");
+        let both = (true, true, "Noto Sans Bold Italic");
+        assert_eq!(named(&[bold, italic, regular]), "Noto Sans");
+        assert_eq!(named(&[regular, bold]), "Noto Sans");
+        assert_eq!(named(&[both, italic, bold]), "Noto Sans Bold");
+        assert_eq!(named(&[both, italic]), "Noto Sans Italic");
     }
 }

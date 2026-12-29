@@ -18,7 +18,7 @@ export type About = AboutName | {
 export type AboutName = "centre" | "anchor";
 
 /**
- * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline-font text), `revision_mismatch`.
+ * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (a font not found), `revision_mismatch`.
  */
 export type AddItemsCommand = {
   /**
@@ -56,6 +56,10 @@ export type AddItemsResult = {
    * The top-level items that changed: the new ones, with those whose net the change spread through copper.
    */
   changed: ItemSummary[];
+  /**
+   * Each face that outline-font text the call laid out again asked for, and the font it was laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was laid out in another font, the regular style's font is named. Left out when the call laid no text out.
+   */
+  fonts_used?: Record<string, unknown>;
   /**
    * The frame the coordinates are in, when the command was given one.
    */
@@ -1376,7 +1380,7 @@ export type EdgeShape = {
 };
 
 /**
- * Edit footprint fields and text, board text, graphics and dimensions across the board as KiCad's Edit Text & Graphics Properties dialog does. `filter` picks them (all by default); `set` is `"layer_defaults"` (each takes Board Setup's line width and text style for its layer class) or values: `layer`, `visible` (fields), `line_width`, `font`, `bold`, `italic`, `text_width`, `text_height`, `text_thickness`, `auto_thickness`, `keep_upright` and `center_on_footprint` (footprint text). Lengths are millimetres. Locked items, and outline-font text whose glyphs the change would lay out again, are left alone and listed in `skipped` with the reason. Errors: `invalid_argument` (a layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ * Edit footprint fields and text, board text, graphics and dimensions across the board as KiCad's Edit Text & Graphics Properties dialog does. `filter` picks them (all by default); `set` is `"layer_defaults"` (each takes Board Setup's line width and text style for its layer class) or values: `layer`, `visible` (fields), `line_width`, `font`, `bold`, `italic`, `text_width`, `text_height`, `text_thickness`, `auto_thickness`, `keep_upright` and `center_on_footprint` (footprint text). Lengths are millimetres. Locked items, and outline-font text without a font, are left alone and listed in `skipped` with the reason. Errors: `invalid_argument` (a layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.
  */
 export type EditTextAndGraphicsCommand = {
   /**
@@ -1410,6 +1414,10 @@ export type EditTextAndGraphicsResult = {
    * The items that changed; a change to a footprint's field or drawing shows as the footprint.
    */
   changed: ItemSummary[];
+  /**
+   * Each face that outline-font text the call laid out again asked for, and the font it was laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was laid out in another font, the regular style's font is named. Left out when the call laid no text out.
+   */
+  fonts_used?: Record<string, unknown>;
   /**
    * The board's revision afterwards. A call that changes nothing leaves it as it was.
    */
@@ -3118,7 +3126,7 @@ export type HoleDrill = {
  */
 export type ItemDetail = {
   /**
-   * True when the shape is a stand-in: a barcode, a reference image that isn't a PNG or JPEG it can decode (one too large included), drawn as a labelled outline, or text in an outline font the file doesn't carry, measured with the stroke font.
+   * True when the shape is a stand-in: a barcode, a reference image that isn't a PNG or JPEG it can decode (one too large included), drawn as a labelled outline, or text in an outline font without glyphs for what it shows (no font was found to lay it out), measured with the stroke font.
    */
   approximate?: boolean | null;
   /**
@@ -3766,6 +3774,10 @@ export type Mutation = {
    * The top-level items that changed, with those whose net the change spread through copper. A change to a pad or field shows as its footprint.
    */
   changed: ItemSummary[];
+  /**
+   * Each face that outline-font text the call laid out again asked for, and the font it was laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was laid out in another font, the regular style's font is named. Left out when the call laid no text out.
+   */
+  fonts_used?: Record<string, unknown>;
   /**
    * The frame the coordinates are in, when the command was given one.
    */
@@ -4776,6 +4788,10 @@ export type SetPropertiesResult = {
    * The top-level items that changed, with those whose net the change spread through copper. A change to a pad or field shows as its footprint.
    */
   changed: ItemSummary[];
+  /**
+   * Each face that outline-font text the call laid out again asked for, and the font it was laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was laid out in another font, the regular style's font is named. Left out when the call laid no text out.
+   */
+  fonts_used?: Record<string, unknown>;
   /**
    * The frame the coordinates are in, when the command was given one.
    */

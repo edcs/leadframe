@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked) @ e3efa3e
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is laid out by the commit (`crate::text_layout`), and is `unsupported` where the server has no font for it; a table cell in an outline font without its cache is `unsupported`, as table cells aren't laid out again. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `set_properties`, `add_items` and `delete_items`: the changes that setting properties on
@@ -7,10 +7,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use lf_board::eda_text::is_stroke_font_name;
 use lf_board::effective_shape::board_net_settings;
 use lf_board::footprint_defaults::ItemStyles;
 use lf_board::net_settings::CompiledNetSettings;
+use lf_board::outline_text::needs_layout;
 use lf_board::padstack::is_back_layer;
 use lf_board::{
     Arc, Board, BoardChild, BoardItem, EdaText, Footprint, GeneratorKind, HorizAlign, ItemId, Kiid,
@@ -896,11 +896,10 @@ pub(crate) fn stage_entries(
                     _ => {}
                 }
             }
-            if outline_text_without_cache(&item) {
+            if table_cell_without_cache(&item) {
                 return Err(ApiError::unsupported(format!(
-                    "{given}: a {} in an outline font needs its render cache until text layout \
-                     is ported",
-                    kind_name(&item)
+                    "{given}: a table cell in an outline font needs its render cache, as \
+                     table cells aren't laid out again"
                 )));
             }
             // A key another item holds, as its key or as its UUID, can't be written for a
@@ -1339,17 +1338,12 @@ fn made(kind: &str, layer: PcbLayerId, defaults: &NewItemDefaults) -> BoardItem 
     }
 }
 
-/// Whether the item holds text in an outline font without the glyphs a board file caches
-/// for it, which can't be laid out until text layout is ported.
-fn outline_text_without_cache(item: &BoardItem) -> bool {
-    let bare =
-        |t: &EdaText| !is_stroke_font_name(&t.attributes.font_name) && t.render_cache.is_none();
+/// Whether the item is a table with a cell in an outline font without the glyphs a board file
+/// caches for it. Other text is laid out as it is added (see `crate::text_layout`); table cells
+/// keep the glyphs they are given.
+fn table_cell_without_cache(item: &BoardItem) -> bool {
     match item {
-        BoardItem::Text(t) => bare(&t.text),
-        BoardItem::Field(f) => bare(&f.text.text),
-        BoardItem::TextBox(t) => bare(&t.text),
-        BoardItem::Dimension(d) => bare(&d.text.text),
-        BoardItem::Table(t) => t.cells.iter().any(|c| bare(&c.text_box.text)),
+        BoardItem::Table(t) => t.cells.iter().any(|c| needs_layout(&c.text_box.text)),
         _ => false,
     }
 }

@@ -357,6 +357,11 @@ impl Document {
             keep_paths: false,
         };
         let staged = stage_entries(&mut self.board, vec![entry], how, None, frame)?;
+        crate::text_layout::check_layout(
+            &self.board,
+            &staged.changes,
+            self.fonts().map(|f| f.as_ref()),
+        )?;
         Ok(staged.changes)
     }
 

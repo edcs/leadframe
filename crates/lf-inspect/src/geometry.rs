@@ -494,7 +494,9 @@ fn geometry_of(
 
 /// `PCB_BARCODE`'s stand-in, a reference image that won't decode (`image_decode`), and outline-font
 /// text without a cache matching what it shows: the item is drawn and measured as a labelled
-/// approximation. Text is read with the board's
+/// approximation. The server lays outline-font text out as it reads a board and as edits
+/// change it, so such text is approximate only where it had no font: in the browser on its
+/// own, or in a face no font was found for. Text is read with the board's
 /// own variables; [`is_approximate_with_variables`] adds the project's.
 pub fn is_approximate(board: &Board, id: &ItemId) -> bool {
     let owner = match board.item(id) {

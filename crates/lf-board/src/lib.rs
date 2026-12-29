@@ -103,7 +103,7 @@ pub use item_transform::ItemTransform;
 pub use kiid::{ItemId, Kiid};
 pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
 pub use netinfo::NetInfo;
-pub use outline_text::{RelayoutReport, TextPlacement, text_placement};
+pub use outline_text::{FontsUsed, RelayoutReport, TextPlacement, text_placement};
 pub use pad::{Pad, PadAttrib, PadProp, PadSimElectricalType};
 pub use padstack::{
     BackdrillMode, CopperLayerProps, CustomShapeZoneMode, DrillProps, DrillShape, DrillSpan,

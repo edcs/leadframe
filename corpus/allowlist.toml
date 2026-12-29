@@ -182,19 +182,13 @@
 "F.Cu" = "a zone filled before KiCad 6, with a stroked fill: KiCad grows the stored fill by half the zone's minimum width when it reads it (InflateWithLinkedHoles), which needs polygon offsetting Leadframe doesn't have, so draws the fill as stored"
 "B.Cu" = "a zone filled before KiCad 6, with a stroked fill: KiCad grows the stored fill by half the zone's minimum width when it reads it (InflateWithLinkedHoles), which needs polygon offsetting Leadframe doesn't have, so draws the fill as stored"
 
-# Layers on which `cargo xtask render-check` lets the mask for text in a font the oracle's
-# machine lacks hide more than 10% of what is drawn, by board and then by layer: the raised cap
-# and why. The rest of the layer is still compared at the usual tolerance. An entry whose layer
-# stays within 10% fails the check, as does one above 90%. Each is the share measured on leto plus four
-# points (CI's substitute fonts differ), rounded up, never above 90%; so it fails when more of a layer is masked than was.
-[font_cap."vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb"]
-"F.Silkscreen" = { cap = 0.64, reason = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed (60% masked)" }
-"B.Silkscreen" = { cap = 0.78, reason = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed (73% masked)" }
-
-[font_cap."vendor/kicad/qa/data/pcbnew/issue14549.kicad_pcb"]
-"F.Silkscreen" = { cap = 0.53, reason = "text in Calibri, a proprietary font the board doesn't embed (49% masked)" }
-"B.Silkscreen" = { cap = 0.90, reason = "text in Calibri, a proprietary font the board doesn't embed (88% masked)" }
-"B.Mask" = { cap = 0.15, reason = "text in Calibri, a proprietary font the board doesn't embed (11% masked)" }
+# Layers on which `cargo xtask render-check` lets the mask for text in a font the font lookup can't
+# find hide more than 10% of what is drawn, by board and then by layer: the raised cap and why, as
+# `[font_cap."<board>"]` with `"<layer>" = { cap = 0.5, reason = "..." }`. The rest of the layer is
+# still compared at the usual tolerance. An entry whose layer stays within 10% fails the check, as
+# does one above 90%. The check lays outline-font text out again in the fonts fontconfig finds,
+# the substitutes kicad-cli uses too, so only a machine whose fontconfig finds nothing needs one,
+# and none is listed.
 
 # Nets on which `cargo xtask connectivity-check` lets a board differ from KiCad's DRC report, by board
 # and then by net (empty for items without one), each with the cause in KiCad's source. An entry for a

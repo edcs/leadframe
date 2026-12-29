@@ -72,7 +72,8 @@ fn demos_fully_typed() {
 /// outline-font text is laid out again with the system's fonts before it is compared, and a
 /// `render_cache` that fills KiCad's shape to within the text-shape tolerance counts as
 /// equal: KiCad's bytes take its place, since KiCad fractures glyph holes and Leadframe
-/// doesn't.
+/// doesn't. Fonts depend on the machine, so boards with outline-font text are checked only
+/// with `LEADFRAME_REQUIRE_FONTS` set, and skipped with a message otherwise.
 ///
 /// Every covered board differs today, so each is listed under `[resave_pending]` in
 /// `corpus/allowlist.toml` with its class, as under `[conversion_pending]`. The test fails
@@ -87,7 +88,10 @@ fn old_format_boards_resave_cleanly() {
     let mut observed = BTreeMap::new();
     let allowlist = Allowlist::load(&root).unwrap();
     let (pending, reassigned) = (allowlist.resave_pending, allowlist.nets_reassigned);
-    let fonts = SystemFonts::new();
+    // Fonts depend on the machine: without `LEADFRAME_REQUIRE_FONTS`, boards with outline-font
+    // text are skipped rather than laid out in whatever fonts this machine has.
+    let fonts = std::env::var_os("LEADFRAME_REQUIRE_FONTS").map(|_| SystemFonts::new());
+    let mut font_skipped = 0;
     let no_variables = BTreeMap::new();
     for path in reassigned.keys() {
         let old = |e: &lf_conformance::Entry| e.path == *path && !e.current_format;
@@ -98,6 +102,15 @@ fn old_format_boards_resave_cleanly() {
     }
     for entry in manifest.boards.iter().filter(|e| !e.current_format) {
         let text = std::fs::read_to_string(root.join(&entry.path)).unwrap();
+        if fonts.is_none() && text.contains("(face \"") {
+            eprintln!(
+                "skipping {}: it has outline-font text; set LEADFRAME_REQUIRE_FONTS to check it \
+                 with the fonts CI installs",
+                entry.path
+            );
+            font_skipped += 1;
+            continue;
+        }
         // Every old-format board reads, fully typed: one that stops doing so fails here
         // rather than dropping out of the gate.
         let mut board = match lf_pcb_io::read_board(&text) {
@@ -132,9 +145,11 @@ fn old_format_boards_resave_cleanly() {
         }
         // KiCad lays outline-font text out again as it saves, so Leadframe does too, as
         // it does when it reads a board with a font lookup.
-        let laid_out = board
-            .relayout_outline_text(&fonts, |b, p| p.resolved_text(b, &no_variables))
-            .laid_out;
+        let laid_out = fonts.as_ref().map_or(0, |fonts| {
+            board
+                .relayout_outline_text(fonts, |b, p| p.resolved_text(b, &no_variables))
+                .laid_out
+        });
         let ours = if expected == 0 && laid_out == 0 {
             given.clone()
         } else {
@@ -167,7 +182,7 @@ fn old_format_boards_resave_cleanly() {
     }
     let count = |kind| observed.values().filter(|o| o.kind == kind).count();
     println!(
-        "old-format boards: {checked} checked, {} re-saved identically, {} identical but for UUIDs KiCad made up, {} differ, {with_raw} unreadable or with raw nodes, {skipped} skipped",
+        "old-format boards: {checked} checked, {} re-saved identically, {} identical but for UUIDs KiCad made up, {} differ, {with_raw} unreadable or with raw nodes, {skipped} skipped, {font_skipped} skipped for their fonts",
         count(Kind::Match),
         count(Kind::InventedUuidsOnly),
         count(Kind::Differs)
@@ -175,6 +190,7 @@ fn old_format_boards_resave_cleanly() {
     oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     if skipped == 0
+        && font_skipped == 0
         && let Err(e) = check_pending("resave_pending", &pending, &observed)
     {
         panic!("{e}");

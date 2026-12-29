@@ -838,25 +838,166 @@ fn set_properties_goes_in_a_batch() {
     assert_eq!(value_of(&mut ws, &track, "Width").unwrap(), width);
 }
 
+fn fonts_installed() -> bool {
+    if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+        eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+        return false;
+    }
+    true
+}
+
+/// The outline-font text of issue14549: `DEBUG` in bold Calibri, mirrored on the back.
+const CALIBRI_TEXT: &str = "8966225b-8a98-45ac-9e7e-e1a7fe2449ee";
+
+/// The render cache of item `id`.
+fn cache_of(ws: &Workspace, id: &str) -> Option<lf_board::RenderCache> {
+    let board = &ws.documents()[0].board;
+    let key = lf_board::Kiid::parse(id).unwrap();
+    let eda = match board.item(&key) {
+        Some(lf_board::BoardItem::Text(t)) => &t.text,
+        Some(lf_board::BoardItem::Field(f)) => &f.text.text,
+        Some(lf_board::BoardItem::TextBox(tb)) => &tb.text,
+        Some(lf_board::BoardItem::Dimension(d)) => &d.text.text,
+        _ => panic!("{id} is not a text"),
+    };
+    eda.render_cache.clone()
+}
+
+/// The cache `EDA_TEXT::GetRenderCache` gives item `id` as the board holds it now, in the font
+/// the system's lookup finds.
+fn laid_out(ws: &Workspace, id: &str) -> lf_board::RenderCache {
+    use lf_board::FontResolver;
+    let doc = &ws.documents()[0];
+    let board = &doc.board;
+    let key = lf_board::Kiid::parse(id).unwrap();
+    let owners = lf_board::outline_text::footprint_owners(board);
+    let item = board.item(&key).unwrap();
+    let placement = lf_board::text_placement(item, owners.get(&key).copied()).unwrap();
+    let a = &placement.text.attributes;
+    let font = lf_font::SystemFonts::new()
+        .resolve(&a.font_name, a.bold, a.italic, &board.embedded_files)
+        .expect("fontconfig finds a font");
+    let variables = doc
+        .project_settings()
+        .map(|p| p.text_variables.clone())
+        .unwrap_or_default();
+    let resolved = placement.resolved_text(board, &variables);
+    let shown = placement.shown_text(&resolved, font.as_ref());
+    placement.layout(&shown, font.as_ref())
+}
+
+/// Every property whose setter clears the render cache in KiCad lays an outline-font text out
+/// again in the same commit, and its undo puts the old cache back exactly.
 #[test]
-fn outline_font_text_is_unsupported() {
+fn outline_font_text_is_laid_out_again() {
+    if !fonts_installed() {
+        return;
+    }
     let mut ws = opened_copy(
-        "outline_font_text_is_unsupported",
+        "outline_font_text_is_laid_out_again",
         "qa/data/pcbnew",
         "issue14549",
     );
-    let e = set(
-        &mut ws,
-        &["8966225b-8a98-45ac-9e7e-e1a7fe2449ee"],
+    ws.set_fonts(std::sync::Arc::new(lf_font::SystemFonts::new()));
+    let before = cache_of(&ws, CALIBRI_TEXT).expect("read with a cache");
+    for properties in [
+        serde_json::json!({"Text": "RELEASE"}),
+        serde_json::json!({"Font": "Liberation Mono"}),
+        serde_json::json!({"Bold": false}),
+        serde_json::json!({"Italic": true}),
         serde_json::json!({"Height": 2.5}),
+        serde_json::json!({"Orientation": 90}),
+        serde_json::json!({"Mirrored": false}),
+        serde_json::json!({"Horizontal Justification": "Right"}),
+        serde_json::json!({"Vertical Justification": "Top"}),
+    ] {
+        let revision_before = revision(&mut ws);
+        let result = set(&mut ws, &[CALIBRI_TEXT], properties.clone())
+            .unwrap_or_else(|e| panic!("{properties}: {e:?}"));
+        assert_eq!(
+            result["revision"],
+            revision_before + 1,
+            "{properties}: {result}"
+        );
+        let cache = cache_of(&ws, CALIBRI_TEXT).expect("laid out");
+        assert_ne!(cache, before, "{properties}");
+        assert_eq!(cache, laid_out(&ws, CALIBRI_TEXT), "{properties}");
+        assert!(result["fonts_used"].is_object(), "{properties}: {result}");
+        run(&mut ws, Command::Undo).unwrap();
+        assert_eq!(
+            cache_of(&ws, CALIBRI_TEXT),
+            Some(before.clone()),
+            "{properties}: the undo puts the old cache back"
+        );
+    }
+}
+
+/// A result that lays text out says which font stood in for the face it asked for.
+#[test]
+fn fonts_used_names_the_font_that_stands_in() {
+    if !fonts_installed() {
+        return;
+    }
+    let to = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-properties/fonts_used_names_the_font_that_stands_in");
+    let _ = std::fs::remove_dir_all(&to);
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/text/outline-fonts.kicad_pcb"),
+        to.join("outline-fonts.kicad_pcb"),
     )
-    .expect_err("the call is refused");
-    assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
-    assert!(
-        e.message
-            .contains("outline-font text can't be changed until text layout is ported"),
-        "{e:?}"
+    .unwrap();
+    let mut ws = Workspace::new(&to);
+    ws.set_fonts(std::sync::Arc::new(lf_font::SystemFonts::new()));
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "outline-fonts.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let ubuntu = "7e7e0000-0000-4000-8000-000000000005";
+    let result = set(
+        &mut ws,
+        &[ubuntu],
+        serde_json::json!({"Text": "Noto Sans stands in"}),
+    )
+    .unwrap();
+    assert_eq!(result["fonts_used"]["Ubuntu Sans"], "Noto Sans", "{result}");
+    assert_eq!(cache_of(&ws, ubuntu), Some(laid_out(&ws, ubuntu)));
+    // A change that keeps the cache lays nothing out.
+    let result = set(&mut ws, &[ubuntu], serde_json::json!({"Locked": true})).unwrap();
+    assert!(result.get("fonts_used").is_none(), "{result}");
+}
+
+/// Without a font lookup, a change that would lay an outline-font text out again is refused,
+/// naming the font it can't find.
+#[test]
+fn without_a_resolver_outline_edits_are_still_refused() {
+    let mut ws = opened_copy(
+        "without_a_resolver_outline_edits_are_still_refused",
+        "qa/data/pcbnew",
+        "issue14549",
     );
+    let before = cache_of(&ws, CALIBRI_TEXT);
+    for properties in [
+        serde_json::json!({"Height": 2.5}),
+        serde_json::json!({"Text": "RELEASE"}),
+    ] {
+        let e = set(&mut ws, &[CALIBRI_TEXT], properties.clone()).expect_err("the call is refused");
+        assert_eq!(e.code, ErrorCode::Unsupported, "{properties}: {e:?}");
+        assert!(e.message.contains("Calibri"), "{properties}: {e:?}");
+        assert!(!e.message.contains("ported"), "{properties}: {e:?}");
+    }
+    assert_eq!(cache_of(&ws, CALIBRI_TEXT), before);
+    assert_eq!(revision(&mut ws), 0);
+    // A change that keeps the cache still goes through.
+    set(
+        &mut ws,
+        &[CALIBRI_TEXT],
+        serde_json::json!({"Locked": true}),
+    )
+    .unwrap();
 }
 
 #[test]

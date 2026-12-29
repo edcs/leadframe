@@ -1428,7 +1428,8 @@ pub fn stage_ungroup(
 /// selection is the handler's: `FilterCollectorForHierarchy`, then the locked filter, which
 /// refuses the call. Each text, field or text box takes the justification and keeps its
 /// position (`SetHorizJustify`); anything else is left alone. An outline-font text loses its
-/// render cache, as `ClearRenderCache` drops it.
+/// render cache, as `ClearRenderCache` drops it, and the commit lays it out again where the
+/// server has fonts.
 pub fn stage_justify_text(
     board: &Board,
     command: &Command,

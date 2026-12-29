@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/dialogs/dialog_global_edit_tracks_and_vias.cpp (DIALOG_GLOBAL_EDIT_TRACKS_AND_VIAS::TransferDataFromWindow, visitItem, processItem, buildFilterLists), pcbnew/edit_track_width.cpp (PCB_EDIT_FRAME::SetTrackSegmentWidth), pcbnew/pcb_track.cpp (PCB_TRACK::GetWidthConstraint, PCB_VIA::GetWidthConstraint, GetDrillConstraint, SetSizeFromRules), pcbnew/drc/drc_engine.cpp (DRC_ENGINE::loadImplicitRules: the board setup, micro-via and net class track width, diff pair width, via diameter and hole size rules; MatchDpSuffix), pcbnew/pcbexpr_functions.cpp (inDiffPairFunc), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `rules.min_*` parameters), common/netclass.cpp (ContainsNetclassWithName, the default class values), common/project/net_settings.cpp (makeEffectiveNetclass, addMissingDefaults), pcbnew/dialogs/panel_setup_tracks_and_vias.cpp (the predefined via sizes' ValidateViaParameters), pcbnew/dialogs/dialog_global_edit_text_and_graphics.cpp (DIALOG_GLOBAL_EDIT_TEXT_AND_GRAPHICS::TransferDataFromWindow, visitItem, processItem), pcbnew/pcb_text.cpp, pcb_textbox.cpp, pcb_shape.cpp, pcb_dimension.cpp and pcb_barcode.cpp (StyleFromSettings), common/string_utils.cpp (WildCompareString) @ e3efa3e
-// Deliberate differences: KiCad's dialog checks no locks and edits locked tracks and vias; here a locked item (one in a locked group or generator too) that the edit would change is left alone and listed in `skipped`, unless `include_locked`, which gives KiCad's result. The dialog offers only the board's predefined track widths and via sizes; the command takes any width, or any via size and drill, of at least 0.001 mm, with the drill under the size, as the predefined sizes' validation asks; as each predefined via size does, `via_size` and `via_drill` come together. "Selected items only" is the items named in `selected_items`, with the members of groups and generators named. Custom rules (`.kicad_dru`) and tuning profile rules aren't read: the net class path takes the net class's values pinned to the board setup minimums, as KiCad's implicit rules give them. The net class filter compares class names exactly, where `ContainsNetclassWithName` uses `wxString::Matches`, so a class whose name holds `*` or `?` would match as a pattern there. The via annular rings and via protection features settings aren't offered. A net or class the board lacks is refused, where the dialog's lists can't name one. In Edit Text & Graphics Properties: KiCad's dialog checks no locks either; a locked item (`IsLocked()`) that the edit would change is left alone and listed in `skipped` with the reason, unless `include_locked`. Outline-font text that a change would lay out again (any setter that clears the render cache) is left alone and listed too, as its glyphs can't be laid out yet, and so is stroke-font text given an outline font. The scope's kinds all default to true while none is asked for, where the dialog remembers its ticks. Table cells aren't edited. Keep upright isn't set on a footprint's text box. Center on footprint moves footprint text and fields, not text boxes or dimensions, to the centre of the footprint's box without text (`GetCenter`) as it was before the edit. A text box's line width is set as its stored border width, where KiCad scales it by a scaled footprint's scale. A font is set by name, where the dialog picks the face's bold or italic variant. A layer the board hasn't enabled, or a negative line width or thickness, is refused, where the dialog's lists can't name one and its boxes take any value. The project's `defaults` are read where it has them and in range, and the board's kept otherwise, where KiCad takes the compiled defaults.
+// Deliberate differences: KiCad's dialog checks no locks and edits locked tracks and vias; here a locked item (one in a locked group or generator too) that the edit would change is left alone and listed in `skipped`, unless `include_locked`, which gives KiCad's result. The dialog offers only the board's predefined track widths and via sizes; the command takes any width, or any via size and drill, of at least 0.001 mm, with the drill under the size, as the predefined sizes' validation asks; as each predefined via size does, `via_size` and `via_drill` come together. "Selected items only" is the items named in `selected_items`, with the members of groups and generators named. Custom rules (`.kicad_dru`) and tuning profile rules aren't read: the net class path takes the net class's values pinned to the board setup minimums, as KiCad's implicit rules give them. The net class filter compares class names exactly, where `ContainsNetclassWithName` uses `wxString::Matches`, so a class whose name holds `*` or `?` would match as a pattern there. The via annular rings and via protection features settings aren't offered. A net or class the board lacks is refused, where the dialog's lists can't name one. In Edit Text & Graphics Properties: KiCad's dialog checks no locks either; a locked item (`IsLocked()`) that the edit would change is left alone and listed in `skipped` with the reason, unless `include_locked`. Outline-font text that a change would lay out again (any setter that clears the render cache), and stroke-font text given an outline font, is laid out again by the commit (`crate::text_layout`); where the server has no font for it, it is left alone and listed too, with a reason that names the font. The scope's kinds all default to true while none is asked for, where the dialog remembers its ticks. Table cells aren't edited. Keep upright isn't set on a footprint's text box. Center on footprint moves footprint text and fields, not text boxes or dimensions, to the centre of the footprint's box without text (`GetCenter`) as it was before the edit. A text box's line width is set as its stored border width, where KiCad scales it by a scaled footprint's scale. A font is set by name, where the dialog picks the face's bold or italic variant. A layer the board hasn't enabled, or a negative line width or thickness, is refused, where the dialog's lists can't name one and its boxes take any value. The project's `defaults` are read where it has them and in range, and the board's kept otherwise, where KiCad takes the compiled defaults.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `edit_tracks_and_vias`: KiCad's Edit Track & Via Properties dialog, which sets the width and
@@ -10,18 +10,18 @@
 
 use std::collections::HashSet;
 
-use lf_board::eda_text::{TEXT_MAX_SIZE_MM, TEXT_MIN_SIZE_MM, is_stroke_font_name};
+use lf_board::eda_text::{TEXT_MAX_SIZE_MM, TEXT_MIN_SIZE_MM};
 use lf_board::effective_shape::board_net_settings;
 use lf_board::item_box::item_box;
 use lf_board::net_settings::CompiledNetSettings;
 use lf_board::project::ProjectSettings;
 use lf_board::{
-    Board, BoardChild, BoardItem, FieldId, Footprint, ItemId, LayerClass, PcbLayerId, Via, ViaType,
+    Board, BoardChild, BoardItem, FieldId, FontResolver, Footprint, ItemId, LayerClass, PcbLayerId,
+    Via, ViaType,
 };
 use lf_commit::Change;
 use lf_geom::{IU_PER_MM, ki_round, mm_to_iu};
 use lf_inspect::{Inspector, ResolvedFrame};
-use lf_props::classes::eda_text::check_clearable;
 use lf_props::{PropError, parse_value, table_of};
 use serde_json::Value;
 
@@ -33,6 +33,7 @@ use crate::dispatch::coordinate;
 use crate::edit::{NewItemDefaults, is_locked};
 use crate::error::ApiError;
 use crate::result::SkippedItem;
+use crate::text_layout::{layout_refusal, same_but_caches};
 
 /// `GEOMETRY_MIN_SIZE`: 0.001 mm.
 const GEOMETRY_MIN_SIZE: i32 = 1_000;
@@ -883,6 +884,8 @@ struct GraphicContext<'a> {
     /// false )`, without text), as the board was before the edit.
     inspector: &'a Inspector,
     include_locked: bool,
+    /// The font lookup outline-font text the edit changes is laid out with, if there is one.
+    fonts: Option<&'a dyn FontResolver>,
     staged: StagedGraphicEdit,
 }
 
@@ -908,39 +911,6 @@ fn set_prop(
             PropError::Unsupported(m) => m,
             e => format!("{name}: {e}"),
         })
-}
-
-/// KiCad's name for the stroke font.
-const KICAD_FONT: &str = "KiCad Font";
-/// Why a stroke-font text can't take an outline font.
-const OUTLINE_LAYOUT: &str =
-    "an outline font's glyphs can't be laid out until text layout is ported";
-
-/// The face a text names: empty, `KiCad Font` or the legacy `Default Font` for the stroke font.
-fn font_of(item: &BoardItem) -> Option<&str> {
-    let text = match item {
-        BoardItem::Text(t) => &t.text,
-        BoardItem::Field(f) => &f.text.text,
-        BoardItem::TextBox(tb) => &tb.text,
-        BoardItem::Dimension(d) => &d.text.text,
-        _ => return None,
-    };
-    Some(text.attributes.font_name.as_str())
-}
-
-/// The item with its text, if any, in the stroke font and without a render cache.
-fn stroke_font_copy(item: &BoardItem) -> BoardItem {
-    let mut copy = item.clone();
-    let text = match &mut copy {
-        BoardItem::Text(t) => &mut t.text,
-        BoardItem::Field(f) => &mut f.text.text,
-        BoardItem::TextBox(tb) => &mut tb.text,
-        BoardItem::Dimension(d) => &mut d.text.text,
-        _ => return copy,
-    };
-    text.attributes.font_name.clear();
-    text.render_cache = None;
-    copy
 }
 
 fn mm(iu: i32) -> Value {
@@ -979,15 +949,6 @@ impl GraphicContext<'_> {
         let after = match self.process(id, item, parent) {
             Ok(after) => after,
             Err(reason) => {
-                // Outline-font text the edit would leave as it is isn't skipped: tried as
-                // stroke-font text, it comes out the same.
-                let stroke = stroke_font_copy(item);
-                if self
-                    .process(id, &stroke, parent)
-                    .is_ok_and(|after| after == stroke)
-                {
-                    return;
-                }
                 self.staged.skipped.push(SkippedItem {
                     id: id.to_string(),
                     reason,
@@ -995,13 +956,23 @@ impl GraphicContext<'_> {
                 return;
             }
         };
-        if &after == item {
+        // A setter clears an outline-font text's cache whatever it sets; with nothing else
+        // changed, laying the text out again gives the glyphs it has.
+        if same_but_caches(&after, item) {
             return;
         }
         if !self.include_locked && is_locked(board, id, item, self.frame) {
             self.staged.skipped.push(SkippedItem {
                 id: id.to_string(),
                 reason: "it is locked; give include_locked: true to edit it".into(),
+            });
+            return;
+        }
+        if let Some(reason) = layout_refusal(Some(item), &after, self.fonts, &board.embedded_files)
+        {
+            self.staged.skipped.push(SkippedItem {
+                id: id.to_string(),
+                reason,
             });
             return;
         }
@@ -1075,8 +1046,9 @@ impl GraphicContext<'_> {
                     dim.text_position = d.dimension_text_position;
                     dim.keep_text_aligned = d.dimension_keep_text_aligned;
                     dim.update(parent.map(|(_, fp)| &fp.transform));
+                    // `Update` sets the dimension's text, which clears its cache.
                     if *dim != text_set {
-                        check_clearable(item).map_err(|e| e.to_string())?;
+                        dim.text.text.render_cache = None;
                     }
                 }
                 if let BoardItem::Barcode(_) = item {
@@ -1106,11 +1078,6 @@ impl GraphicContext<'_> {
                         set(&mut after, "Italic", Value::from(italic))?;
                     }
                     if let Some(font) = &v.font {
-                        // A stroke-font text given an outline font would need its glyphs laid
-                        // out, as KiCad's save does.
-                        if font != KICAD_FONT && font_of(&after).is_some_and(is_stroke_font_name) {
-                            return Err(OUTLINE_LAYOUT.into());
-                        }
                         set(&mut after, "Font", Value::from(font.as_str()))?;
                     }
                     if parent.is_some() {
@@ -1157,11 +1124,13 @@ impl GraphicContext<'_> {
 /// board: each footprint's reference, value, other fields and drawings, then the board's
 /// drawings, through the filters and the action. A locked item it would change is skipped
 /// unless `include_locked`, and so is outline-font text whose glyphs the change would lay out
-/// again.
+/// again in a font `fonts` can't find (any font, without a lookup). The commit lays the rest
+/// out again.
 pub fn stage_edit_text_and_graphics(
     board: &Board,
     inspector: &Inspector,
     project: Option<&ProjectSettings>,
+    fonts: Option<&dyn FontResolver>,
     command: &Command,
     frame: &ResolvedFrame,
 ) -> Result<StagedGraphicEdit, ApiError> {
@@ -1185,6 +1154,7 @@ pub fn stage_edit_text_and_graphics(
         action,
         inspector,
         include_locked: include_locked.unwrap_or(false),
+        fonts,
         staged: StagedGraphicEdit::default(),
     };
     let items: Vec<ItemId> = board
