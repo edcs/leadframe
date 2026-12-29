@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/drc/drc_provider_library_parity.cpp (FOOTPRINT::FootprintNeedsUpdate, getBoardNormalizedLayerSet, boardLayersMatchWithInnerLayerExpansion, primitiveNeedsUpdate, padOrientationDiffers, padNeedsUpdate, barcodeNeedsUpdate, shapeNeedsUpdate, zoneNeedsUpdate, zonesNeedUpdate, stackupNeedsUpdate), pcbnew/footprint_utils.cpp (ComparePads), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings for shapes and barcodes, cmp_pads, cmp_points_opt), pcbnew/pcb_shape.cpp (PCB_SHAPE::NormalizeForCompare, Normalize), pcbnew/pad.cpp (PAD::IsRound, IsRoundDrill), libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN::CompareGeometry), common/string_utils.cpp (StrNumCmp, StrNumCmpStrict) @ 717864d
-// Deliberate differences: only the comparison is ported, with no reporter: the library parity check of the design rule checks will reuse it, and the messages come with it. `footprintVsBoardStackup` only reports, so it isn't ported. The footprint compared against a library copy is read, never copied, and the library copy is placed on a scratch board with the board's layers to be flipped and turned. Shapes are normalised and compared by their library-frame values, as KiCad compares them; a polygon of four square sides becomes a rectangle in the library frame, where KiCad looks at it in the board frame, which differs only for a footprint turned off the quarter turns. An ellipse is compared by its library-frame values, where KiCad bakes it into the board frame first. `CompareGeometry` doesn't simplify the outlines first (`SHAPE_LINE_CHAIN::Simplify` isn't ported), so two outlines that differ only by points along a straight side differ here. Where KiCad's sorted sets fall back to the items' addresses, and for barcodes, which sort by their UUIDs only, this sorts by arena key.
+// Ported from KiCad: pcbnew/drc/drc_provider_library_parity.cpp (FOOTPRINT::FootprintNeedsUpdate, samePoint, foldNearRectangle, getBoardNormalizedLayerSet, boardLayersMatchWithInnerLayerExpansion, primitiveNeedsUpdate, padOrientationDiffers, padNeedsUpdate, barcodeNeedsUpdate, shapeNeedsUpdate, zoneNeedsUpdate, zonesNeedUpdate, stackupNeedsUpdate), pcbnew/footprint_utils.cpp (ComparePads), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings for barcodes, cmp_pads, cmp_points_opt), pcbnew/pcb_shape.cpp (PCB_SHAPE::NormalizeForCompare, Normalize), pcbnew/pad.cpp (PAD::IsRound, IsRoundDrill), libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN::CompareGeometry), common/string_utils.cpp (StrNumCmp, StrNumCmpStrict) @ e3efa3e
+// Deliberate differences: only the comparison is ported, with no reporter: the library parity check of the design rule checks will reuse it, and the messages come with it. `footprintVsBoardStackup` only reports, so it isn't ported. The footprint compared against a library copy is read, never copied, and the library copy is placed on a scratch board with the board's layers to be flipped and turned. Shapes are normalised and compared by their library-frame values, as KiCad compares them; a polygon of four square sides, or of four sides square to within `EPSILON`, becomes a rectangle in the library frame, where KiCad looks at it in the board frame, which differs only for a footprint turned off the quarter turns. An ellipse is compared by its library-frame values, where KiCad bakes it into the board frame first. `CompareGeometry` doesn't simplify the outlines first (`SHAPE_LINE_CHAIN::Simplify` isn't ported), so two outlines that differ only by points along a straight side differ here. Where KiCad's sorted sets fall back to the items' addresses, and for barcodes, which sort by their UUIDs only, this sorts by arena key.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Whether a footprint on the board differs from its library footprint
@@ -9,7 +9,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::{Box2I, EdaAngle, FlipDirection, ShapeLineChain, TransformTrs, Vector2I, mm_to_iu};
+use lf_geom::{Box2I, FlipDirection, ShapeLineChain, TransformTrs, Vector2I, mm_to_iu};
 
 use crate::footprint::{
     FP_BOARD_ONLY, FP_DNP, FP_EXCLUDE_FROM_BOM, FP_EXCLUDE_FROM_POS_FILES, FP_EXCLUDE_FROM_SIM,
@@ -17,7 +17,7 @@ use crate::footprint::{
 };
 use crate::padstack::{DrillShape, PadShape};
 use crate::pcb_barcode::Barcode;
-use crate::pcb_shape::{Shape, ShapeKind, scaled_width, total_vertices};
+use crate::pcb_shape::{Shape, ShapeKind, total_vertices};
 use crate::{
     Board, BoardItem, Footprint, FootprintStackup, ItemId, LayerSet, Pad, PcbLayerId, Zone,
 };
@@ -241,16 +241,21 @@ pub fn needs_update(
         return true;
     }
 
-    // Text is left out. Shapes and barcodes pair up in `cmp_drawings` order, normalised.
-    let a_shapes = sorted_shapes(a_board, a_fp);
-    let b_shapes = sorted_shapes(&temp, b_fp);
-    if a_shapes.len() != b_shapes.len()
-        || a_shapes
-            .iter()
-            .zip(&b_shapes)
-            .any(|((x, _), (y, _))| shape_needs_update(x, y))
-    {
+    // Text is left out. Each shape, normalised, claims the first library shape it matches that
+    // no earlier shape has claimed; barcodes pair up in `cmp_drawings` order.
+    let a_shapes = shapes_for_compare(a_board, a_fp);
+    let b_shapes = shapes_for_compare(&temp, b_fp);
+    if a_shapes.len() != b_shapes.len() {
         return true;
+    }
+    let mut claimed = vec![false; b_shapes.len()];
+    for curr in &a_shapes {
+        let Some(ii) = (0..b_shapes.len())
+            .find(|&ii| !claimed[ii] && !shape_needs_update(curr, &b_shapes[ii]))
+        else {
+            return true;
+        };
+        claimed[ii] = true;
     }
     let a_codes = sorted_barcodes(a_board, a_fp);
     let b_codes = sorted_barcodes(&temp, b_fp);
@@ -343,78 +348,57 @@ fn cmp_points(a: Vector2I, b: Vector2I) -> Ordering {
     a.x.cmp(&b.x).then(a.y.cmp(&b.y))
 }
 
-/// Every vertex of a polygon set in `CVertex` order.
-fn vertices(poly: &lf_geom::ShapePolySet) -> impl Iterator<Item = Vector2I> + '_ {
-    poly.polys
-        .iter()
-        .flat_map(|p| p.iter().flat_map(|c| c.points.iter().copied()))
-}
-
-/// `FOOTPRINT::cmp_drawings` for two shapes, after the type: the layer, the kind, the library
-/// points, the width, then the key.
-fn cmp_shapes(a: &(Shape, ItemId), b: &(Shape, ItemId), fp: &TransformTrs) -> Ordering {
-    let ((x, xk), (y, yk)) = (a, b);
-    let tenths = |e: EdaAngle| lf_geom::ki_round(e.0 * 10.0);
-    let ord = x
-        .layer
-        .cmp(&y.layer)
-        .then((x.kind as i32).cmp(&(y.kind as i32)));
-    if ord != Ordering::Equal {
-        return ord;
-    }
-    let mut ord = Ordering::Equal;
-    if x.kind != ShapeKind::Poly {
-        ord = cmp_points(x.start, y.start).then(cmp_points(x.end, y.end));
-    }
-    if ord == Ordering::Equal {
-        ord = match x.kind {
-            ShapeKind::Arc => cmp_points(x.arc_mid, y.arc_mid),
-            ShapeKind::Bezier => {
-                cmp_points(x.bezier_c1, y.bezier_c1).then(cmp_points(x.bezier_c2, y.bezier_c2))
-            }
-            ShapeKind::Poly => total_vertices(&x.poly)
-                .cmp(&total_vertices(&y.poly))
-                .then_with(|| {
-                    vertices(&x.poly)
-                        .zip(vertices(&y.poly))
-                        .map(|(p, q)| cmp_points(p, q))
-                        .find(|o| *o != Ordering::Equal)
-                        .unwrap_or(Ordering::Equal)
-                }),
-            ShapeKind::Ellipse | ShapeKind::EllipseArc => {
-                let (e, f) = (&x.ellipse, &y.ellipse);
-                let mut o = cmp_points(e.center, f.center)
-                    .then(e.major_radius.cmp(&f.major_radius))
-                    .then(e.minor_radius.cmp(&f.minor_radius))
-                    .then(tenths(e.rotation).cmp(&tenths(f.rotation)));
-                if x.kind == ShapeKind::EllipseArc {
-                    o = o
-                        .then(tenths(e.start_angle).cmp(&tenths(f.start_angle)))
-                        .then(tenths(e.end_angle).cmp(&tenths(f.end_angle)));
-                }
-                o
-            }
-            _ => Ordering::Equal,
-        };
-    }
-    ord.then_with(|| {
-        scaled_width(x.stroke.width, Some(fp)).cmp(&scaled_width(y.stroke.width, Some(fp)))
-    })
-    .then(xk.cmp(yk))
-}
-
-/// The footprint's shapes, normalised for the comparison, in `cmp_drawings` order.
-fn sorted_shapes(board: &Board, fp: &Footprint) -> Vec<(Shape, ItemId)> {
-    let mut shapes: Vec<(Shape, ItemId)> = fp
-        .drawings
+/// The footprint's shapes in its order, each normalised for the comparison and folded to a
+/// rectangle when it is a near rectangle (`foldNearRectangle`).
+fn shapes_for_compare(board: &Board, fp: &Footprint) -> Vec<Shape> {
+    fp.drawings
         .iter()
         .filter_map(|k| match board.item(k) {
-            Some(BoardItem::Shape(s)) => Some((normalized_for_compare(s), *k)),
+            Some(BoardItem::Shape(s)) => {
+                let mut shape = normalized_for_compare(s);
+                fold_near_rectangle(&mut shape);
+                Some(shape)
+            }
             _ => None,
         })
-        .collect();
-    shapes.sort_by(|a, b| cmp_shapes(a, b, &fp.transform));
-    shapes
+        .collect()
+}
+
+/// `samePoint`: two points within `EPSILON` on both axes.
+fn same_point(a: Vector2I, b: Vector2I) -> bool {
+    !pt_differs(a, b)
+}
+
+/// `foldNearRectangle`: a polygon of one outline whose four sides run horizontally and
+/// vertically in turn, each to within `EPSILON`, becomes the rectangle of its bounding box.
+fn fold_near_rectangle(shape: &mut Shape) {
+    if shape.kind != ShapeKind::Poly || shape.poly.outline_count() != 1 {
+        return;
+    }
+    let outline = shape.poly.outline(0);
+    if outline.segment_count() != 4 {
+        return;
+    }
+    let horizontal = |i: usize| {
+        let seg = outline.segment(i);
+        (i64::from(seg.a.y) - i64::from(seg.b.y)).abs() <= i64::from(EPSILON)
+    };
+    let vertical = |i: usize| {
+        let seg = outline.segment(i);
+        (i64::from(seg.a.x) - i64::from(seg.b.x)).abs() <= i64::from(EPSILON)
+    };
+    let starts_horizontal = horizontal(0) && vertical(1) && horizontal(2) && vertical(3);
+    let starts_vertical = vertical(0) && horizontal(1) && vertical(2) && horizontal(3);
+    if !starts_horizontal && !starts_vertical {
+        return;
+    }
+    let xs = outline.points.iter().map(|p| p.x);
+    let ys = outline.points.iter().map(|p| p.y);
+    let (x0, x1) = (xs.clone().min().unwrap_or(0), xs.max().unwrap_or(0));
+    let (y0, y1) = (ys.clone().min().unwrap_or(0), ys.max().unwrap_or(0));
+    shape.kind = ShapeKind::Rectangle;
+    shape.start = Vector2I::new(x0, y0);
+    shape.end = Vector2I::new(x1, y1);
 }
 
 /// The footprint's barcodes in `cmp_drawings` order: by layer, then by key.
@@ -546,9 +530,18 @@ fn primitive_needs_update(a: &Shape, b: &Shape) -> bool {
     geometry_differs(a, b) || a.stroke != b.stroke || a.fill != b.fill
 }
 
-/// `shapeNeedsUpdate`: two shapes already normalised, by their library values.
+/// `shapeNeedsUpdate`: two shapes already normalised, by their library values. A segment
+/// matches one with the same ends either way round.
 fn shape_needs_update(curr: &Shape, reference: &Shape) -> bool {
-    if geometry_differs(curr, reference) {
+    if curr.kind == ShapeKind::Segment && reference.kind == ShapeKind::Segment {
+        let forward =
+            same_point(curr.start, reference.start) && same_point(curr.end, reference.end);
+        let backward =
+            same_point(curr.start, reference.end) && same_point(curr.end, reference.start);
+        if !forward && !backward {
+            return true;
+        }
+    } else if geometry_differs(curr, reference) {
         return true;
     }
     if curr.layer.is_copper() && curr.stroke != reference.stroke {

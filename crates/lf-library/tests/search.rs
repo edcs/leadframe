@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/common/test_lib_tree_model_adapter.cpp (SingleLetterSearchMatchesDeviceNameOverKeywordCollision), common/eda_pattern_match.cpp (EDA_COMBINED_MATCHER::ScoreTerms), common/lib_tree_model.cpp (LIB_TREE_NODE::Compare, LIB_TREE_NODE::AssignIntrinsicRanks) @ 717864d
+// Ported from KiCad: qa/tests/common/test_lib_tree_model_adapter.cpp (SingleLetterSearchMatchesDeviceNameOverKeywordCollision), common/eda_pattern_match.cpp (EDA_COMBINED_MATCHER::ScoreTerms), common/lib_tree_model.cpp (LIB_TREE_NODE::Compare, LIB_TREE_NODE::AssignIntrinsicRanks) @ e3efa3e
 // Deliberate differences: KiCad's test builds a symbol tree with `TEST_LIB_TREE_ITEM`, whose terms have the footprint's shape; here the same items are catalog entries searched with `search`, which flattens the sorted tree. The other cases have no KiCad test: they pin the scores and the order the chooser gives, and Leadframe's `total`, `truncated`, skipped libraries and re-read tables
 // SPDX-License-Identifier: GPL-3.0-or-later
 

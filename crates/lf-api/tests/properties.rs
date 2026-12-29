@@ -1039,3 +1039,61 @@ fn a_tiny_change_to_a_locked_item_is_refused() {
     );
     assert_eq!(revision(&mut ws), before);
 }
+
+/// `PCB_DRILL_MAP::SetLayerProp` ignores a layer that isn't a documentation layer, so
+/// `Layer = F.Cu` on a track and a drill map together moves the track and leaves the map, as
+/// KiCad's panel sets a mixed selection's layer on each item in turn.
+#[test]
+fn a_copper_layer_moves_a_track_and_leaves_a_drill_map() {
+    use lf_board::{BoardItem, PcbLayerId};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-properties")
+        .join("a_copper_layer_moves_a_track_and_leaves_a_drill_map");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb"),
+        dir.join("board.kicad_pcb"),
+    )
+    .unwrap();
+    let mut ws = Workspace::new(dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "board.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let board = &ws.documents()[0].board;
+    let (track, map, map_layer) = {
+        let track = board
+            .items()
+            .find_map(|(id, item)| match item {
+                BoardItem::Track(t) if t.layer != PcbLayerId::F_CU => Some(*id),
+                _ => None,
+            })
+            .expect("a track off F.Cu");
+        let (map, layer) = board
+            .items()
+            .find_map(|(id, item)| match item {
+                BoardItem::DrillMap(m) => Some((*id, m.layer)),
+                _ => None,
+            })
+            .expect("a drill map");
+        (track, map, layer)
+    };
+    run(
+        &mut ws,
+        serde_json::from_value(serde_json::json!({
+            "command": "set_properties",
+            "ids": [track.to_string(), map.to_string()],
+            "properties": {"Layer": "F.Cu"},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let board = &ws.documents()[0].board;
+    assert!(matches!(board.item(&track), Some(BoardItem::Track(t)) if t.layer == PcbLayerId::F_CU));
+    assert!(matches!(board.item(&map), Some(BoardItem::DrillMap(m)) if m.layer == map_layer));
+}

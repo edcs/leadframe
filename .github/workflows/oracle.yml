@@ -13,9 +13,11 @@ on:
       - "interface/**"
       - "schemas/**"
   workflow_dispatch:
-  # Weekly, the render and connectivity checks sweep all of tier 1 rather than their CI sets.
+  # Twice a week, the render and connectivity checks sweep all of tier 1 rather than their CI
+  # sets. Twice, not weekly, so the cached KiCad package (below) is used well inside the 7 days
+  # after which GitHub evicts a cache nobody reads, even when nothing else runs this workflow.
   schedule:
-    - cron: "23 3 * * 1"
+    - cron: "23 3 * * 1,4"
 
 permissions:
   contents: read
@@ -35,28 +37,76 @@ jobs:
         with:
           submodules: recursive
 
-      # The nightly moves daily. Install the build corpus/oracle.toml records while COPR still
-      # has it; once it's gone, install the newest, and the oracle check below fails with how
-      # to re-baseline.
-      #
+      # COPR keeps about a week of nightlies, so CI keeps its own copy of the package
+      # corpus/oracle.toml records, in a cache keyed on its name. Without a copy it downloads the
+      # package from COPR and saves it; once COPR has dropped it too, it installs the newest, and
+      # the oracle check below fails with how to re-baseline. COPR stays enabled either way, so
+      # dnf resolves the package's dependencies.
+      - name: Read the pinned KiCad package
+        id: kicad-pin
+        run: echo "package=$(sed -n 's/^package = "\(.*\)"$/\1/p' corpus/oracle.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pinned KiCad package
+        id: kicad-rpm
+        uses: actions/cache/restore@v4
+        with:
+          path: .kicad-rpm
+          key: kicad-rpm-${{ steps.kicad-pin.outputs.package }}
+
+      - name: Install KiCad nightly
+        id: kicad-install
+        env:
+          PACKAGE: ${{ steps.kicad-pin.outputs.package }}
+        run: |
+          dnf copr enable -y @kicad/kicad
+          mkdir -p .kicad-rpm
+          set -- .kicad-rpm/*.rpm
+          # When the cached package won't install, COPR and then the newest nightly are tried, as
+          # when nothing is cached, into a folder of their own that is never saved.
+          if [ -e "$1" ]; then
+            if dnf install -y ./.kicad-rpm/*.rpm; then
+              exit 0
+            fi
+            echo "::warning::the cached $PACKAGE didn't install; trying COPR"
+            rm -rf .kicad-rpm.copr
+            mkdir -p .kicad-rpm.copr
+            dir=.kicad-rpm.copr
+            cached=true
+          else
+            dir=.kicad-rpm
+            cached=false
+          fi
+          # COPR's packages carry epoch 1; try the name as recorded, then with the epoch.
+          if dnf download --destdir "$dir" "$PACKAGE" \
+              || dnf download --destdir "$dir" "kicad-nightly-1:${PACKAGE#kicad-nightly-}"; then
+            dnf install -y "./$dir"/*.rpm
+            if [ "$cached" = false ]; then
+              echo "save=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "::warning::$PACKAGE is no longer in CI's cache or COPR; installing the newest kicad-nightly"
+            dnf install -y kicad-nightly
+          fi
+
       # KiCad lays out outline-font text again on load, so its output depends on the fonts
       # installed. These are the faces the corpus names that Fedora packages (Liberation Mono,
       # Lato and FreeMono), and Noto Sans and Noto Sans Mono, which fontconfig picks in place of
       # Ubuntu Sans and Calibri. The render check masks text in a face that isn't installed and
       # keys its cached plots by the kicad-cli version and the fonts installed, so a machine with
       # fewer fonts checks less but never reuses a plot made with others.
-      - name: Install KiCad nightly and the corpus fonts
+      - name: Install the corpus fonts and Mesa
         run: |
-          dnf copr enable -y @kicad/kicad
-          package=$(sed -n 's/^package = "\(.*\)"$/\1/p' corpus/oracle.toml)
-          if ! dnf install -y "$package"; then
-            echo "::warning::$package is no longer in COPR; installing the newest kicad-nightly"
-            dnf install -y kicad-nightly
-          fi
           dnf install -y liberation-mono-fonts lato-fonts gnu-free-mono-fonts google-noto-sans-vf-fonts google-noto-sans-mono-vf-fonts
           # Mesa's software Vulkan driver (lavapipe), so the render check finds an adapter.
           dnf install -y mesa-vulkan-drivers vulkan-loader
           fc-match "Liberation Mono"; fc-match FreeMono; fc-match "Ubuntu Sans"
+
+      - name: Save the pinned KiCad package
+        if: steps.kicad-install.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .kicad-rpm
+          key: ${{ steps.kicad-rpm.outputs.cache-primary-key }}
 
       - name: Read the oracle version
         id: kicad
@@ -214,14 +264,63 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      # COPR keeps about a week of nightlies, so CI keeps its own copy of the package
+      # corpus/oracle.toml records, in a cache keyed on its name. Without a copy it downloads the
+      # package from COPR and saves it; once COPR has dropped it too, it installs the newest, and
+      # the oracle check below fails with how to re-baseline. COPR stays enabled either way, so
+      # dnf resolves the package's dependencies.
+      - name: Read the pinned KiCad package
+        id: kicad-pin
+        run: echo "package=$(sed -n 's/^package = "\(.*\)"$/\1/p' corpus/oracle.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pinned KiCad package
+        id: kicad-rpm
+        uses: actions/cache/restore@v4
+        with:
+          path: .kicad-rpm
+          key: kicad-rpm-${{ steps.kicad-pin.outputs.package }}
+
       - name: Install KiCad nightly
+        id: kicad-install
+        env:
+          PACKAGE: ${{ steps.kicad-pin.outputs.package }}
         run: |
           dnf copr enable -y @kicad/kicad
-          package=$(sed -n 's/^package = "\(.*\)"$/\1/p' corpus/oracle.toml)
-          if ! dnf install -y "$package"; then
-            echo "::warning::$package is no longer in COPR; installing the newest kicad-nightly"
+          mkdir -p .kicad-rpm
+          set -- .kicad-rpm/*.rpm
+          # When the cached package won't install, COPR and then the newest nightly are tried, as
+          # when nothing is cached, into a folder of their own that is never saved.
+          if [ -e "$1" ]; then
+            if dnf install -y ./.kicad-rpm/*.rpm; then
+              exit 0
+            fi
+            echo "::warning::the cached $PACKAGE didn't install; trying COPR"
+            rm -rf .kicad-rpm.copr
+            mkdir -p .kicad-rpm.copr
+            dir=.kicad-rpm.copr
+            cached=true
+          else
+            dir=.kicad-rpm
+            cached=false
+          fi
+          # COPR's packages carry epoch 1; try the name as recorded, then with the epoch.
+          if dnf download --destdir "$dir" "$PACKAGE" \
+              || dnf download --destdir "$dir" "kicad-nightly-1:${PACKAGE#kicad-nightly-}"; then
+            dnf install -y "./$dir"/*.rpm
+            if [ "$cached" = false ]; then
+              echo "save=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "::warning::$PACKAGE is no longer in CI's cache or COPR; installing the newest kicad-nightly"
             dnf install -y kicad-nightly
           fi
+
+      - name: Save the pinned KiCad package
+        if: steps.kicad-install.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .kicad-rpm
+          key: ${{ steps.kicad-rpm.outputs.cache-primary-key }}
 
       - name: Install Rust
         run: |

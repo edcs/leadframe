@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/include/geometry/eda_angle.h, libs/kimath/src/geometry/eda_angle.cpp @ 717864d
+// Ported from KiCad: libs/kimath/include/geometry/eda_angle.h, libs/kimath/src/geometry/eda_angle.cpp @ e3efa3e
 // Deliberate differences: Only the angle API used by rotation and board I/O is ported; angles are always degrees.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseZONE, parseZoneLayerProperty, and parseOutlinePoints through item_tokens.rs; the zone cases of parseBOARD_unchecked and parseFOOTPRINT_unchecked) @ 717864d
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseZONE, parseZoneLayerProperty, and parseOutlinePoints through item_tokens.rs; the zone cases of parseBOARD_unchecked and parseFOOTPRINT_unchecked) @ e3efa3e
 // Deliberate differences: (1) KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". (2) A zone read from a file older than 20250210 that has no `filled_areas_thickness` holds a stroked fill, which KiCad turns into polygons with `InflateWithLinkedHoles`; that and the legacy `fill_segments` (`TransformOvalToPolygon` and a boolean union) need polygon offsetting and booleans that aren't ported, so such a fill keeps its polygons as written and the segments are read and dropped; `read_board_reporting` counts each zone that differs from KiCad's this way. Neither occurs in a file at the current format. (3) A teardrop zone without a UUID gets KiCad's name-based one as its `uuid`, which the writer leaves out as KiCad does; the arena key follows from it. (4) KiCad adds a legacy zone's net to the board; the context records its name and the reader adds it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -63,6 +63,22 @@ fn not_allowed(args: &[Node]) -> Result<bool, ReadError> {
     }
 }
 
+/// The zone `parseZONE` starts from, before it reads any token.
+pub(crate) fn new_zone() -> Zone {
+    let mut zone = Zone::default();
+    zone.priority = 0;
+    // This is the default for board files, and the tokens omitted from the file when they are
+    // at their defaults are reset.
+    zone.island_removal_mode = IslandRemovalMode::Always;
+    zone.pad_connection = ZoneConnection::Thermal;
+    zone.set_fill_mode(ZoneFillMode::Polygons);
+    zone.corner_smoothing = CornerSmoothing::NoSmoothing;
+    zone.corner_radius = 0;
+    zone.hatch_smoothing_level = 0;
+    zone.locked = false;
+    zone
+}
+
 /// `parseZONE`. The caller drops a zone with no outline vertices.
 pub(crate) fn parse_zone(node: &Node, ctx: &mut ReadContext) -> Result<Zone, ReadError> {
     let mut hatch_style = ZoneBorderDisplayStyle::NoHatch;
@@ -76,17 +92,7 @@ pub(crate) fn parse_zone(node: &Node, ctx: &mut ReadContext) -> Result<Zone, Rea
     let mut has_fill_segments = false;
     let mut fill_islands: Vec<(PcbLayerId, usize)> = Vec::new();
 
-    let mut zone = Zone::default();
-    zone.priority = 0;
-    // This is the default for board files, and the tokens omitted from the file when they are
-    // at their defaults are reset.
-    zone.island_removal_mode = IslandRemovalMode::Always;
-    zone.pad_connection = ZoneConnection::Thermal;
-    zone.set_fill_mode(ZoneFillMode::Polygons);
-    zone.corner_smoothing = CornerSmoothing::NoSmoothing;
-    zone.corner_radius = 0;
-    zone.hatch_smoothing_level = 0;
-    zone.locked = false;
+    let mut zone = new_zone();
 
     for child in node.children() {
         // Legacy locked.
@@ -603,6 +609,8 @@ fn parse_filled_polygon(
     for point in pts.children() {
         parse_outline_points(point, &mut chain, S)?;
     }
+    // `NewOutline` gives a closed chain; a last point that repeats the first is merged.
+    chain.set_closed(true);
     poly.add_outline(chain);
     if island {
         islands.push((layer, idx));

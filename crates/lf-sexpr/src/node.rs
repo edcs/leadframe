@@ -1,4 +1,4 @@
-// Ported from KiCad: common/dsnlexer.cpp @ 717864d
+// Ported from KiCad: common/dsnlexer.cpp @ e3efa3e
 // Deliberate differences: KiCad streams tokens to a hand-written parser per file type; this is a generic node tree.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

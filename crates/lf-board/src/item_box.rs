@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::GetBoundingBox( bool )), pcbnew/pcb_group.cpp (PCB_GROUP::GetBoundingBox), pcbnew/pcb_shape.cpp (PCB_SHAPE::rebakeFromTransform, for a footprint's shape under a unit-scale transform) @ 717864d
+// Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::GetBoundingBox( bool )), pcbnew/pcb_group.cpp (PCB_GROUP::GetBoundingBox), pcbnew/pcb_shape.cpp (PCB_SHAPE::rebakeFromTransform, for a footprint's shape under a unit-scale transform) @ e3efa3e
 // Deliberate differences: a box lf-board can't work out (text, a text box, a zone, a point, a barcode, a table, an image, a dimension, a shape under a scaled transform, an ellipse in a footprint) comes from the caller (`other`). A footprint's reference and value count as visible whenever their own flag says so, as the board's layer visibility isn't known here. A footprint with no drawings, pads or zones has its box from `other`. A group or footprint with no boxes at all has none, where KiCad gives an empty box.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -15413,7 +15413,7 @@
 	)
 	(footprint "Resistor_SMD:R_1206_3216Metric"
 		(layer "F.Cu")
-		(uuid "685c6422-ae68-40f7-b239-c4066e67e0e7")
+		(uuid "bb001c2c-97ee-4b5d-a722-2f51f2831655")
 		(transform
 			(translate 150 60)
 			(rotate 0)
@@ -15424,7 +15424,7 @@
 		(property "Reference" "R302"
 			(at 0 -1.83 0)
 			(layer "F.SilkS")
-			(uuid "27b23f2b-86d6-41fb-8a04-e3af1612c1d6")
+			(uuid "bdd0b05a-b861-41ca-954b-e330bf9e3e06")
 			(effects
 				(font
 					(size 1 1)
@@ -15435,7 +15435,7 @@
 		(property "Value" "R"
 			(at 0 1.83 0)
 			(layer "F.Fab")
-			(uuid "0a8c8c15-bc2e-4036-b9fd-7654e46e0f1f")
+			(uuid "5f610c0a-8466-4b93-b75c-6c4d989cf051")
 			(effects
 				(font
 					(size 1 1)
@@ -15447,7 +15447,7 @@
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "f3ee6cb9-1584-4373-8600-4a817caee852")
+			(uuid "6ee74a16-3613-4299-bfb1-dac59bb3c2a8")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -15459,7 +15459,7 @@
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "c375762d-d96b-4cc7-b412-45f85029df42")
+			(uuid "e00e5b05-b62a-4cf7-9d25-8057c506be49")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -15480,7 +15480,7 @@
 				(type solid)
 			)
 			(layer "F.SilkS")
-			(uuid "c52902bd-5265-4246-91f1-f781157601af")
+			(uuid "a45986e7-7908-4765-828e-955b10b4a296")
 		)
 		(fp_line
 			(start -0.727064 0.91)
@@ -15490,7 +15490,7 @@
 				(type solid)
 			)
 			(layer "F.SilkS")
-			(uuid "0c3dd03b-c628-464b-a5e7-7b238f675ff4")
+			(uuid "eb79be9d-0e18-444e-bdce-fd2f6659a8d3")
 		)
 		(fp_line
 			(start -2.28 -1.13)
@@ -15500,7 +15500,7 @@
 				(type solid)
 			)
 			(layer "F.CrtYd")
-			(uuid "8e29ea23-12bf-4158-ac2c-5ea073a11a3f")
+			(uuid "cd460d91-14b4-4125-bcd2-8dc6000a9d99")
 		)
 		(fp_line
 			(start -2.28 1.13)
@@ -15510,7 +15510,7 @@
 				(type solid)
 			)
 			(layer "F.CrtYd")
-			(uuid "d1a1074a-31f6-4324-9a32-6be864afeb25")
+			(uuid "fe6e5b38-70c7-45a1-960f-98f3d3a10fa5")
 		)
 		(fp_line
 			(start 2.28 -1.13)
@@ -15520,7 +15520,7 @@
 				(type solid)
 			)
 			(layer "F.CrtYd")
-			(uuid "369df8e0-9b42-4926-8640-59629f38bc79")
+			(uuid "e3fa2904-ced9-4c84-8466-025f2411bd9d")
 		)
 		(fp_line
 			(start 2.28 1.13)
@@ -15530,7 +15530,7 @@
 				(type solid)
 			)
 			(layer "F.CrtYd")
-			(uuid "c984a40e-4091-4276-b796-6a048f202239")
+			(uuid "02ba16aa-e0bc-4930-b055-62f35873f896")
 		)
 		(fp_line
 			(start -1.6 -0.8)
@@ -15540,7 +15540,7 @@
 				(type solid)
 			)
 			(layer "F.Fab")
-			(uuid "3b7e6fdc-3504-495d-8c49-5e7fc3057bf8")
+			(uuid "24114d26-cf66-4012-a881-e770c0a68e57")
 		)
 		(fp_line
 			(start -1.6 0.8)
@@ -15550,7 +15550,7 @@
 				(type solid)
 			)
 			(layer "F.Fab")
-			(uuid "70b90792-32dd-40bc-92f7-70d8e6dfad16")
+			(uuid "6dea727c-ad9b-4a24-898d-df7202878cb9")
 		)
 		(fp_line
 			(start 1.6 -0.8)
@@ -15560,7 +15560,7 @@
 				(type solid)
 			)
 			(layer "F.Fab")
-			(uuid "df5e2643-8530-4305-9292-ed755ffbaf49")
+			(uuid "a529bc11-deca-4b34-9877-0184125b64e2")
 		)
 		(fp_line
 			(start 1.6 0.8)
@@ -15570,12 +15570,12 @@
 				(type solid)
 			)
 			(layer "F.Fab")
-			(uuid "bed8e509-dc1a-4e85-a553-603009ec4991")
+			(uuid "042629c2-d5e0-42f6-b583-5bfe25126544")
 		)
 		(fp_text user "${REFERENCE}"
 			(at 0 0 0)
 			(layer "F.Fab")
-			(uuid "cba417a5-b4cb-4866-bd6e-03a76d8bc8d3")
+			(uuid "0efc36f0-6329-4720-b19c-0a7f7e0e151d")
 			(effects
 				(font
 					(size 0.8 0.8)
@@ -15590,7 +15590,7 @@
 			(roundrect_rratio 0.222222)
 			(net "Net-(R302-Pad1)")
 			(pintype "passive")
-			(uuid "f907b75b-073c-42a2-8e2f-97fc6e885f81")
+			(uuid "6f38024f-ef49-406a-a07e-f4f8425e31ab")
 		)
 		(pad "2" smd roundrect
 			(at 1.4625 0)
@@ -15599,7 +15599,7 @@
 			(roundrect_rratio 0.222222)
 			(net "Net-(R301-Pad2)")
 			(pintype "passive")
-			(uuid "653d027c-0e12-475f-b387-8324cb24dabd")
+			(uuid "4919486b-3ac3-45b6-9802-3779919ce8af")
 		)
 		(embedded_fonts no)
 		(model "${KICAD9_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_1206_3216Metric.step"
@@ -18581,7 +18581,7 @@
 		(width 0.2)
 		(layer "F.Cu")
 		(net "Net-(R203-Pad2)")
-		(uuid "6854427e-ea6e-4acd-b143-4be3b5b3ef01")
+		(uuid "6aa1a55c-3509-415b-bde2-842284c75208")
 	)
 	(segment
 		(start 135.001 96.266)

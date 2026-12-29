@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/pcb_io/kicad_sexpr/test_kicad_sexpr.cpp (Issue23625_CorruptedStackupCapped, Issue24133_DuplicatedStackupNotInflated), qa/tests/common/test_lset.cpp (LSETFormatting) @ 717864d
+// Ported from KiCad: qa/tests/pcbnew/pcb_io/kicad_sexpr/test_kicad_sexpr.cpp (Issue23625_CorruptedStackupCapped, Issue24133_DuplicatedStackupNotInflated), qa/tests/common/test_lset.cpp (LSETFormatting) @ e3efa3e
 // Deliberate differences: the KiCad cases load a file through the plugin and inspect the stackup object; these read the same files and inspect the typed stackup. The remaining cases are written for this port: stackup and plot-parameter parsing and defaults.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

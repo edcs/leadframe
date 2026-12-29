@@ -7,7 +7,7 @@
 # writes that older file's layers without their user names, but writes them with the names once
 # it reads its own save, as Leadframe does, so the pair starts from a board KiCad saves unchanged.
 source = "corpus/edits/remove-unused-pads/source.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
 

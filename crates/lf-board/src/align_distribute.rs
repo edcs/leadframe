@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/tools/align_distribute_tool.cpp (ALIGN_DISTRIBUTE_TOOL::selectTarget, AlignTop, AlignBottom, doAlignLeft, doAlignRight, AlignCenterX, AlignCenterY, doDistributeGaps, doDistributeCenters), libs/kimath/src/geometry/distribute.cpp (GetDeltasForDistributeByGaps, GetDeltasForDistributeByPoints) @ 717864d
+// Ported from KiCad: pcbnew/tools/align_distribute_tool.cpp (ALIGN_DISTRIBUTE_TOOL::selectTarget, AlignTop, AlignBottom, doAlignLeft, doAlignRight, AlignCenterX, AlignCenterY, doDistributeGaps, doDistributeCenters), libs/kimath/src/geometry/distribute.cpp (GetDeltasForDistributeByGaps, GetDeltasForDistributeByPoints) @ e3efa3e
 // Deliberate differences: the target is the extreme item (a locked one first), never the item under the cursor, which Leadframe has none of. The sorts are stable, so items that tie keep the order they were given in, where `std::sort` leaves ties in any order. Sums are worked in 64 bits.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,7 +1,7 @@
 # The board's image flipped top to bottom about its own position, and written again as a new
 # PNG.
 source = "vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 new_ids = "none"
 
 [[kicad]]

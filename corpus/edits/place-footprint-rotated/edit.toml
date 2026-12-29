@@ -2,7 +2,7 @@
 # once while it follows the pointer: a quarter turn counter-clockwise about its anchor, which
 # keeps its text upright. Then put at (60, 40) from the grid origin.
 source = "corpus/edits/empty.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 new_ids = "in_order"
 

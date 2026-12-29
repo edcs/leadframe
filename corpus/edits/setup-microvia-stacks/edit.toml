@@ -5,7 +5,7 @@
 # once shown, so the source is a small two-layer board whose project's lists are already as that
 # page stores them (each holding only the "use net class" slot): only the preset changes.
 source = "vendor/kicad/qa/data/pcbnew/test_drc_linewidth.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 compare = "project"
 new_ids = "none"

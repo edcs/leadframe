@@ -5612,10 +5612,6 @@
 		(uuid "1e84372a-8e33-46e5-b1a0-ab90e42eb785")
 		(name "test 1")
 		(hatch edge 0.5)
-		(connect_pads
-			(clearance 0)
-		)
-		(min_thickness 0.25)
 		(keepout
 			(tracks allowed)
 			(vias allowed)
@@ -5626,11 +5622,6 @@
 		(placement
 			(enabled yes)
 			(sheetname "/test sheet 1/")
-		)
-		(fill
-			(thermal_gap 0.5)
-			(thermal_bridge_width 0.5)
-			(island_removal_mode 0)
 		)
 		(polygon
 			(pts
@@ -5643,10 +5634,6 @@
 		(uuid "c51407b4-9291-47fd-8b76-13580219cbec")
 		(name "test 2")
 		(hatch edge 0.5)
-		(connect_pads
-			(clearance 0)
-		)
-		(min_thickness 0.25)
 		(keepout
 			(tracks allowed)
 			(vias allowed)
@@ -5657,11 +5644,6 @@
 		(placement
 			(enabled yes)
 			(sheetname "/test sheet 2/")
-		)
-		(fill
-			(thermal_gap 0.5)
-			(thermal_bridge_width 0.5)
-			(island_removal_mode 0)
 		)
 		(polygon
 			(pts
@@ -5674,10 +5656,6 @@
 		(uuid "9a11538b-d4b3-4954-bd55-4744ec590bc7")
 		(name "test 3")
 		(hatch edge 0.5)
-		(connect_pads
-			(clearance 0)
-		)
-		(min_thickness 0.25)
 		(keepout
 			(tracks allowed)
 			(vias allowed)
@@ -5688,11 +5666,6 @@
 		(placement
 			(enabled yes)
 			(sheetname "/test sheet 3/")
-		)
-		(fill
-			(thermal_gap 0.5)
-			(thermal_bridge_width 0.5)
-			(island_removal_mode 0)
 		)
 		(polygon
 			(pts
@@ -5705,10 +5678,6 @@
 		(uuid "02862f65-35d2-4000-8f66-d8ceab109d90")
 		(name "test 4")
 		(hatch edge 0.5)
-		(connect_pads
-			(clearance 0)
-		)
-		(min_thickness 0.25)
 		(keepout
 			(tracks allowed)
 			(vias allowed)
@@ -5719,11 +5688,6 @@
 		(placement
 			(enabled yes)
 			(sheetname "/test sheet 4/")
-		)
-		(fill
-			(thermal_gap 0.5)
-			(thermal_bridge_width 0.5)
-			(island_removal_mode 0)
 		)
 		(polygon
 			(pts

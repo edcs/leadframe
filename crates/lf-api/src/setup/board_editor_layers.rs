@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/dialogs/panel_setup_layers.cpp (PANEL_SETUP_LAYERS::initialize_layers_controls, append_user_layer, TransferDataToWindow, showLayerTypes, TransferDataFromWindow, transferDataFromWindow, testLayerNames, getRemovedLayersWithItems, addUserDefinedLayer, mandatoryLayerCbSetup), common/layer_id.cpp (ForbiddenLayerNameChars, LayerNameError), pcbnew/board.cpp (BOARD::HasItemsOnLayer, RemoveAllItemsOnLayer), pcbnew/board_stackup_manager/panel_board_stackup.cpp (onCopperLayersSelCount, TransferDataFromWindow: the stackup and board thickness a new copper count stores), pcbnew/board_stackup_manager/panel_board_stackup_base.cpp ("Copper layers:"), pcbnew/dialogs/dialog_board_setup.cpp (onPageChanged: the Zones page made when the Physical Stackup page opens), pcbnew/dialogs/panel_setup_zone_hatch_offsets.cpp (loadHatchOffsets, TransferDataFromWindow) @ 717864d
+// Ported from KiCad: pcbnew/dialogs/panel_setup_layers.cpp (PANEL_SETUP_LAYERS::initialize_layers_controls, append_user_layer, TransferDataToWindow, showLayerTypes, TransferDataFromWindow, transferDataFromWindow, testLayerNames, getRemovedLayersWithItems, addUserDefinedLayer, mandatoryLayerCbSetup), common/layer_id.cpp (ForbiddenLayerNameChars, LayerNameError), pcbnew/board.cpp (BOARD::HasItemsOnLayer, RemoveAllItemsOnLayer), pcbnew/pcb_shape.cpp (PCB_SHAPE::SetLayerSet), pcbnew/pcb_track.cpp (PCB_TRACK::SetLayerSet), pcbnew/board_stackup_manager/panel_board_stackup.cpp (onCopperLayersSelCount, TransferDataFromWindow: the stackup and board thickness a new copper count stores), pcbnew/board_stackup_manager/panel_board_stackup_base.cpp ("Copper layers:"), pcbnew/dialogs/dialog_board_setup.cpp (onPageChanged: the Zones page made when the Physical Stackup page opens), pcbnew/dialogs/panel_setup_zone_hatch_offsets.cpp (loadHatchOffsets, TransferDataFromWindow) @ e3efa3e
 // Deliberate differences: the copper layer count is a field of this page, `copper_layers`, where KiCad sets it on the Physical Stackup page and has this panel apply it (as its own comment says), and `user_defined_layers` sets the user-defined layers as `BOARD::SetUserDefinedLayerCount` does, where the panel adds them one at a time ("Add User Defined Layer..."). The layer grid is matched by layer: a row names its layer and gives any of `name`, `type` and `enabled`, rows left out keep their values, and a user-defined layer the board lacks is added by a row that enables it. A row the panel doesn't show (an inner layer beyond the count, Rescue) is refused, as is disabling a layer whose check box KiCad disables. Names are checked for the layers enabled after the change. Removing a layer with items goes ahead without KiCad's confirmations, and the result lists what went; it is one commit, so the undo brings it back, where KiCad clears its undo history. A new copper count changes the stackup as the Physical Stackup page does when its count changes, for a board with no stackup too, which gets one, and stores a zone hatch offset row for each copper layer the board had, as the Zones page the dialog makes beside it does at OK; a change that keeps the copper count leaves the stackup alone, as a dialog that never shows that page does. KiCad's API (`SetBoardEnabledLayers`) changes no stackup. A group whose members all go stays (empty), where KiCad deletes it when it is collected before them; KiCad's save drops an empty group either way.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -452,6 +452,7 @@ fn removal_changes(board: &Board, old: LayerSet, new: LayerSet) -> Result<Vec<Ch
     // footprint nor what it owns is changed.
     let mut removed: Vec<ItemId> = Vec::new();
     let mut zones: Vec<(ItemId, Box<lf_board::Zone>)> = Vec::new();
+    let mut unmasked: Vec<(ItemId, BoardItem)> = Vec::new();
     for child in &board.children {
         let BoardChild::Item(id) = child else {
             continue;
@@ -494,14 +495,32 @@ fn removal_changes(board: &Board, old: LayerSet, new: LayerSet) -> Result<Vec<Ch
                     zones.push((*id, zone));
                 }
             }
-            // A single-layer item goes with its layer; one on copper that also counts its
-            // mask layer keeps its copper layer and is left as it is.
+            // A single-layer item goes with its layer. One on copper that also counts its mask
+            // layer keeps its copper layer, and `SetLayerSet` clears its mask opening unless a
+            // mask layer is left (`PCB_SHAPE::SetLayerSet`, `PCB_TRACK::SetLayerSet`).
             _ => {
                 let layers = board.layer_set_of(item);
                 let hit = dropped.iter().any(|l| layers.contains(*l));
                 let left = LayerSet(layers.0 & !LayerSet::from_layers(&dropped).0);
                 if hit && left.count() == 0 {
                     removed.push(*id);
+                } else if hit {
+                    let mask =
+                        left.contains(PcbLayerId::F_MASK) || left.contains(PcbLayerId::B_MASK);
+                    let mut after = item.clone();
+                    let flag = match &mut after {
+                        BoardItem::Track(t) => Some(&mut t.has_solder_mask),
+                        BoardItem::Arc(a) => Some(&mut a.track.has_solder_mask),
+                        BoardItem::Shape(s) => Some(&mut s.has_solder_mask),
+                        BoardItem::TextBox(t) => Some(&mut t.shape.has_solder_mask),
+                        _ => None,
+                    };
+                    if let Some(flag) = flag
+                        && *flag != mask
+                    {
+                        *flag = mask;
+                        unmasked.push((*id, after));
+                    }
                 }
             }
         }
@@ -513,6 +532,13 @@ fn removal_changes(board: &Board, old: LayerSet, new: LayerSet) -> Result<Vec<Ch
             id,
             before: board.item(&id).cloned(),
             after: Some(BoardItem::Zone(zone)),
+        });
+    }
+    for (id, after) in unmasked {
+        changes.push(Change {
+            id,
+            before: board.item(&id).cloned(),
+            after: Some(after),
         });
     }
     // Through-hole pads have every inner copper layer, enabled or not.

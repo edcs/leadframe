@@ -4,3 +4,5 @@ node_modules/
 .DS_Store
 /web/src/lib/wasm/
 /web/dist/
+/.kicad-rpm/
+/.kicad-rpm.copr/

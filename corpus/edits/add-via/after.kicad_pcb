@@ -15894,7 +15894,7 @@
 		(drill 0.6)
 		(layers "F.Cu" "B.Cu")
 		(net "")
-		(uuid "70fb147e-ea1d-493b-ab7c-9837e6fc5273")
+		(uuid "7f19c07a-12ac-44dd-b5e1-dfb4b5eaadcc")
 	)
 	(segment
 		(start 189.865 123.19)

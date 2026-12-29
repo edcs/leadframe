@@ -27,6 +27,9 @@ pub struct Arena {
     /// The IDs of the footprints, so finding one by reference doesn't search every item. Kept
     /// as `charts` is.
     footprints: BTreeSet<ItemId>,
+    /// The IDs of the generators, so a commit finds the empty tuning patterns without
+    /// searching every item, as KiCad walks `BOARD::m_generators`. Kept as `charts` is.
+    generators: BTreeSet<ItemId>,
 }
 
 impl Arena {
@@ -61,7 +64,7 @@ impl Arena {
     /// the arena is left absent and gives `None`.
     pub fn replace(&mut self, id: &ItemId, item: BoardItem) -> Option<BoardItem> {
         let slot = self.items.get_mut(id)?;
-        let (chart, footprint) = kind_of(&item);
+        let (chart, footprint, generator) = kind_of(&item);
         let old = std::mem::replace(slot, item);
         if chart {
             self.charts.insert(*id);
@@ -73,12 +76,18 @@ impl Arena {
         } else {
             self.footprints.remove(id);
         }
+        if generator {
+            self.generators.insert(*id);
+        } else {
+            self.generators.remove(id);
+        }
         Some(old)
     }
 
     pub fn remove(&mut self, id: &ItemId) -> Option<BoardItem> {
         self.charts.remove(id);
         self.footprints.remove(id);
+        self.generators.remove(id);
         self.ids.remove(id);
         self.items.remove(id)
     }
@@ -93,13 +102,21 @@ impl Arena {
         self.footprints.iter()
     }
 
+    /// The IDs of the generators, in ID order.
+    pub fn generator_ids(&self) -> impl Iterator<Item = &ItemId> {
+        self.generators.iter()
+    }
+
     fn track(&mut self, id: &ItemId, item: &BoardItem) {
-        let (chart, footprint) = kind_of(item);
+        let (chart, footprint, generator) = kind_of(item);
         if chart {
             self.charts.insert(*id);
         }
         if footprint {
             self.footprints.insert(*id);
+        }
+        if generator {
+            self.generators.insert(*id);
         }
     }
 
@@ -133,11 +150,12 @@ impl Arena {
     }
 }
 
-/// Whether an item is a drill chart, and whether it is a footprint.
-fn kind_of(item: &BoardItem) -> (bool, bool) {
+/// Whether an item is a drill chart, whether it is a footprint and whether it is a generator.
+fn kind_of(item: &BoardItem) -> (bool, bool, bool) {
     (
         matches!(item, BoardItem::DrillChart(_)),
         matches!(item, BoardItem::Footprint(_)),
+        matches!(item, BoardItem::Generator(_)),
     )
 }
 
@@ -147,6 +165,7 @@ impl fmt::Debug for Arena {
             .field("items", &DebugItems(self))
             .field("charts", &self.charts)
             .field("footprints", &self.footprints)
+            .field("generators", &self.generators)
             .finish()
     }
 }
@@ -163,7 +182,7 @@ impl fmt::Debug for DebugItems<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Kiid, Track};
+    use crate::{Generator, GeneratorKind, Kiid, PcbLayerId, Track};
 
     fn track(width: i32) -> BoardItem {
         BoardItem::Track(Track {
@@ -225,5 +244,41 @@ mod tests {
             .collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(arena.get(&keys[4]), Some(&track(-1)));
+    }
+
+    fn generator() -> BoardItem {
+        BoardItem::Generator(Box::new(Generator::from_file(
+            GeneratorKind::TuningPattern,
+            PcbLayerId::F_CU,
+            &Default::default(),
+            None,
+        )))
+    }
+
+    fn key(n: u8) -> ItemId {
+        let mut bytes = [0; 16];
+        bytes[15] = n;
+        Kiid::from_bytes(bytes)
+    }
+
+    /// The generator index lists exactly the generators through inserts, a replacement each
+    /// way and a removal.
+    #[test]
+    fn the_generator_index_follows_inserts_replacements_and_removals() {
+        let mut arena = Arena::new();
+        arena.insert(key(1), generator()).unwrap();
+        arena.insert(key(2), track(1)).unwrap();
+        arena.insert(key(3), generator()).unwrap();
+        let ids = |arena: &Arena| arena.generator_ids().copied().collect::<Vec<_>>();
+        assert_eq!(ids(&arena), [key(1), key(3)]);
+        // A refused insert changes nothing.
+        assert!(arena.insert(key(2), generator()).is_err());
+        assert_eq!(ids(&arena), [key(1), key(3)]);
+        arena.replace(&key(2), generator());
+        arena.replace(&key(1), track(2));
+        assert_eq!(ids(&arena), [key(2), key(3)]);
+        arena.remove(&key(3));
+        assert_eq!(ids(&arena), [key(2)]);
+        assert!(format!("{arena:?}").contains("generators"));
     }
 }

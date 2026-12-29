@@ -127,7 +127,7 @@
 		(width 0.25)
 		(layer "F.Cu")
 		(net "")
-		(uuid "40aa4673-d8db-472e-a498-ad5e415c0392")
+		(uuid "54fa0e2d-e4b8-40f0-ab5c-f99dd5bae94d")
 	)
 	(via
 		(at 135 130)
@@ -135,7 +135,7 @@
 		(drill 0.3)
 		(layers "F.Cu" "B.Cu")
 		(net "")
-		(uuid "d77450ad-12f8-4477-9a6c-c661f3a1125b")
+		(uuid "c27326e5-dc5d-496e-9977-d233277a003f")
 	)
 	(embedded_fonts no)
 )

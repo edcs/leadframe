@@ -5,7 +5,7 @@
 # F.Adhes's follows F.Fab's "Off-board, manufacturing". The copper count stays, so the stackup
 # isn't rebuilt.
 source = "corpus/edits/stackup-4.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 
 [[leadframe]]
 command = "set_board_setup"

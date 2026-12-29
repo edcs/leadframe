@@ -2,7 +2,7 @@
 # tracks to 0.3 mm and its two vias to 0.8 mm with a 0.4 mm drill: sizes the project lists, as
 # the dialog offers only those. Nothing else changes.
 source = "vendor/kicad/qa/data/pcbnew/issue18878.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
 

@@ -2,7 +2,7 @@
 # C1's and R2's GND pads and the GND tracks name AGND. KiCad's rename leaves the project's net
 # class assignments as they are, and only the board is compared.
 source = "vendor/kicad/qa/data/pcbnew/creepage/creepage.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
 

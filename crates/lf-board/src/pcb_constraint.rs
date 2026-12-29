@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/constraints/pcb_constraint.h, pcbnew/constraints/pcb_constraint.cpp (PCB_CONSTRAINT_TYPE, CONSTRAINT_ANCHOR, CONSTRAINT_MEMBER, ConstraintTypeToken, ConstraintTypeFromToken, ConstraintAnchorToken, ConstraintAnchorFromToken, ConstraintValueIsLength) @ 717864d
+// Ported from KiCad: pcbnew/constraints/pcb_constraint.h, pcbnew/constraints/pcb_constraint.cpp (PCB_CONSTRAINT_TYPE, CONSTRAINT_ANCHOR, CONSTRAINT_MEMBER, ConstraintTypeToken, ConstraintTypeFromToken, ConstraintAnchorToken, ConstraintAnchorFromToken, ConstraintValueIsLength) @ e3efa3e
 // Deliberate differences: a member names its item by the UUID the file gave, as KiCad does.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

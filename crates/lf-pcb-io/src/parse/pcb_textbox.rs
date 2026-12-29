@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TEXTBOX, parseTextBoxContent, bakeTextBoxLib) @ 717864d
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TEXTBOX, parseTextBoxContent, bakeTextBoxLib) @ e3efa3e
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A text box holds the values the file gave, which are relative to the footprint inside one; the footprint family adds the baking into the board frame. The `span` token of a table cell is read by `parse_pcb_tablecell`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -87,8 +87,9 @@ fn parse_textbox_content(
                 for point in a {
                     parse_outline_points(point, &mut outline, section)?;
                 }
-                // `NewOutline` closes the empty chain, and the points go in after it.
-                outline.closed = true;
+                // `NewOutline` closes the empty chain, and the points go in after it; then a last
+                // point that repeats the first is merged.
+                outline.set_closed(true);
                 tb.shape.poly.add_outline(outline);
             }
             // Set the angle of the text only; the coordinates of the box (a polygon) are

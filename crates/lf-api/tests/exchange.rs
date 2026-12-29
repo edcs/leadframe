@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_exchange_pad_changes.cpp (EXCHANGE_PAD_CHANGES_FIXTURE, PadMoveIsCounted, SharedPadNumbersPairByPosition) @ 717864d
+// Ported from KiCad: qa/tests/pcbnew/test_exchange_pad_changes.cpp (EXCHANGE_PAD_CHANGES_FIXTURE, PadMoveIsCounted, SharedPadNumbersPairByPosition) @ e3efa3e
 // Deliberate differences: the `exchange_footprints` tests after the two ported ones are Leadframe's own, run through the public interface on a board and library written here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_plot_params.cpp (PCB_PLOT_PARAMS::Format) @ 717864d
+// Ported from KiCad: pcbnew/pcb_plot_params.cpp (PCB_PLOT_PARAMS::Format) @ e3efa3e
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

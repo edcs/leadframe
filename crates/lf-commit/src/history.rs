@@ -1,4 +1,4 @@
-// Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp (Push, Revert), pcbnew/pcb_edit_frame.cpp (OnModify's RefreshGeneratedTables), pcbnew/api/headless_pcb_context.cpp (SetContentModified) @ 717864d
+// Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp (Push, its orphaned generators, Revert), pcbnew/pcb_edit_frame.cpp (OnModify's RefreshGeneratedTables), pcbnew/api/headless_pcb_context.cpp (SetContentModified) @ e3efa3e
 // Deliberate differences: KiCad keeps undo and redo lists of PICKED_ITEMS_LIST per frame; this History keeps whole commits, shared by every client of one board, and counts a revision for each step. KiCad rebuilds generated tables after a commit, an undo or a redo outside the undo list; here the rebuilt tables join the commit, so its undo restores them, every client is sent them with the rest of the step, and a redo still finds the board its commit expects. The drill symbols a rebuild assigns into the board's profile are board settings, which no commit holds, as in KiCad. `BOARD_COMMIT::Push` spreads nets and adds the items whose net changed to the commit itself; here the caller does it in `commit_with`, and what it gives joins the commit.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -28,6 +28,30 @@ fn fold_after(changes: &mut Vec<Change>, rebuilt: Vec<Change>) {
             None => changes.push(extra),
         }
     }
+}
+
+/// `BOARD_COMMIT::Push`'s orphaned generators: once `commit` is applied to the board, every
+/// generator that `RequiresMembers` (a tuning pattern) and has none goes too, whatever the
+/// commit did, so a board read with an empty tuning pattern loses it on its next commit. The
+/// removals join the commit, so one undo takes back both. To record where each removed
+/// generator sat before the commit, the board is put back, the removals are folded in and
+/// the whole commit is applied again; that happens only when some generator is left empty.
+fn drop_orphaned_generators(board: &mut Board, commit: Commit) -> Result<Commit, CommitError> {
+    let orphans = Commit::orphaned_generators(board);
+    if orphans.is_empty() {
+        return Ok(commit);
+    }
+    let removals = Commit::removal_changes(board, &orphans)?;
+    restore(board, &commit.inverse())?;
+    let mut commit = commit;
+    fold_after(&mut commit.changes, removals);
+    // A generator the commit added and that goes again is no change at all.
+    commit
+        .changes
+        .retain(|c| c.before.is_some() || c.after.is_some());
+    let commit = commit.with_places(board);
+    apply(board, &commit)?;
+    Ok(commit)
 }
 
 /// The commits applied to a board, with undo and redo.
@@ -73,7 +97,7 @@ impl History {
             return Ok(());
         }
         apply(board, &commit)?;
-        let mut commit = commit;
+        let mut commit = drop_orphaned_generators(board, commit)?;
         let ids: Vec<ItemId> = commit.changes.iter().map(|c| c.id).collect();
         // `BOARD_COMMIT::Push` spreads nets before the frame's `OnModify`.
         fold_after(&mut commit.changes, after(board, &ids));

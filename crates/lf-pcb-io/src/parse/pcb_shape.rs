@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_SHAPE) @ 717864d
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_SHAPE) @ e3efa3e
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A shape holds the values the file gave, which are the library-frame values inside a footprint: the work that bakes them into the board frame (`OverrideLibCoords`, `RebakeFromLib`, the stroke width scale) belongs to the footprint family. A bezier curve's flattened points and an ellipse's computed end points are derived data and aren't built. `gr_bbox` and `gr_vector` are read as `gr_rect` and `gr_line`, as KiCad does, though the board reader only sends it the heads `parseBOARD_unchecked` hands to this function.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -316,9 +316,13 @@ fn parse_geometry(
             for point in pts {
                 parse_outline_points(point, &mut outline, section)?;
             }
-            // `SetPolyPoints( {} )` makes a closed outline from the points as they are, with no
-            // merge of a last point that repeats the first.
+            // `SetPolyPoints( {} )` makes a closed outline from the points as they are. A last
+            // point that repeats the first is then merged, but A B A is kept, as two points are
+            // too few to save.
             outline.closed = true;
+            if outline.point_count() > 3 {
+                outline.set_closed(true);
+            }
             shape.poly.add_outline(outline);
         }
         // Ellipses give everything in the token loop.
@@ -338,4 +342,77 @@ fn set_arc_angle_and_end(shape: &mut Shape, center: Vector2I, angle: EdaAngle) {
         std::mem::swap(&mut shape.start, &mut shape.end);
     }
     shape.arc_mid = lf_board::pcb_shape::computed_arc_mid(shape.start, shape.end, center);
+}
+
+#[cfg(test)]
+mod tests {
+    use lf_board::{Board, BoardItem};
+
+    use crate::reader::{read_board, read_footprint};
+    use crate::writer::write_board;
+
+    const HEAD: &str = "(kicad_pcb (version 20261217) (generator \"pcbnew\") \
+                        (generator_version \"11.0\") (general (thickness 1.6)) \
+                        (paper \"A4\") (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) \
+                        (5 \"F.SilkS\" user \"F.Silkscreen\"))";
+
+    fn board_with_poly(points: &str) -> Board {
+        read_board(&format!(
+            "{HEAD} (gr_poly (pts {points}) (stroke (width 0.1) (type solid)) (fill no) \
+             (layer \"F.SilkS\") (uuid \"cccccccc-0000-4000-8000-000000000001\")))"
+        ))
+        .unwrap()
+    }
+
+    /// The outline of the board's one polygon: its points and whether it is closed.
+    fn outline(board: &Board) -> (usize, bool) {
+        board
+            .items()
+            .find_map(|(_, item)| match item {
+                BoardItem::Shape(s) => {
+                    let chain = s.poly.outline(0);
+                    Some((chain.point_count(), chain.is_closed()))
+                }
+                _ => None,
+            })
+            .expect("a polygon")
+    }
+
+    /// `parsePCB_SHAPE` (eb7a16985a): a closed polygon whose last point repeats the first
+    /// reads as the closed polygon without it.
+    #[test]
+    fn a_repeated_closing_point_is_merged() {
+        let board = board_with_poly("(xy 0 0) (xy 10 0) (xy 10 10) (xy 0 0)");
+        assert_eq!(outline(&board), (3, true));
+    }
+
+    /// Four points that don't repeat the first are all kept.
+    #[test]
+    fn a_polygon_without_a_repeated_point_keeps_every_point() {
+        let board = board_with_poly("(xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)");
+        assert_eq!(outline(&board), (4, true));
+    }
+
+    /// ac0ce66508: A B A, a triangle with one corner moved onto another, keeps its three
+    /// points (`PointCount() > 3` guards the merge), so it survives two saves and loads.
+    #[test]
+    fn a_b_a_keeps_its_three_points_through_two_saves() {
+        let mut board = board_with_poly("(xy 0 0) (xy 10 0) (xy 0 0)");
+        assert_eq!(outline(&board), (3, true));
+        for _ in 0..2 {
+            board = read_board(&write_board(&board).unwrap()).unwrap();
+        }
+        assert_eq!(outline(&board), (3, true));
+    }
+
+    /// The footprint reader merges the repeated point of an `fp_poly` too.
+    #[test]
+    fn a_footprint_polygon_merges_its_repeated_point() {
+        let board = read_footprint(
+            "(footprint \"T\" (layer \"F.Cu\") (fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1) \
+             (xy 0 0)) (stroke (width 0.1) (type solid)) (fill no) (layer \"F.SilkS\")))",
+        )
+        .unwrap();
+        assert_eq!(outline(&board), (3, true));
+    }
 }

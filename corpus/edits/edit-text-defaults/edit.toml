@@ -4,7 +4,7 @@
 # fields take the fab size, 1 mm, and thickness, 0.15 mm. The board text keeps its bold, which the
 # defaults don't set.
 source = "vendor/kicad/qa/data/pcbnew/orientation_drc.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
 

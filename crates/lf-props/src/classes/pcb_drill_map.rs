@@ -1,19 +1,20 @@
-// Ported from KiCad: pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP_DESC), pcbnew/pcb_drill_map.h (SetOffsetX, GetOffsetX, SetOffsetY, GetOffsetY, SetSymbolSize, GetSymbolSize, SetSpanChoice, GetSpanChoice, SetOutlineSlots, GetOutlineSlots, SetGuideCross, GetGuideCross) @ 717864d
+// Ported from KiCad: pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP_DESC, PCB_DRILL_MAP::SetLayerProp), pcbnew/widgets/pcb_properties_panel.cpp (updateLists: the drill map's layer choices), pcbnew/pcb_drill_map.h (SetOffsetX, GetOffsetX, SetOffsetY, GetOffsetY, SetSymbolSize, GetSymbolSize, SetSpanChoice, GetSpanChoice, SetOutlineSlots, GetOutlineSlots, SetGuideCross, GetGuideCross) @ e3efa3e
 // Deliberate differences: `Hole Span`'s choices are the board's drill spans, which the panel fills in from the stackup; here it reads as the index of the map's span among the board's (-1 for every span), and a change is refused until board-wide tools come. `Offset X` and `Offset Y` are relative coordinates (`REL_X_COORD`, `REL_Y_COORD`): a frame that turns the Y axis up turns the Y offset's sign, and no origin is subtracted.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `PCB_DRILL_MAP`'s properties, and the drill map table.
 
-use lf_board::{Board, BoardItem, DrillMap, ItemId};
+use lf_board::{Board, BoardItem, DrillMap, ItemId, PcbLayerId, is_documentation_layer};
 use lf_geom::Vector2I;
 
 use crate::classes::board_item;
 use crate::desc::{PropError, PropType, PropertyDesc};
 use crate::frame::{PointMm, ResolvedFrame};
-use crate::value::{PropValue, as_bool, as_number, length, size_iu};
+use crate::value::{PropValue, as_bool, as_number, as_text, length, size_iu};
 
 const CLASS: &str = "PCB_DRILL_MAP";
 const GROUP: &str = "Drill Map Properties";
+use board_item::BASIC;
 /// Who brings a change of `Hole Span`.
 pub const HOLE_SPAN_OWNER: &str = "board-wide tools";
 
@@ -92,6 +93,35 @@ fn set_offset_y(
     Ok(())
 }
 
+/// `PCB_DRILL_MAP::SetLayerProp`: a layer that isn't a documentation layer is ignored and the
+/// map stays where it is, as when the panel sets a mixed selection's layer on each item in
+/// turn, so a track and a map given `F.Cu` move the track alone. A documentation layer must be
+/// one of the choices.
+fn set_layer_prop(
+    board: &Board,
+    _: &ItemId,
+    item: &mut BoardItem,
+    v: PropValue,
+    _: &ResolvedFrame,
+) -> Result<(), PropError> {
+    let current = match item {
+        BoardItem::DrillMap(m) => Some(m.layer),
+        _ => None,
+    };
+    let name = as_text(&LAYER, &v)?;
+    if PcbLayerId::from_name(name).is_some_and(|l| !is_documentation_layer(l)) {
+        return Ok(());
+    }
+    let layer = board_item::parse_layer(&LAYER, board, &v, current)?;
+    map_mut(item)?.layer = layer;
+    Ok(())
+}
+
+/// The Layer property is writable only while the board enables a documentation layer.
+fn has_doc_layer(board: &Board, _: &ItemId, _: &BoardItem) -> bool {
+    board.layers.iter().any(|(l, _)| is_documentation_layer(l))
+}
+
 fn get_symbol_size(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {
     read(item, |m| length(m.symbol_size))
 }
@@ -159,6 +189,17 @@ fn set_guide_cross(
     Ok(())
 }
 
+/// Replaces `BOARD_ITEM`'s `Layer`, with the documentation layers for its choices.
+pub static LAYER: PropertyDesc = PropertyDesc::new(
+    "Layer",
+    BASIC,
+    CLASS,
+    PropType::Layer,
+    board_item::get_layer,
+)
+.with_set(set_layer_prop)
+.with_writable(has_doc_layer)
+.with_documentation_layers();
 pub static OFFSET_X: PropertyDesc =
     PropertyDesc::new("Offset X", GROUP, CLASS, PropType::Coord, get_offset_x)
         .with_set(set_offset_x);
@@ -193,6 +234,7 @@ pub static PROPERTIES: &[&PropertyDesc] = &[
     &OFFSET_X,
     &OFFSET_Y,
     &SYMBOL_SIZE,
+    &LAYER,
     &HOLE_SPAN,
     &OUTLINE_SLOTS,
     &GUIDE_CROSS,
@@ -200,8 +242,8 @@ pub static PROPERTIES: &[&PropertyDesc] = &[
 
 /// A drill map's properties, in KiCad's panel order.
 pub static TABLE: &[&PropertyDesc] = &[
-    &board_item::LAYER,
     &board_item::LOCKED,
+    &LAYER,
     &OFFSET_X,
     &OFFSET_Y,
     &SYMBOL_SIZE,
@@ -209,3 +251,66 @@ pub static TABLE: &[&PropertyDesc] = &[
     &OUTLINE_SLOTS,
     &GUIDE_CROSS,
 ];
+
+#[cfg(test)]
+mod tests {
+    use lf_board::{BoardItem, ItemId, LayerSet};
+
+    use super::*;
+
+    fn kitchen_sink() -> (Board, ItemId) {
+        let path = format!(
+            "{}/../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(path).expect("the board is in vendor/kicad");
+        let board = lf_pcb_io::read_board(&text).expect("the board reads");
+        let id = board
+            .items()
+            .find(|(_, item)| matches!(item, BoardItem::DrillMap(_)))
+            .map(|(id, _)| *id)
+            .expect("the board has a drill map");
+        (board, id)
+    }
+
+    fn map_layer(board: &Board, id: &ItemId) -> PcbLayerId {
+        match board.item(id) {
+            Some(BoardItem::DrillMap(m)) => m.layer,
+            _ => panic!("not a drill map"),
+        }
+    }
+
+    /// After KiCad's `MapLayerPropertyKeepsTheMapOnADocumentationLayer` (test_drill_chart.cpp):
+    /// the choices are documentation layers and include the map's own, a copper layer is
+    /// ignored, a documentation layer is taken, and with none enabled the layer is read-only.
+    #[test]
+    fn the_layer_keeps_a_map_on_a_documentation_layer() {
+        let (mut board, id) = kitchen_sink();
+        let own = map_layer(&board, &id);
+        let choices = LAYER.choices_on(&board, Some(own));
+        assert!(choices.contains(&own.name()), "{choices:?}");
+        for name in &choices {
+            let layer = PcbLayerId::from_name(name).unwrap();
+            assert!(is_documentation_layer(layer), "{name}");
+        }
+
+        let frame = crate::frame::Frame::default().resolve(&board);
+        let mut item = board.item(&id).unwrap().clone();
+        // A copper layer is ignored: the map stays on its layer.
+        let copper = PropValue::Text(PcbLayerId::F_CU.name());
+        LAYER.apply(&board, &id, &mut item, copper, &frame).unwrap();
+        assert!(matches!(&item, BoardItem::DrillMap(m) if m.layer == own));
+        let fab = PropValue::Text(PcbLayerId::F_FAB.name());
+        LAYER.apply(&board, &id, &mut item, fab, &frame).unwrap();
+        assert!(matches!(&item, BoardItem::DrillMap(m) if m.layer == PcbLayerId::F_FAB));
+
+        let enabled: Vec<PcbLayerId> = board.layers.iter().map(|(l, _)| l).collect();
+        let kept: LayerSet = enabled
+            .into_iter()
+            .filter(|l| !is_documentation_layer(*l))
+            .collect();
+        board.layers.set_enabled_layers(kept);
+        let item = board.item(&id).unwrap();
+        assert!(!LAYER.is_writable(&board, &id, item));
+    }
+}

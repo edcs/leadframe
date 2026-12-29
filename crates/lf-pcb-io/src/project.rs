@@ -1,4 +1,4 @@
-// Ported from KiCad: common/project/project_file.cpp (MigrateFromLegacy's text_variables) @ 717864d
+// Ported from KiCad: common/project/project_file.cpp (MigrateFromLegacy's text_variables) @ e3efa3e
 // Deliberate differences: a `.kicad_pro` is read by lf-project, which ports KiCad's JSON settings framework. Of a legacy `.pro` file only the text variables are migrated; its net classes and design rules aren't. The class and assignment rules are read by `NetSettings::from_json` in lf-board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

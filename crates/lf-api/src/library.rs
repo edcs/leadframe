@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/dialogs/panel_fp_lib_table.cpp (PANEL_FP_LIB_TABLE::TransferDataFromWindow, PANEL_FP_LIB_TABLE::appendRowHandler), common/libraries/library_manager.cpp (LIBRARY_MANAGER::Table, which makes an empty project table when there is none), common/lib_table_grid_tricks.cpp (LIB_TABLE_GRID_TRICKS::VerifyTable, LIB_TABLE_GRID_TRICKS::AppendRowHandler) @ 717864d
+// Ported from KiCad: pcbnew/dialogs/panel_fp_lib_table.cpp (PANEL_FP_LIB_TABLE::TransferDataFromWindow, PANEL_FP_LIB_TABLE::appendRowHandler), common/libraries/library_manager.cpp (LIBRARY_MANAGER::Table, which makes an empty project table when there is none), common/lib_table_grid_tricks.cpp (LIB_TABLE_GRID_TRICKS::VerifyTable, LIB_TABLE_GRID_TRICKS::AppendRowHandler) @ e3efa3e
 // Deliberate differences: `set_library_table` edits one row of one table per call where the dialog saves every table it shows, so only the table written is checked, not the other tables of the dialog; a row with an empty URI is refused where the dialog's grid silently deletes it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -215,15 +215,25 @@ fn with_header_of(board: &str, input: &str, out: String) -> String {
 fn board_writer_keeps_current_version_boards() {
     let root = workspace_root();
     let excused = Allowlist::load(&root).unwrap();
-    let newest = manifest()
+    // Boards KiCad doesn't save back as they are are left out; the oracle conversion check
+    // covers them.
+    let manifest = manifest();
+    let kept_as_saved: Vec<_> = manifest
         .current_format()
+        .filter(|e| {
+            !excused.non_canonical.contains_key(&e.path)
+                && !ITEMS_KICAD_REWRITES.iter().any(|(path, _)| *path == e.path)
+        })
+        .collect();
+    let newest = kept_as_saved
+        .iter()
         .map(|e| e.version)
         .filter(|&v| v <= lf_pcb_io::SEXPR_BOARD_FILE_VERSION)
         .max()
         .expect("no current-format board in the corpus");
     let mut results = Vec::new();
-    for entry in manifest().current_format() {
-        if entry.version != newest || excused.non_canonical.contains_key(&entry.path) {
+    for entry in kept_as_saved {
+        if entry.version != newest {
             continue;
         }
         // A board an earlier KiCad saved can have its zones in another order, which KiCad 11
@@ -312,7 +322,7 @@ fn from_first_item(text: &str) -> Vec<&str> {
 
 /// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
 /// changes their drawings on load. The oracle conversion check covers each one.
-const ITEMS_KICAD_REWRITES: [(&str, &str); 16] = [
+const ITEMS_KICAD_REWRITES: [(&str, &str); 37] = [
     (
         "vendor/kicad/qa/data/pcbnew/issue24772/fw16_MCIO8i.kicad_pcb",
         "dimension texts with a comma for the decimal point, which KiCad writes with a point as it works the text out again",
@@ -376,6 +386,90 @@ const ITEMS_KICAD_REWRITES: [(&str, &str); 16] = [
     (
         "vendor/kicad/qa/data/pcbnew/teardrop_multi_inside_via.kicad_pcb",
         "a net written as a number, which KiCad reads and writes as the net's name",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/drc_net_chain_tuning_profiles/test_drc_net_chain_tuning_profiles.kicad_pcb",
+        "a polygon whose last point repeats the first, which KiCad merges on load",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue23053/issue23053.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue23790/issue23790.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24177/silk_rule_area.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24192/issue24192.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24758/issue24758.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24835/issue24835-min.kicad_pcb",
+        "a polygon whose last point repeats the first, which KiCad merges on load",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24853/issue24853.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue25889/issue25889.kicad_pcb",
+        "a polygon whose last point repeats the first, which KiCad merges on load",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/keepout_no_clearance/keepout_no_clearance.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/multichannel_nested.kicad_pcb",
+        "a polygon whose last point repeats the first, which KiCad merges on load",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/odbpp/layer_name_collisions.kicad_pcb",
+        "a polygon whose last point repeats the first, which KiCad merges on load",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/odbpp/net_name_collision.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/odbpp/pad_backdrill.kicad_pcb",
+        "a polygon whose last point repeats the first, which KiCad merges on load",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/odbpp/pad_roles.kicad_pcb",
+        "a polygon whose last point repeats the first, which KiCad merges on load",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/odbpp/reverse_backdrill.kicad_pcb",
+        "a polygon whose last point repeats the first, which KiCad merges on load",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/odbpp/slot_machining.kicad_pcb",
+        "a polygon whose last point repeats the first, which KiCad merges on load",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/odbpp/via_in_pad.kicad_pcb",
+        "a polygon whose last point repeats the first, which KiCad merges on load",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/ultrasound.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/stitch_fp_rulearea.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/via_stack_uvia_rule.kicad_pcb",
+        "a rule area with a copper zone's settings, which KiCad no longer writes for one",
     ),
 ];
 

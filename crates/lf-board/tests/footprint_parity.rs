@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_fp_lib_differ.cpp (IdenticalLibrariesDiffEmpty, FootprintChangesCarryDrawableBBoxes, FootprintElementsFindTheEditedPad, FootprintElementsFindAMovedPolygonCorner, DiffReportsWhilePairingOneFootprintsPads) @ 717864d
+// Ported from KiCad: qa/tests/pcbnew/test_fp_lib_differ.cpp (IdenticalLibrariesDiffEmpty, FootprintChangesCarryDrawableBBoxes, FootprintElementsFindTheEditedPad, FootprintElementsFindAMovedPolygonCorner, DiffReportsWhilePairingOneFootprintsPads), qa/tests/pcbnew/test_footprint.cpp (FootprintParityToleratesDriftedGraphics) @ e3efa3e
 // Deliberate differences: KiCad's tests run its library differ; these run the same edits through `FootprintNeedsUpdate`, the comparison an update uses, so where the differ lists a change these say whether the footprint needs an update. A footprint moved on the board needs none, and a pad's clearance override needs none either, as `FootprintNeedsUpdate` checks a pad's overrides only when it reports. The differ's JSON, ordering, cancelling and progress cases have no counterpart.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -176,4 +176,40 @@ fn a_changed_attribute_or_pad_count_needs_an_update() {
     });
     placed.remove_owned_item(&pad);
     assert!(footprint_needs_update(&placed, id, &library));
+}
+
+/// A footprint of two courtyard lines that share a start x and a silkscreen rectangle, with
+/// `start_x` for the second line's start x and the rectangle given as `rect`.
+fn drift_footprint(start_x: &str, rect: &str) -> (Board, ItemId) {
+    let text = format!(
+        "(footprint \"T\" (layer \"F.Cu\")\n\
+         (fp_line (start -0.9 0.55) (end -0.9 1.7) (stroke (width 0.05) (type solid)) (layer \"F.CrtYd\"))\n\
+         (fp_line (start {start_x} 1.7) (end 0.9 1.7) (stroke (width 0.05) (type solid)) (layer \"F.CrtYd\"))\n\
+         {rect}\n)"
+    );
+    let board = lf_pcb_io::read_footprint(&text).unwrap();
+    let id = library_id(&board);
+    (board, id)
+}
+
+/// After KiCad's `FootprintParityToleratesDriftedGraphics` (test_footprint.cpp): a line whose
+/// start drifted by 1 nm, which flips the order the lines sort in, and a rectangle that came
+/// back from a turn as a polygon skewed by 1 nm still match the library.
+#[test]
+fn graphics_drifted_within_the_tolerance_need_no_update() {
+    let rect = "(fp_rect (start -1.48 -0.73) (end 1.48 0.73) (stroke (width 0.05) (type solid)) \
+                (fill no) (layer \"F.SilkS\"))";
+    let (library, _) = drift_footprint("-0.9", rect);
+    let (same, id) = drift_footprint("-0.9", rect);
+    assert!(!footprint_needs_update(&same, id, &library));
+
+    let skewed = "(fp_poly (pts (xy -1.480001 -0.73) (xy 1.48 -0.729999) (xy 1.480001 0.73) \
+                  (xy -1.48 0.729999)) (stroke (width 0.05) (type solid)) (fill no) \
+                  (layer \"F.SilkS\"))";
+    let (drifted, id) = drift_footprint("-0.900001", skewed);
+    assert!(!footprint_needs_update(&drifted, id, &library));
+
+    // Past the tolerance, the line differs.
+    let (moved, id) = drift_footprint("-0.9001", rect);
+    assert!(footprint_needs_update(&moved, id, &library));
 }

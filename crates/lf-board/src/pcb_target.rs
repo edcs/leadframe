@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_target.h (PCB_TARGET::Move), pcbnew/pcb_target.cpp (PCB_TARGET, Rotate, Flip) @ 717864d
+// Ported from KiCad: pcbnew/pcb_target.h (PCB_TARGET::Move), pcbnew/pcb_target.cpp (PCB_TARGET, Rotate, Flip) @ e3efa3e
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_group.cpp (PCB_GROUP_DESC), include/eda_group.h (SetName, GetName) @ 717864d
+// Ported from KiCad: pcbnew/pcb_group.cpp (PCB_GROUP_DESC), include/eda_group.h (SetName, GetName) @ e3efa3e
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

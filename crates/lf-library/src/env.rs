@@ -1,5 +1,5 @@
-// Ported from KiCad: common/common.cpp (KIwxExpandEnvVars, ExpandEnvVarSubstitutions), common/env_vars.cpp (ENV_VAR::GetVersionedEnvVarName, ENV_VAR::IsVersionedEnvVar) @ 717864d
-// Deliberate differences: variables come from a lookup function the caller supplies, which stands for `PROJECT::TextVarResolver` followed by `wxGetEnv`, and the versioned fallback asks that function for the current `KICAD<major>_...` variable, as `getVersionedEnvVar` asks the environment; the `%VAR%` form of Windows is not read; the warning KiCad logs for a missing closing bracket is not logged; the escape flag is always on, as `ExpandEnvVarSubstitutions` defaults it; `${DRC_ERROR}` and its three siblings pass through as written, where KiCad writes the closing bracket's character in place of the opening one.
+// Ported from KiCad: common/common.cpp (KIwxExpandEnvVars, ExpandEnvVarSubstitutions), common/env_vars.cpp (ENV_VAR::GetVersionedEnvVarName, ENV_VAR::IsVersionedEnvVar) @ e3efa3e
+// Deliberate differences: variables come from a lookup function the caller supplies, which stands for `PROJECT::TextVarResolver` followed by `wxGetEnv`, and the versioned fallback asks that function for the current `KICAD<major>_...` variable, as `getVersionedEnvVar` asks the environment; the `%VAR%` form of Windows is not read; the warning KiCad logs for a missing closing bracket is not logged; the escape flag is always on, as `ExpandEnvVarSubstitutions` defaults it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeSet;
@@ -52,12 +52,11 @@ impl Bracket {
     }
 }
 
-/// `lookupVar`: the value of `name` and whether it came from the versioned fallback's path
-/// (set even when that finds nothing, which is how KiCad drops a bare `$KICAD10_FOOTPRINT_DIR`
-/// that has no current counterpart).
-fn lookup(name: &str, vars: &dyn Fn(&str) -> Option<String>) -> (Option<String>, bool) {
+/// `lookupVar`: the value of `name`, or of the current variable an older versioned one stands
+/// for.
+fn lookup(name: &str, vars: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     if let Some(value) = vars(name) {
-        return (Some(value), false);
+        return Some(value);
     }
     let base = if name.contains("KISYS3DMOD") || is_versioned_env_var(name, "3DMODEL_DIR") {
         Some("3DMODEL_DIR")
@@ -70,10 +69,7 @@ fn lookup(name: &str, vars: &dyn Fn(&str) -> Option<String>) -> (Option<String>,
     } else {
         None
     };
-    match base {
-        Some(base) => (vars(&current_versioned(base)), true),
-        None => (None, false),
-    }
+    base.and_then(|base| vars(&current_versioned(base)))
 }
 
 /// One pass of `KIwxExpandEnvVars`. `lineages[i]` is a set of the names expanded to make the
@@ -118,7 +114,8 @@ fn expand_once(
 
                 let mut m = n + 1;
                 if m >= len {
-                    // `break` in the C++ leaves the loop body with nothing appended.
+                    // The token runs to the end of the text, which is copied as it is.
+                    result.extend(&text[token_start..]);
                     n += 1;
                     result_lineage.resize(result.len(), lineage);
                     continue;
@@ -151,25 +148,18 @@ fn expand_once(
                     )
                 {
                     // Not environment variables: passed through unchanged.
-                    result.push('$');
-                    result.push('{');
-                    result.extend(name.chars());
-                    if m < len {
-                        result.push(str_m);
-                    }
+                    result.extend(&text[token_start..(m + 1).min(len)]);
                     n = m;
                     result_lineage.resize(result.len(), lineage);
                     n += 1;
                     continue;
                 }
 
-                let mut fallback = false;
-                let mut value = None;
-                if !lineages[lineage].contains(&name) {
-                    let (found, fell_back) = lookup(&name, vars);
-                    value = found;
-                    fallback = fell_back;
-                }
+                let value = if lineages[lineage].contains(&name) {
+                    None
+                } else {
+                    lookup(&name, vars)
+                };
                 let expanded = value.is_some();
 
                 if let Some(value) = value {
@@ -179,7 +169,7 @@ fn expand_once(
                     lineage = lineages.len() - 1;
                     result.extend(value.chars());
                     any_expanded = true;
-                } else if bracket != Bracket::None || !fallback {
+                } else {
                     // The variable doesn't exist: nothing changes.
                     if bracket != Bracket::None {
                         result.push(text[n - 1]);
@@ -313,6 +303,33 @@ mod tests {
         assert_eq!(
             expand("${KICAD8_3RD_PARTY}/x", &vars),
             "${KICAD8_3RD_PARTY}/x"
+        );
+    }
+
+    #[test]
+    fn an_unresolved_token_at_the_end_stays_as_written() {
+        let vars = with(&[]);
+        assert_eq!(expand("\\\\fileserver\\c$", &vars), "\\\\fileserver\\c$");
+        assert_eq!(
+            expand("/usr/share/kicad/symbols/${", &vars),
+            "/usr/share/kicad/symbols/${"
+        );
+        assert_eq!(
+            expand("$KICAD_SYMBOL_DIR/Device.kicad_sym", &vars),
+            "$KICAD_SYMBOL_DIR/Device.kicad_sym"
+        );
+    }
+
+    #[test]
+    fn a_rule_marker_passes_through() {
+        let vars = with(&[]);
+        assert_eq!(
+            expand("prefix ${DRC_WARNING embedded_warning} suffix", &vars),
+            "prefix ${DRC_WARNING embedded_warning} suffix"
+        );
+        assert_eq!(
+            expand("Fill in: ${DRC_ERROR", &vars),
+            "Fill in: ${DRC_ERROR"
         );
     }
 

@@ -4,7 +4,7 @@
 # colour, Epsilon R and loss tangent; a dielectric's type, material, thickness, lock, colour,
 # Epsilon R and loss tangent. A thickness shows its unit, as "1.2 mm".
 source = "corpus/edits/stackup-4.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
 
 [[leadframe]]
 command = "set_board_setup"

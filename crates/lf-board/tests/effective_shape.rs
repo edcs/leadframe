@@ -840,6 +840,22 @@ fn shapes_at_the_edge_of_the_range_do_not_overflow() {
     assert!(!shape.collides_point(v(far - 3 * MM / 2, far - 3 * MM / 2)));
 }
 
+/// `ROUNDRECT::TransformToPolygon` gives a rounded rectangle of no width its four corners, so
+/// it is drawn as its stroke rather than as nothing.
+#[test]
+fn a_rounded_rectangle_of_no_width_keeps_its_outline() {
+    let mut rect = PcbShape::default();
+    rect.kind = ShapeKind::Rectangle;
+    rect.start = v(0, 0);
+    rect.end = v(0, 2 * MM);
+    rect.corner_radius = MM;
+    rect.stroke.width = 200_000;
+    rect.layer = F_CU;
+    let shape = shape_of(BoardItem::Shape(Box::new(rect)), F_CU, Flash::Always);
+    assert!(shape.collides_point(v(0, MM)));
+    assert!(!shape.collides_point(v(MM, MM)));
+}
+
 /// A board with the solder mask expansion `expansion`.
 fn mask_board(expansion: i32) -> Board {
     let mut board = board();

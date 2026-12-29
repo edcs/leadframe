@@ -4110,10 +4110,6 @@
 		(layers "F.Cu" "B.Cu")
 		(uuid "f52cce18-23b9-4645-b87a-21d0716548c2")
 		(hatch none 0.65)
-		(connect_pads
-			(clearance 0)
-		)
-		(min_thickness 0.25)
 		(keepout
 			(tracks allowed)
 			(vias allowed)
@@ -4124,11 +4120,6 @@
 		(placement
 			(enabled no)
 			(sheetname "")
-		)
-		(fill
-			(thermal_gap 0.5)
-			(thermal_bridge_width 0.5)
-			(island_removal_mode 0)
 		)
 		(polygon
 			(pts
@@ -4140,10 +4131,6 @@
 		(layers "F.Cu" "B.Cu")
 		(uuid "9c3e186b-0f1d-48ef-8724-baad4fa44742")
 		(hatch edge 1)
-		(connect_pads
-			(clearance 0)
-		)
-		(min_thickness 0.25)
 		(keepout
 			(tracks allowed)
 			(vias allowed)
@@ -4154,11 +4141,6 @@
 		(placement
 			(enabled no)
 			(sheetname "")
-		)
-		(fill
-			(thermal_gap 0.5)
-			(thermal_bridge_width 0.5)
-			(island_removal_mode 0)
 		)
 		(polygon
 			(pts
@@ -4177,10 +4159,6 @@
 		(uuid "0f5227b8-34f3-4302-949f-9de38b16fecf")
 		(name "MyKeepout")
 		(hatch full 0.65)
-		(connect_pads
-			(clearance 0)
-		)
-		(min_thickness 0.25)
 		(keepout
 			(tracks allowed)
 			(vias not_allowed)
@@ -4191,11 +4169,6 @@
 		(placement
 			(enabled no)
 			(sheetname "")
-		)
-		(fill
-			(thermal_gap 0.5)
-			(thermal_bridge_width 0.5)
-			(island_removal_mode 0)
 		)
 		(polygon
 			(pts
