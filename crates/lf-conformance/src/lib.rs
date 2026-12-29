@@ -12,6 +12,7 @@ pub mod manifest;
 pub mod oracle;
 pub mod pending;
 pub mod project;
+pub mod resave_cache;
 pub mod scratch;
 pub mod setup_checks;
 pub mod text_shape;

@@ -13,7 +13,8 @@ use std::thread::JoinHandle;
 use lf_board::effective_shape::board_net_settings;
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
 use lf_board::{
-    Board, BoardChild, BoardItem, EmbeddedFileType, Flashing, FontResolver, ItemId, ProjectSettings,
+    Board, BoardChild, BoardItem, EmbeddedFileType, Flashing, FontResolver, ItemId,
+    ProjectSettings, RelayoutReport,
 };
 use lf_commit::{Change, History, SetupChange};
 use lf_connectivity::Connectivity;
@@ -506,8 +507,27 @@ impl Document {
 
     /// Finds outline fonts with `fonts`. Without it the board finds none, and text keeps the
     /// stroke font or the glyphs the file cached.
+    ///
+    /// The board's outline-font text is laid out again in the fonts it finds, as KiCad lays it
+    /// out again after clearing the caches as it loads a board. That isn't an edit: nothing is
+    /// committed, the board isn't marked modified and there is nothing to undo.
     pub fn set_fonts(&mut self, fonts: Arc<dyn FontResolver>) {
         self.fonts = Fonts(Some(fonts));
+        self.relayout_outline_text();
+    }
+
+    /// Lays the board's outline-font text out again with the font lookup, if there is one,
+    /// outside the history, and brings the query index up to date.
+    fn relayout_outline_text(&mut self) -> Option<RelayoutReport> {
+        let fonts = self.fonts.0.clone()?;
+        let (_, variables) = index_settings(self.project_view.as_ref());
+        let report = self
+            .board
+            .relayout_outline_text(fonts.as_ref(), |board, placement| {
+                placement.resolved_text(board, &variables)
+            });
+        self.index_changed(&report.items);
+        Some(report)
     }
 
     /// The font lookup given to [`Document::set_fonts`], if any.
@@ -675,6 +695,7 @@ impl Document {
         let mut fresh = Document::from_bytes(&self.path, self.key.clone(), bytes)?;
         fresh.history = History::starting_at(self.revision() + 1);
         fresh.fonts = std::mem::take(&mut self.fonts);
+        fresh.relayout_outline_text();
         *self = fresh;
         Ok(())
     }

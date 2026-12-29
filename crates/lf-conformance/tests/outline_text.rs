@@ -8,29 +8,31 @@
 //! fonts installed when it saves, so its resave holds its layout of every outline-font text.
 //! Each text is laid out here with the system's fonts and compared by the shape it fills.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use lf_board::eda_text::is_stroke_font_name;
-use lf_board::font::linebreak_text_in;
-use lf_board::pcb_text::{scaled_size, scaled_thickness};
-use lf_board::text_vars::{TextEnv, shown_text};
-use lf_board::{Board, BoardItem, DynOutlineFont, FontResolver, Footprint, ItemId};
+use lf_board::outline_text::footprint_owners;
+use lf_board::{Board, BoardItem, DynOutlineFont, FontResolver, text_placement};
 use lf_conformance::manifest::workspace_root;
+use lf_conformance::resave_cache::{read_cache, render_cache_spans};
 use lf_conformance::text_shape::{TEXT_SHAPE_TOLERANCE_NM, compare};
 use lf_conformance::{Manifest, oracle};
 use lf_font::SystemFonts;
-use lf_geom::{EdaAngle, ShapePolySet};
+use lf_geom::ShapePolySet;
 
-/// The corpus boards with outline-font text, and Leadframe's own fixture.
-const BOARDS: [&str; 6] = [
-    "vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
-    "vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb",
-    "vendor/kicad/qa/data/pcbnew/issue22475/issue22475.kicad_pcb",
-    "vendor/kicad/qa/data/pcbnew/issue14549.kicad_pcb",
-    "vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
-    "corpus/text/outline-fonts.kicad_pcb",
-];
+/// The corpus boards with outline-font text: every board of the manifest whose file names a
+/// font face. Leadframe's own fixture is one of them.
+fn boards_with_outline_text(root: &std::path::Path, manifest: &Manifest) -> Vec<String> {
+    manifest
+        .boards
+        .iter()
+        .filter(|e| {
+            std::fs::read_to_string(root.join(&e.path)).is_ok_and(|t| t.contains("(face \""))
+        })
+        .map(|e| e.path.clone())
+        .collect()
+}
 
 /// One text's glyph cache, and what to call it in the report.
 struct Cached {
@@ -38,17 +40,6 @@ struct Cached {
     label: String,
     cache_text: String,
     glyphs: Vec<ShapePolySet>,
-}
-
-/// Which footprint owns each item.
-fn owners(board: &Board) -> HashMap<ItemId, &Footprint> {
-    let mut map = HashMap::new();
-    for (_, fp) in board.footprints() {
-        for child in fp.children() {
-            map.insert(*child, fp);
-        }
-    }
-    map
 }
 
 fn short(text: &str) -> String {
@@ -83,144 +74,33 @@ fn kicads_caches(board: &Board) -> Vec<Cached> {
     out
 }
 
-/// Every outline-font text of `board` laid out with `fonts`, or why it couldn't be.
+/// Every outline-font text of `board` laid out with `fonts`, where `GetRenderCache` places
+/// it, or why it couldn't be.
 fn our_layouts(board: &Board, fonts: &dyn FontResolver) -> Vec<Result<Cached, String>> {
-    let owners = owners(board);
+    let owners = footprint_owners(board);
     let variables = BTreeMap::new();
-    let env = TextEnv {
-        board,
-        variables: &variables,
-    };
     let mut out = Vec::new();
     for (id, item) in board.items() {
-        let fp = owners.get(id).copied();
-        let t = fp.map(|f| &f.transform);
-        // What `GetRenderCache` is given: the shown text, the draw position and rotation, the
-        // text size and the thickness, all in the board frame.
-        let (uuid, eda, shown, pos, angle, size, thickness) = match item {
-            BoardItem::Text(text) => {
-                let eda = &text.text;
-                let shown = shown_text(&env, &eda.text, text.layer, fp);
-                let (pos, angle) = match t {
-                    Some(t) => (text.fp_text_pos(t), text.fp_draw_rotation(t)),
-                    None => (eda.pos, text.draw_rotation(false)),
-                };
-                (
-                    text.uuid,
-                    eda,
-                    shown,
-                    pos,
-                    angle,
-                    scaled_size(eda.attributes.size, t),
-                    scaled_thickness(eda.attributes.stroke_width, t),
-                )
-            }
-            BoardItem::Field(field) => {
-                let text = &field.text;
-                let eda = &text.text;
-                let shown = shown_text(&env, &eda.text, text.layer, fp);
-                let (pos, angle) = match t {
-                    Some(t) => (text.fp_text_pos(t), text.fp_draw_rotation(t)),
-                    None => (eda.pos, text.draw_rotation(false)),
-                };
-                (
-                    text.uuid,
-                    eda,
-                    shown,
-                    pos,
-                    angle,
-                    scaled_size(eda.attributes.size, t),
-                    scaled_thickness(eda.attributes.stroke_width, t),
-                )
-            }
-            BoardItem::Dimension(dim) => {
-                let eda = &dim.text.text;
-                let shown = shown_text(&env, &eda.text, dim.text.layer, fp);
-                // `PCB_TEXT::GetDrawRotation` on the dimension's own angle.
-                let mut angle = dim.text_angle(t);
-                if t.is_some() && eda.attributes.keep_upright {
-                    while angle.0 > 90.0 {
-                        angle = angle - EdaAngle::ANGLE_180;
-                    }
-                    while angle.0 <= -90.0 {
-                        angle = angle + EdaAngle::ANGLE_180;
-                    }
-                } else {
-                    angle.normalize();
-                }
-                (
-                    dim.text.uuid,
-                    eda,
-                    shown,
-                    dim.text_pos(t),
-                    angle,
-                    scaled_size(eda.attributes.size, t),
-                    scaled_thickness(eda.attributes.stroke_width, t),
-                )
-            }
-            BoardItem::TextBox(tb) => {
-                let eda = &tb.text;
-                if is_stroke_font_name(&eda.attributes.font_name) {
-                    continue;
-                }
-                let angle = tb.text_angle(t);
-                let corners = tb.corners_in_sequence(t, angle);
-                if corners.len() != 4 {
-                    continue;
-                }
-                let size = scaled_size(eda.attributes.size, t);
-                let thickness = scaled_thickness(eda.attributes.stroke_width, t);
-                let Some(font) = resolve(fonts, board, eda) else {
-                    out.push(Err(format!("{}: no font", short(&eda.text))));
-                    continue;
-                };
-                // `PCB_TEXTBOX::GetShownText` breaks the text to the box less its margins,
-                // in the text's own font.
-                let side = corners[1] - corners[0];
-                let mut col_width = f64::from(side.x).hypot(f64::from(side.y)) as i32;
-                let m = &tb.margins;
-                col_width -= if angle.0 == 0.0 || angle.0 == 180.0 {
-                    m[0] + m[2]
-                } else {
-                    m[1] + m[3]
-                };
-                let pen = eda.effective_pen_width(size, thickness);
-                let raw = shown_text(&env, &eda.text, tb.shape.layer, fp);
-                let shown = linebreak_text_in(
-                    font.as_ref(),
-                    &raw,
-                    col_width,
-                    size,
-                    pen,
-                    eda.attributes.italic,
-                );
-                let pos = tb.draw_pos_in(&corners, angle, false);
-                let cache =
-                    eda.layout_render_cache_at(&shown, pos, angle, size, thickness, font.as_ref());
-                out.push(Ok(Cached {
-                    uuid: tb.uuid.map(|u| u.to_string()),
-                    label: short(&shown),
-                    cache_text: shown,
-                    glyphs: cache.glyphs,
-                }));
-                continue;
-            }
-            _ => continue,
+        let Some(placement) = text_placement(item, owners.get(id).copied()) else {
+            continue;
         };
+        let eda = placement.text;
         if is_stroke_font_name(&eda.attributes.font_name) {
             continue;
         }
+        let resolved = placement.resolved_text(board, &variables);
         let Some(font) = resolve(fonts, board, eda) else {
             out.push(Err(format!(
                 "{}: no font for {:?}",
-                short(&shown),
+                short(&resolved),
                 eda.attributes.font_name
             )));
             continue;
         };
-        let cache = eda.layout_render_cache_at(&shown, pos, angle, size, thickness, font.as_ref());
+        let shown = placement.shown_text(&resolved, font.as_ref());
+        let cache = placement.layout(&shown, font.as_ref());
         out.push(Ok(Cached {
-            uuid: uuid.map(|u| u.to_string()),
+            uuid: placement.uuid.map(|u| u.to_string()),
             label: short(&shown),
             cache_text: shown,
             glyphs: cache.glyphs,
@@ -277,12 +157,17 @@ fn every_outline_text_matches_kicads_shape() {
     let fonts = SystemFonts::new();
     let mut failures = Vec::new();
     let (mut skipped, mut compared, mut worst) = (0, 0, (0i64, String::new()));
+    let boards = boards_with_outline_text(&root, &manifest);
+    assert!(
+        boards.contains(&"corpus/text/outline-fonts.kicad_pcb".to_string()),
+        "the fixture names its faces"
+    );
     println!("{:<14} {:<30} {:>16}", "board", "text", "max_distance_nm");
-    for path in BOARDS {
+    for path in &boards {
         let entry = manifest
             .boards
             .iter()
-            .find(|e| e.path == path)
+            .find(|e| e.path == *path)
             .unwrap_or_else(|| panic!("{path} is not in the corpus manifest"));
         let name = std::path::Path::new(path)
             .file_stem()
@@ -357,4 +242,109 @@ fn every_outline_text_matches_kicads_shape() {
     println!("compared {compared}; largest {} nm ({})", worst.0, worst.1);
     oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Whether a glyph set is one horizontal bar `thickness` thick with round ends: a single
+/// outline without holes, no taller than `thickness` and wider than it is tall.
+fn is_bar(glyph: &ShapePolySet, thickness: i32) -> bool {
+    if glyph.outline_count() != 1 || glyph.polys[0].len() != 1 {
+        return false;
+    }
+    let points = &glyph.polys[0][0].points;
+    let (min_y, max_y) = points.iter().fold((i32::MAX, i32::MIN), |(lo, hi), p| {
+        (lo.min(p.y), hi.max(p.y))
+    });
+    let (min_x, max_x) = points.iter().fold((i32::MAX, i32::MIN), |(lo, hi), p| {
+        (lo.min(p.x), hi.max(p.x))
+    });
+    max_y - min_y <= thickness && max_x - min_x > thickness
+}
+
+/// Whether two closed rings visit the same points in the same cyclic order, either way round
+/// and from any start. KiCad's `TransformOvalToPolygon` clips the oval with Clipper even when
+/// nothing is outside the width, and Clipper hands the ring back from another point, the other
+/// way round.
+fn same_ring(a: &[lf_geom::Vector2I], b: &[lf_geom::Vector2I]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let n = a.len();
+    let reversed: Vec<_> = b.iter().rev().copied().collect();
+    (0..n).any(|shift| {
+        (0..n).all(|i| a[i] == b[(i + shift) % n])
+            || (0..n).all(|i| a[i] == reversed[(i + shift) % n])
+    })
+}
+
+/// An overbar is laid out as an oval outline (`OutlineFont::add_bar`, the
+/// `TransformOvalToPolygon` that `CALLBACK_GAL` strokes it with as KiCad saves), so the
+/// fixture's `~{RESET} and ~{CS}` is written with one more `polygon` per overbar than the same
+/// text without them, and each of those ovals is written with the points KiCad's resave
+/// writes for it.
+#[test]
+fn an_overbar_is_written_as_an_oval() {
+    if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+        eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+        return;
+    }
+    const RAW: &str = "~{RESET} and ~{CS}";
+    let root = workspace_root();
+    let text = std::fs::read_to_string(root.join("corpus/text/outline-fonts.kicad_pcb")).unwrap();
+    let mut board = lf_pcb_io::read_board(&text).unwrap();
+    let fonts = SystemFonts::new();
+    let variables = BTreeMap::new();
+    board.relayout_outline_text(&fonts, |b, p| p.resolved_text(b, &variables));
+
+    let owners = footprint_owners(&board);
+    let (barred, plain, thickness) = board
+        .items()
+        .find_map(|(id, item)| {
+            let placement = text_placement(item, owners.get(id).copied())?;
+            if placement.text.text != RAW {
+                return None;
+            }
+            let font = resolve(&fonts, &board, placement.text).expect("Lato is installed");
+            let barred = placement.text.render_cache.clone().unwrap();
+            let plain = placement.layout("RESET and CS", font.as_ref());
+            Some((barred, plain, placement.thickness))
+        })
+        .expect("the fixture has the overbarred text");
+    assert_eq!(barred.glyphs.len(), plain.glyphs.len() + 2);
+    let ovals: Vec<&ShapePolySet> = barred
+        .glyphs
+        .iter()
+        .filter(|g| is_bar(g, thickness))
+        .collect();
+    assert_eq!(ovals.len(), 2, "one oval per overbar");
+
+    // Written: each oval a polygon of its own, with the points KiCad's resave writes.
+    let ours = lf_pcb_io::write_board(&board).unwrap();
+    let cache_of = |file: &str| {
+        render_cache_spans(file)
+            .into_iter()
+            .find_map(|s| read_cache(&file[s]).filter(|c| c.text == RAW))
+            .expect("the text has a cache")
+    };
+    let written = cache_of(&ours);
+    // A polygon per outline; a space has none.
+    let outlines: usize = barred.glyphs.iter().map(ShapePolySet::outline_count).sum();
+    assert_eq!(written.glyphs.len(), outlines);
+    for oval in &ovals {
+        assert!(
+            written.glyphs.contains(oval),
+            "the oval is written as a polygon"
+        );
+    }
+    let Some(theirs) = oracle::expected_text(&root, text.as_bytes()).unwrap() else {
+        oracle::check_skips(1, oracle::require_oracle_from_env()).unwrap();
+        return;
+    };
+    let kicads = cache_of(&theirs);
+    for oval in &ovals {
+        assert!(
+            kicads.glyphs.iter().any(|k| k.outline_count() == 1
+                && same_ring(&k.polys[0][0].points, &oval.polys[0][0].points)),
+            "KiCad wrote the same oval"
+        );
+    }
 }

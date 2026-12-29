@@ -1132,6 +1132,7 @@ dependencies = [
  "lf-commit",
  "lf-conformance",
  "lf-connectivity",
+ "lf-font",
  "lf-geom",
  "lf-inspect",
  "lf-library",

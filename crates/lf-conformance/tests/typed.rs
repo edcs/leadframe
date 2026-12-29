@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use lf_conformance::manifest::workspace_root;
 use lf_conformance::pending::{Kind, Observation, check_pending};
+use lf_conformance::resave_cache::adopt_matching_caches;
 use lf_conformance::{Allowlist, Manifest, oracle};
+use lf_font::SystemFonts;
 use spread::spread_expecting;
 
 /// Every board in tiers 1 and 2 reads with no raw node left, so every item family is typed.
@@ -66,6 +68,12 @@ fn demos_fully_typed() {
 /// one that stops doing so fails the test. The
 /// oracle's re-save is cached under the hash of our output, as the oracle runner does.
 ///
+/// KiCad lays outline-font text out again in the installed fonts as it saves, so the board's
+/// outline-font text is laid out again with the system's fonts before it is compared, and a
+/// `render_cache` that fills KiCad's shape to within the text-shape tolerance counts as
+/// equal: KiCad's bytes take its place, since KiCad fractures glyph holes and Leadframe
+/// doesn't.
+///
 /// Every covered board differs today, so each is listed under `[resave_pending]` in
 /// `corpus/allowlist.toml` with its class, as under `[conversion_pending]`. The test fails
 /// when a listed board starts to match and when an unlisted one differs.
@@ -79,6 +87,8 @@ fn old_format_boards_resave_cleanly() {
     let mut observed = BTreeMap::new();
     let allowlist = Allowlist::load(&root).unwrap();
     let (pending, reassigned) = (allowlist.resave_pending, allowlist.nets_reassigned);
+    let fonts = SystemFonts::new();
+    let no_variables = BTreeMap::new();
     for path in reassigned.keys() {
         let old = |e: &lf_conformance::Entry| e.path == *path && !e.current_format;
         assert!(
@@ -120,7 +130,12 @@ fn old_format_boards_resave_cleanly() {
             failures.push(format!("{}: {e}", entry.path));
             continue;
         }
-        let ours = if expected == 0 {
+        // KiCad lays outline-font text out again as it saves, so Leadframe does too, as
+        // it does when it reads a board with a font lookup.
+        let laid_out = board
+            .relayout_outline_text(&fonts, |b, p| p.resolved_text(b, &no_variables))
+            .laid_out;
+        let ours = if expected == 0 && laid_out == 0 {
             given.clone()
         } else {
             lf_pcb_io::write_board(&board).unwrap()
@@ -143,6 +158,8 @@ fn old_format_boards_resave_cleanly() {
             },
         };
         checked += 1;
+        // Glyph caches are compared by shape: one that fills KiCad's shape takes KiCad's bytes.
+        let ours = adopt_matching_caches(&theirs, &ours);
         observed.insert(
             entry.path.clone(),
             Observation::observe(&theirs, &ours, &text, board.raw_node_heads()),

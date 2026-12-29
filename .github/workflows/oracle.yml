@@ -176,6 +176,15 @@ jobs:
           # The fonts installed above: outline-font text is laid out and checked against KiCad's.
           LEADFRAME_REQUIRE_FONTS: "1"
 
+      # The font tests need the faces installed above at Fedora's paths and Fedora's fontconfig
+      # substitutes, which the Ubuntu test job in ci.yml hasn't got, so they run here.
+      - name: Run the font tests with the corpus fonts
+        run: |
+          cargo test -j 8 -p lf-font -- --test-threads=8
+          cargo test -j 8 -p lf-api --test outline_text --test fonts -- --test-threads=8
+        env:
+          LEADFRAME_REQUIRE_FONTS: "1"
+
       # Every project in corpus/projects.toml reads and writes back as KiCad's resave, alone and
       # through a board's load and save.
       - name: Run the project tests against the project oracle
