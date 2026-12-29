@@ -1,0 +1,12 @@
+[package]
+name = "lf-font"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+harfrust = "0.16.2"
+lf-geom = { path = "../lf-geom" }
+skrifa = "0.50.0"

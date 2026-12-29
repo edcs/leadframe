@@ -302,7 +302,7 @@ These match the CI jobs:
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -j 8
-cargo build --target wasm32-unknown-unknown -p lf-sexpr -p lf-geom -p lf-board -p lf-props -p lf-inspect -p lf-pcb-io -p lf-project -p lf-commit -p lf-api -p lf-render -p lf-wasm -p lf-library
+cargo build --target wasm32-unknown-unknown -p lf-sexpr -p lf-geom -p lf-font -p lf-board -p lf-props -p lf-inspect -p lf-pcb-io -p lf-project -p lf-commit -p lf-api -p lf-render -p lf-wasm -p lf-library
 ```
 
 The render tests need a graphics adapter, and a software one such as Mesa's lavapipe will do. Without one they skip, unless `LEADFRAME_REQUIRE_RENDER=1` is set, as it is in CI. That variable also switches on `every_item_type_draws`, which builds every corpus board and takes minutes, so a plain local `cargo test` skips it. Run it with `LEADFRAME_REQUIRE_RENDER=1 cargo test -j 8 -p lf-render --test render every_item_type_draws`.
@@ -492,6 +492,7 @@ gh run download <run-id> --name kicad-oracle --dir target/oracle
 | `crates/lf-sexpr` | S-expression lexer, node tree and writers |
 | `crates/lf-geom` | Units and geometry, and KiCad's polygon approximations of shapes |
 | `crates/lf-board` | The board model, pad shapes, text variables and the stroke font |
+| `crates/lf-font` | Outline-font glyphs as KiCad gets them from FreeType and HarfBuzz: loading, shaping, hinted outlines, fake bold and italic |
 | `crates/lf-props` | KiCad's item properties, one table per class: how each is read and set, and when it shows; and the coordinate frames they use |
 | `crates/lf-inspect` | The query core for the server and the browser: item geometry and properties, hit testing and what a click selects |
 | `crates/lf-library` | KiCad's library tables, and the libraries a board sees |
@@ -522,4 +523,4 @@ To report a vulnerability, open a [private security advisory](https://github.com
 
 ## Licence
 
-Leadframe is under the [GPL-3.0-or-later](LICENSE), because it contains code ported from KiCad. KiCad's libraries, if Leadframe ever bundles them, stay under CC-BY-SA 4.0 with their library exception. KiCad is a registered trademark of its owners, and Leadframe is not affiliated with or endorsed by the KiCad project.
+Leadframe is under the [GPL-3.0-or-later](LICENSE), because it contains code ported from KiCad. KiCad's libraries, if Leadframe ever bundles them, stay under CC-BY-SA 4.0 with their library exception. `crates/lf-font` also ports parts of FreeType, which it takes under the GPL-2.0-or-later option of FreeType's dual licence. The Liberation Mono font its tests use is under the SIL Open Font License 1.1, in `crates/lf-font/tests/fonts/LICENSE`. KiCad is a registered trademark of its owners, and Leadframe is not affiliated with or endorsed by the KiCad project.
