@@ -2206,6 +2206,60 @@ fn footprints_keep_their_items_on_a_removed_layer() {
     );
 }
 
+/// Taking F.Mask off closes the mask openings of the track, arc and shape on F.Cu that had
+/// one: `PCB_TRACK::SetLayerSet` and `PCB_SHAPE::SetLayerSet` clear the flag unless a mask
+/// layer is left.
+#[test]
+fn removing_a_mask_layer_closes_copper_openings() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-board-setup/mask_openings");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb"),
+        dir.join("board.kicad_pcb"),
+    )
+    .unwrap();
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "board.kicad_pcb"}),
+    );
+    let exposed = [
+        "f0d13343-ad3f-4a47-aba7-e70711c71e3f",
+        "a5054360-9a44-42b3-8994-84b572b6d18c",
+        "0c07eb2c-c5db-4f8e-8275-48f152e9e126",
+    ];
+    let layers = |ws: &Workspace, uuid: &str| {
+        let board = &ws.documents()[0].board;
+        let (_, item) = board
+            .items()
+            .find(|(_, item)| item.file_uuid().is_some_and(|u| u.to_string() == uuid))
+            .unwrap();
+        board.layer_set_of(item)
+    };
+    let (f_cu, f_mask) = (lf_board::PcbLayerId::F_CU, lf_board::PcbLayerId::F_MASK);
+    for uuid in exposed {
+        assert_eq!(
+            layers(&ws, uuid),
+            lf_board::LayerSet::from_layers(&[f_cu, f_mask])
+        );
+    }
+    set_layers(
+        &mut ws,
+        json!({"layers": [{"layer": "F.Mask", "enabled": false}]}),
+    )
+    .unwrap();
+    for uuid in exposed {
+        assert_eq!(
+            layers(&ws, uuid),
+            lf_board::LayerSet::from_layers(&[f_cu]),
+            "{uuid}"
+        );
+    }
+}
+
 /// The page's refusal message for `fields`.
 fn refused(ws: &mut Workspace, page: &str, fields: Value) -> String {
     let e = set_page(ws, page, fields.clone()).unwrap_err();
