@@ -492,7 +492,7 @@ gh run download <run-id> --name kicad-oracle --dir target/oracle
 | `crates/lf-sexpr` | S-expression lexer, node tree and writers |
 | `crates/lf-geom` | Units and geometry, and KiCad's polygon approximations of shapes |
 | `crates/lf-board` | The board model, pad shapes, text variables and the stroke font |
-| `crates/lf-font` | Outline-font glyphs as KiCad gets them from FreeType and HarfBuzz: loading, shaping, hinted outlines, fake bold and italic |
+| `crates/lf-font` | Outline-font glyphs as KiCad gets them from FreeType and HarfBuzz: loading, shaping, hinted outlines, fake bold and italic. Finds a text's font as KiCad does, through the system's libfontconfig, opened at run time so building needs no fontconfig headers |
 | `crates/lf-props` | KiCad's item properties, one table per class: how each is read and set, and when it shows; and the coordinate frames they use |
 | `crates/lf-inspect` | The query core for the server and the browser: item geometry and properties, hit testing and what a click selects |
 | `crates/lf-library` | KiCad's library tables, and the libraries a board sees |

@@ -71,6 +71,8 @@ struct SelectedCharmap {
 /// An `FT_Face` set up as `OUTLINE_FONT::loadFace` sets it up.
 pub struct Face {
     data: Arc<[u8]>,
+    /// The index the face was loaded with, named-instance bits and all.
+    index: u32,
     font_index: u32,
     coords: Vec<NormalizedCoord>,
     pub(crate) shaper: harfrust::Font,
@@ -227,6 +229,7 @@ impl Face {
 
         Ok(Face {
             data,
+            index,
             font_index,
             coords,
             shaper,
@@ -300,6 +303,26 @@ impl Face {
             .find_map(|id| font.localized_strings(id).english_or_first())
             .map(|s| s.chars().collect())
             .unwrap_or_default()
+    }
+
+    /// The style name FreeType reports: the typographic subfamily (name 17), or the subfamily
+    /// (name 2) when there is none.
+    pub fn style_name(&self) -> String {
+        let font = self.font();
+        [
+            StringId::TYPOGRAPHIC_SUBFAMILY_NAME,
+            StringId::SUBFAMILY_NAME,
+        ]
+        .into_iter()
+        .find_map(|id| font.localized_strings(id).english_or_first())
+        .map(|s| s.chars().collect())
+        .unwrap_or_default()
+    }
+
+    /// The index the face was loaded with: the face in a collection in the low 16 bits, and a
+    /// named instance above them.
+    pub fn index(&self) -> u32 {
+        self.index
     }
 
     /// Whether KiCad would embed this font in a board: `GetEmbeddingPermission` is

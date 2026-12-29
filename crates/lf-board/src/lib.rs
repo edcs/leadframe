@@ -88,12 +88,15 @@ pub use design_settings::{
     DrillSymbolProfile, DrillTolerance, LAYER_CLASS_COUNT, LayerClass, LegacyDesignSettings,
     NetSettings, ZoneLayerProperties,
 };
-pub use eda_text::{EdaText, HorizAlign, RenderCache, TextAttributes, VertAlign};
+pub use eda_text::{
+    DynOutlineFont, EdaText, FontResolver, HorizAlign, OutlineFont, RenderCache, TextAttributes,
+    VertAlign,
+};
 pub use effective_shape::{Flash, effective_shape};
 pub use flashing::{Flashing, pad_flashes, via_flashes};
 pub use footprint::{
-    BodyLayer, EmbeddedFile, EmbeddedFileType, ExtrudedBody, ExtrusionMaterial, Footprint,
-    FootprintStackup, FootprintVariant, FpUnitInfo, LibId, Model3D,
+    BodyLayer, EmbeddedFile, EmbeddedFileType, EmbeddedFiles, ExtrudedBody, ExtrusionMaterial,
+    Footprint, FootprintStackup, FootprintVariant, FpUnitInfo, LibId, Model3D,
 };
 pub use item_transform::ItemTransform;
 pub use kiid::{ItemId, Kiid};

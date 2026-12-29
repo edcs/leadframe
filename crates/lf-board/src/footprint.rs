@@ -240,6 +240,9 @@ pub struct EmbeddedFile {
     pub checksum: String,
 }
 
+/// `EMBEDDED_FILES`: a board's or footprint's own files, by name.
+pub type EmbeddedFiles = BTreeMap<String, EmbeddedFile>;
+
 /// `FOOTPRINT`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Footprint {

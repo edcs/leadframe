@@ -15,11 +15,17 @@ mod embolden;
 mod face;
 mod ftcalc;
 mod outline;
+#[cfg(not(target_arch = "wasm32"))]
+mod resolve;
+mod resolved;
 mod shape;
 
 pub use decompose::{Contour, FONT_ERROR_SIZE, GLYPH_SIZE_SCALER, GlyphContours, tofu_contours};
 pub use face::{Face, FaceStyle, FontError};
 pub use outline::{Orientation, Outline, PointTag, Quadratic};
+#[cfg(not(target_arch = "wasm32"))]
+pub use resolve::{SystemFonts, name_forces_bold};
+pub use resolved::ResolvedFont;
 pub use shape::ShapedGlyph;
 
 /// `OUTLINE_FONT::faceSize()`: the char size KiCad sets, in 1/64 pt.

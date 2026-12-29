@@ -8,5 +8,15 @@ publish = false
 
 [dependencies]
 harfrust = "0.16.2"
+lf-board = { path = "../lf-board" }
 lf-geom = { path = "../lf-geom" }
 skrifa = "0.50.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Opened at run time, so building needs no fontconfig headers or library.
+yeslogic-fontconfig-sys = { version = "6.0.2", features = ["dlopen"] }
+lf-pcb-io = { path = "../lf-pcb-io" }
+
+[dev-dependencies]
+base64 = "0.22.1"
+ruzstd = "0.9.1"

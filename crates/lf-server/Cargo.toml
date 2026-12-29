@@ -26,6 +26,7 @@ hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"
 lf-api = { path = "../lf-api" }
 lf-board = { path = "../lf-board" }
 lf-commit = { path = "../lf-commit" }
+lf-font = { path = "../lf-font" }
 lf-geom = { path = "../lf-geom" }
 lf-library = { path = "../lf-library" }
 lf-pcb-io = { path = "../lf-pcb-io" }

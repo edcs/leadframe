@@ -1215,9 +1215,14 @@ dependencies = [
 name = "lf-font"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "harfrust",
+ "lf-board",
  "lf-geom",
+ "lf-pcb-io",
+ "ruzstd",
  "skrifa",
+ "yeslogic-fontconfig-sys",
 ]
 
 [[package]]
@@ -1326,6 +1331,7 @@ dependencies = [
  "lf-commit",
  "lf-conformance",
  "lf-connectivity",
+ "lf-font",
  "lf-geom",
  "lf-library",
  "lf-pcb-io",
@@ -2333,6 +2339,9 @@ name = "ruzstd"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "ryu"
@@ -3005,6 +3014,12 @@ dependencies = [
  "sha1",
  "thiserror",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typenum"
@@ -3785,6 +3800,17 @@ name = "xxhash-rust"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
+
+[[package]]
+name = "yeslogic-fontconfig-sys"
+version = "6.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2232035104db97d8ded0e24a20d6ba61a0f904e5830d437f411d9a499336224"
+dependencies = [
+ "dlib",
+ "once_cell",
+ "pkg-config",
+]
 
 [[package]]
 name = "yoke"

@@ -11,9 +11,10 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use lf_api::{ApiError, Command, Document, Envelope, ErrorCode, OpenBoards, locate_board};
+use lf_board::FontResolver;
 use lf_commit::Origin;
 use serde::Serialize;
 use serde_json::Value;
@@ -30,6 +31,8 @@ pub struct Project {
     watcher: Watcher,
     /// Read each board's library catalog in the background when the board opens.
     preload_libraries: bool,
+    /// The font lookup each board lays outline-font text out with.
+    fonts: Option<Arc<dyn FontResolver>>,
 }
 
 impl Project {
@@ -48,6 +51,7 @@ impl Project {
             opening: tokio::sync::Mutex::new(()),
             watcher: Watcher::new()?,
             preload_libraries: false,
+            fonts: None,
         })
     }
 
@@ -55,6 +59,12 @@ impl Project {
     /// opens if `on`.
     pub fn with_library_preload(mut self, on: bool) -> Project {
         self.preload_libraries = on;
+        self
+    }
+
+    /// This project, finding outline fonts for its boards with `fonts`.
+    pub fn with_fonts(mut self, fonts: Arc<dyn FontResolver>) -> Project {
+        self.fonts = Some(fonts);
         self
     }
 
@@ -150,7 +160,10 @@ impl Project {
 
     /// Starts a session for `doc`, just read, watches its files and lists it with the open
     /// boards.
-    fn adopt(&self, doc: Document) -> Result<SessionHandle, ApiError> {
+    fn adopt(&self, mut doc: Document) -> Result<SessionHandle, ApiError> {
+        if let Some(fonts) = &self.fonts {
+            doc.set_fonts(fonts.clone());
+        }
         let full = doc.path.clone();
         if self.preload_libraries {
             // The catalog is read off the request's path: the open answers now, and a search

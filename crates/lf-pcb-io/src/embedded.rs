@@ -1,5 +1,5 @@
 // Ported from KiCad: libs/kimath/include/mmh3_hash.h (MMH3_HASH, addData, addDataV1, digest), libs/kimath/include/hash_128.h (HASH_128::ToString), common/embedded_files.cpp (EMBEDDED_FILES::DecompressAndDecode, Seed) @ e3efa3e
-// Deliberate differences: the hash takes the whole data at once, where KiCad's streams it in pieces; the result is the same. The zstd frame's own checksum isn't verified, and a frame that doesn't state its content size is read all the same, where KiCad refuses it. The data is decompressed to be hashed and then dropped: nothing here reads an embedded file's content.
+// Deliberate differences: the hash takes the whole data at once, where KiCad's streams it in pieces; the result is the same. The zstd frame's own checksum isn't verified, and a frame that doesn't state its content size is read all the same, where KiCad refuses it. The data is decompressed to be hashed and then dropped; `embedded_file_content` decodes it again for a caller that reads it, such as the font lookup.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The checksum of an embedded file, and the decoding it needs.
@@ -135,11 +135,15 @@ pub(crate) fn mmh3_v1(data: &[u8]) -> String {
     state.finish(len)
 }
 
-/// `EMBEDDED_FILES::DecompressAndDecode`: decodes and decompresses the file's data, checks it
-/// against the checksum the file gave, and replaces the checksum with the current hash.
-/// `Err` for data that can't be decoded or doesn't match, as KiCad refuses it.
-pub(crate) fn decompress_and_decode(file: &mut EmbeddedFile) -> Result<(), ()> {
-    let compressed = base64::decode(&file.data).ok_or(())?;
+/// The content of an embedded file: its data decoded and decompressed, as
+/// `EMBEDDED_FILES::DecompressAndDecode` leaves it. `None` for data that can't be decoded.
+pub fn embedded_file_content(file: &EmbeddedFile) -> Option<Vec<u8>> {
+    decode(&file.data).ok()
+}
+
+/// The base64 and zstd decoding of `DecompressAndDecode`.
+fn decode(text: &str) -> Result<Vec<u8>, ()> {
+    let compressed = base64::decode(text).ok_or(())?;
     if compressed.is_empty() {
         return Err(());
     }
@@ -151,7 +155,14 @@ pub(crate) fn decompress_and_decode(file: &mut EmbeddedFile) -> Result<(), ()> {
     if data.len() > 1_000_000_000 {
         return Err(());
     }
+    Ok(data)
+}
 
+/// `EMBEDDED_FILES::DecompressAndDecode`: decodes and decompresses the file's data, checks it
+/// against the checksum the file gave, and replaces the checksum with the current hash.
+/// `Err` for data that can't be decoded or doesn't match, as KiCad refuses it.
+pub(crate) fn decompress_and_decode(file: &mut EmbeddedFile) -> Result<(), ()> {
+    let data = decode(&file.data)?;
     let new_hash = mmh3(&data);
     if file.checksum.len() == 64 {
         // SHA-256 from older file formats.

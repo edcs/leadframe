@@ -1,12 +1,16 @@
-// Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Offset, Compare, GetTextBox), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION) @ e3efa3e
-// Deliberate differences: a text's font is its face name as the file wrote it; KiCad resolves the name to a font object after loading, which Leadframe doesn't do. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them and never regenerated. The bounding-box and shown-text caches are not ported. GetTextBox measures with the stroke font whatever the text's font, as Leadframe has no outline fonts.
+// Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Offset, Compare, GetTextBox), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION), include/font/font.h (FONT::GetTextAsGlyphs, GetInterline, GetName), common/font/font.cpp (FONT::GetFont) @ e3efa3e
+// Deliberate differences: a text's font is its face name as the file wrote it; KiCad resolves the name to a font object after loading, which Leadframe doesn't do. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them and never regenerated. The bounding-box and shown-text caches are not ported. `FONT::GetFont` is a `FontResolver` the caller supplies, which finds nothing where there is no font lookup (wasm32), so the text keeps the stroke font. GetTextBox measures with the stroke font whatever the text's font, as Leadframe has no outline fonts.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Text attributes shared by board text, text boxes and footprint text.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use lf_geom::{Box2I, EdaAngle, ShapePolySet, Vector2I, ki_round};
+
+use crate::font::Bounds;
+use crate::footprint::EmbeddedFiles;
 
 /// `DEFAULT_SIZE_TEXT`: the default text height in mils.
 pub const DEFAULT_SIZE_TEXT: i32 = 50;
@@ -148,6 +152,57 @@ pub struct RenderCache {
     pub angle: EdaAngle,
     /// One polygon set per `(polygon ...)`: an outline, then any holes.
     pub glyphs: Vec<ShapePolySet>,
+}
+
+/// A font text is laid out in, as `FONT::drawMarkup` and `EDA_TEXT` use a `KIFONT::FONT`.
+/// The outline fonts a [`FontResolver`] finds implement it, and so can the stroke font: each
+/// says what a run of its glyphs comes out as.
+pub trait OutlineFont: Send + Sync {
+    /// What laying a run out adds glyphs to: one polygon set per glyph for an outline font,
+    /// as `OUTLINE_GLYPH`s, or the stroke font's polylines.
+    type Glyphs: ?Sized;
+
+    /// `FONT::GetTextAsGlyphs`: lays `run` out in one style from `position` and returns where
+    /// the next run starts. Glyphs are `size` big, mirrored about `origin` when `mirror` is
+    /// set, and turned by `angle` about it. `style` holds the `TEXT_STYLE` flags. With `out`
+    /// set, the glyphs are added to it; with `bbox` set, the run's box is merged into it.
+    #[allow(clippy::too_many_arguments)]
+    fn text_as_glyphs(
+        &self,
+        run: &str,
+        size: Vector2I,
+        position: Vector2I,
+        angle: EdaAngle,
+        mirror: bool,
+        origin: Vector2I,
+        style: u32,
+        out: Option<&mut Self::Glyphs>,
+        bbox: Option<&mut Bounds>,
+    ) -> Vector2I;
+
+    /// `GetInterline( glyph_height ) * line_spacing`, truncated to an `int` as
+    /// `getLinePositions` stores it.
+    fn interline(&self, glyph_height: f64, line_spacing: f64) -> i32;
+
+    /// The font actually used: a substitute's own family when the face asked for is missing.
+    fn name(&self) -> &str;
+}
+
+/// An outline font as a [`FontResolver`] gives it: its glyphs are polygon sets.
+pub type DynOutlineFont = dyn OutlineFont<Glyphs = Vec<ShapePolySet>>;
+
+/// Finds the outline font a text names, as `FONT::GetFont` does.
+pub trait FontResolver: Send + Sync {
+    /// The font for face `face`, bold and italic as asked, looked for among the board's own
+    /// font files in `embedded` and then the system's. `None` means "use the stroke font": the
+    /// face can't be found or loaded, or there is no font lookup here.
+    fn resolve(
+        &self,
+        face: &str,
+        bold: bool,
+        italic: bool,
+        embedded: &EmbeddedFiles,
+    ) -> Option<Arc<DynOutlineFont>>;
 }
 
 /// `EDA_TEXT`.

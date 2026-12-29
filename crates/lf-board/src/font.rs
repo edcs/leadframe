@@ -237,10 +237,10 @@ struct Placement {
 
 /// A bounding box as `[x_min, y_min, x_max, y_max]`, or `None` before anything is in it, as
 /// a `BOX2I` that hasn't been set.
-type Bounds = Option<[i32; 4]>;
+pub type Bounds = Option<[i32; 4]>;
 
 /// `BOX2I::Merge`: a box that hasn't been set takes the other box whole.
-fn merge_bounds(bounds: &mut Bounds, other: [i32; 4]) {
+pub fn merge_bounds(bounds: &mut Bounds, other: [i32; 4]) {
     *bounds = Some(match *bounds {
         None => other,
         Some(b) => [

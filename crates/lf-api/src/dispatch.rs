@@ -15,7 +15,7 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Component, Path, PathBuf};
 
-use lf_board::{Board, BoardChild, BoardError, BoardItem, Footprint, ItemId, Kiid};
+use lf_board::{Board, BoardChild, BoardError, BoardItem, FontResolver, Footprint, ItemId, Kiid};
 use lf_commit::{Change, Commit, Origin, SetupChange, apply, revert};
 use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use lf_inspect::{
@@ -35,7 +35,7 @@ use crate::actions::{
 use crate::clipboard::{StagedPaste, copy_items, stage_paste};
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
-use crate::document::{Document, file_error};
+use crate::document::{Document, Fonts, file_error};
 use crate::edit::{
     AddRequest, DeleteRequest, NewItemDefaults, Request, Staged, StagedAdd, stage_add_items,
     stage_delete_items, stage_set_properties,
@@ -132,6 +132,8 @@ pub struct Workspace {
     documents: Vec<Document>,
     /// The libraries every board here reads, when not this machine's KiCad's.
     libraries: Option<Arc<Libraries>>,
+    /// The font lookup every board here lays outline-font text out with.
+    fonts: Fonts,
 }
 
 impl Workspace {
@@ -140,6 +142,7 @@ impl Workspace {
             root: root.as_ref().to_path_buf(),
             documents: Vec::new(),
             libraries: None,
+            fonts: Fonts::default(),
         }
     }
 
@@ -150,6 +153,25 @@ impl Workspace {
             document.set_libraries(libraries.clone());
         }
         self.libraries = Some(libraries);
+    }
+
+    /// Finds outline fonts with `fonts` for every board here, open now or opened later. Without
+    /// it boards find none.
+    pub fn set_fonts(&mut self, fonts: Arc<dyn FontResolver>) {
+        for document in &mut self.documents {
+            document.set_fonts(fonts.clone());
+        }
+        self.fonts = Fonts(Some(fonts));
+    }
+
+    /// Gives a board this workspace's libraries and fonts.
+    fn equip(&self, document: &mut Document) {
+        if let Some(libraries) = &self.libraries {
+            document.set_libraries(libraries.clone());
+        }
+        if let Some(fonts) = &self.fonts.0 {
+            document.set_fonts(fonts.clone());
+        }
     }
 
     /// The workspace directory.
@@ -177,9 +199,7 @@ impl Workspace {
                 let mut document = new_board(&self.root, path, *copper_layers, origin, |p| {
                     documents.iter().any(|d| d.path == p)
                 })?;
-                if let Some(libraries) = &self.libraries {
-                    document.set_libraries(libraries.clone());
-                }
+                self.equip(&mut document);
                 let info = board_info(&document);
                 self.documents.push(document);
                 Ok((to_json(&info)?, None))
@@ -202,9 +222,7 @@ impl Workspace {
             return Ok(index);
         }
         let mut document = Document::open(&full, key)?;
-        if let Some(libraries) = &self.libraries {
-            document.set_libraries(libraries.clone());
-        }
+        self.equip(&mut document);
         self.documents.push(document);
         Ok(self.documents.len() - 1)
     }
