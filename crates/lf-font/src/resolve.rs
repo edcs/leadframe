@@ -1,5 +1,5 @@
 // Ported from KiCad: common/font/fontconfig.cpp (FONTCONFIG::FindFont, the FcInit of FONTCONFIG), common/font/font.cpp (FONT::GetFont), common/font/outline_font.cpp (OUTLINE_FONT::LoadFont), common/embedded_files.cpp (EMBEDDED_FILES::UpdateFontFiles) @ e3efa3e
-// Deliberate differences: libfontconfig is opened at run time (`dlopen`), so nothing needs its headers to build; where it can't be opened or `FcInit` fails, every face is "not found" and text keeps the stroke font, as KiCad does when `FcInit` fails. A board's embedded fonts are not added to fontconfig with `FcConfigAppFontAddFile`: they are looked through first, by the family in their name table (compared as fontconfig compares families, without case or spaces), and fontconfig is asked only when none matches. The result is the same when the embedded font's family is the face asked for. Among several embedded faces of that family, the one whose style has the bold and italic asked for is taken first; only the first face of a collection and the default instance of a variable font are looked at. Embedded fonts don't stay in the lookup after the board that carries them, where KiCad's stay in the process's fontconfig configuration. The cache key is the face, bold and italic, as `FONT::GetFont`'s, but embedded fonts are matched on every call, so two boards embedding different fonts of one family each get their own. Fontconfig's family strings in other languages (`getAllFamilyStrings`) only steer KiCad's report of a substitution, which isn't ported; the font's name is the matched family.
+// Deliberate differences: libfontconfig is opened at run time (`dlopen`), so nothing needs its headers to build, and on Linux by the system copy's full path before the soname, so a Homebrew library directory on `LD_LIBRARY_PATH` can't stand in for it; where it can't be opened or `FcInit` fails, every face is "not found" and text keeps the stroke font, as KiCad does when `FcInit` fails. A board's embedded fonts are not added to fontconfig with `FcConfigAppFontAddFile`: they are looked through first, by the family in their name table (compared as fontconfig compares families, without case or spaces), and fontconfig is asked only when none matches. The result is the same when the embedded font's family is the face asked for. Among several embedded faces of that family, the one whose style has the bold and italic asked for is taken first; only the first face of a collection and the default instance of a variable font are looked at. Embedded fonts don't stay in the lookup after the board that carries them, where KiCad's stay in the process's fontconfig configuration. The cache key is the face, bold and italic, as `FONT::GetFont`'s, but embedded fonts are matched on every call, so two boards embedding different fonts of one family each get their own. Fontconfig's family strings in other languages (`getAllFamilyStrings`) only steer KiCad's report of a substitution, which isn't ported; the font's name is the matched family.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Finding a text's font as KiCad does: the board's embedded fonts, then fontconfig's match,
@@ -18,14 +18,23 @@ use lf_board::{DynOutlineFont, EmbeddedFileType, EmbeddedFiles, FontResolver};
 
 use crate::{Face, FaceStyle, ResolvedFont};
 
-/// The soname KiCad's own libfontconfig goes by. On Linux the dynamic loader finds it through
-/// `ld.so.cache`, which lists the system's copy and not a Homebrew one.
-const DEFAULT_LIBRARY: &str = if cfg!(target_vendor = "apple") {
-    "libfontconfig.1.dylib"
+/// Where to look for libfontconfig, in turn. On Linux the system's copy comes first by its full
+/// path, since a bare soname goes through `LD_LIBRARY_PATH` before `ld.so.cache`, and a
+/// Homebrew lib directory there would load Homebrew's fontconfig, which reads another
+/// configuration and sees other fonts than KiCad's. The soname comes last, for systems that
+/// keep the library elsewhere. On macOS the soname is used: KiCad's bundled copy needs the
+/// configuration KiCad points it at when it starts.
+const DEFAULT_LIBRARIES: &[&str] = if cfg!(target_vendor = "apple") {
+    &["libfontconfig.1.dylib"]
 } else if cfg!(windows) {
-    "libfontconfig-1.dll"
+    &["libfontconfig-1.dll"]
 } else {
-    "libfontconfig.so.1"
+    &[
+        "/usr/lib64/libfontconfig.so.1",
+        "/usr/lib/x86_64-linux-gnu/libfontconfig.so.1",
+        "/usr/lib/aarch64-linux-gnu/libfontconfig.so.1",
+        "libfontconfig.so.1",
+    ]
 };
 
 /// Whether a face name says bold whatever was asked: it contains bold (and so ultrabold),
@@ -90,10 +99,11 @@ struct Fontconfig {
 }
 
 impl Fontconfig {
-    /// Opens the library at `path` and runs `FcInit`; `None` if either fails.
-    fn open(path: &str) -> Option<Fontconfig> {
+    /// Opens the first of `paths` that loads and runs `FcInit`; `None` if none loads or
+    /// `FcInit` fails.
+    fn open(paths: &[String]) -> Option<Fontconfig> {
         // SAFETY: loading libfontconfig runs only its own initialisers.
-        let lib = unsafe { Fc::open(path) }.ok()?;
+        let lib = paths.iter().find_map(|p| unsafe { Fc::open(p) }.ok())?;
         // SAFETY: FcInit takes no arguments and may be called more than once.
         if unsafe { (lib.FcInit)() } == 0 {
             return None;
@@ -182,7 +192,7 @@ type FaceCache = HashMap<(PathBuf, u32), Option<Arc<Face>>>;
 /// libfontconfig is opened on the first lookup; fonts are cached by face, bold and italic, and
 /// loaded faces by file and index.
 pub struct SystemFonts {
-    library: String,
+    libraries: Vec<String>,
     fontconfig: OnceLock<Option<Fontconfig>>,
     fonts: Mutex<FontCache>,
     faces: Mutex<FaceCache>,
@@ -199,25 +209,25 @@ impl Default for SystemFonts {
 impl std::fmt::Debug for SystemFonts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SystemFonts")
-            .field("library", &self.library)
+            .field("libraries", &self.libraries)
             .finish_non_exhaustive()
     }
 }
 
 impl SystemFonts {
-    /// The system's libfontconfig, by the soname KiCad links.
+    /// The system's libfontconfig: by its full path on Linux, else by the soname KiCad links.
     pub fn new() -> SystemFonts {
-        SystemFonts::from_library(DEFAULT_LIBRARY.to_string())
+        SystemFonts::from_libraries(DEFAULT_LIBRARIES.iter().map(|p| p.to_string()).collect())
     }
 
     /// The libfontconfig at `path`. One that can't be opened finds no fonts.
     pub fn with_library_path(path: &Path) -> SystemFonts {
-        SystemFonts::from_library(path.to_string_lossy().into_owned())
+        SystemFonts::from_libraries(vec![path.to_string_lossy().into_owned()])
     }
 
-    fn from_library(library: String) -> SystemFonts {
+    fn from_libraries(libraries: Vec<String>) -> SystemFonts {
         SystemFonts {
-            library,
+            libraries,
             fontconfig: OnceLock::new(),
             fonts: Mutex::new(HashMap::new()),
             faces: Mutex::new(HashMap::new()),
@@ -254,7 +264,7 @@ impl SystemFonts {
     fn find_system(&self, face: &str, bold: bool, italic: bool) -> Option<Arc<ResolvedFont>> {
         let fontconfig = self
             .fontconfig
-            .get_or_init(|| Fontconfig::open(&self.library))
+            .get_or_init(|| Fontconfig::open(&self.libraries))
             .as_ref()?;
         let matched = fontconfig.find(face, bold, italic)?;
         let loaded = self.load(&matched.file, matched.index)?;

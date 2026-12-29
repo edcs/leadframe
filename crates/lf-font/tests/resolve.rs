@@ -214,3 +214,33 @@ fn the_system_libfontconfig_is_loaded() {
         assert!(!path.contains("linuxbrew"), "{path} isn't the system's");
     }
 }
+
+/// The test above, run again in a child process whose `LD_LIBRARY_PATH` puts Linuxbrew's lib
+/// directory first: the lookup still loads the system's libfontconfig.
+#[cfg(target_os = "linux")]
+#[test]
+fn linuxbrew_on_the_library_path_still_loads_the_systems() {
+    if !fonts_required("linuxbrew_on_the_library_path_still_loads_the_systems") {
+        return;
+    }
+    let brew = Path::new("/home/linuxbrew/.linuxbrew/lib");
+    if !brew.join("libfontconfig.so.1").exists() {
+        eprintln!("skipping: no Linuxbrew libfontconfig here");
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "the_system_libfontconfig_is_loaded",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("LD_LIBRARY_PATH", brew)
+        .env("LEADFRAME_REQUIRE_FONTS", "1")
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+}
