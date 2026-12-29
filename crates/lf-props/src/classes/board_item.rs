@@ -318,7 +318,7 @@ fn set_y(
     set_position(board, id, item, from, p)
 }
 
-fn get_layer(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {
+pub(crate) fn get_layer(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {
     layer_value(layer(item))
 }
 

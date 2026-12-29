@@ -141,6 +141,9 @@ pub struct PropertyDesc {
     /// For a `Layer`: the choices are the board's enabled copper layers, as the setter takes
     /// only those; otherwise they are its enabled layers, or `choices` when that lists some.
     pub copper_layers: bool,
+    /// For a `Layer`: the choices are the board's enabled documentation layers
+    /// (`DocumentationLayers`), as a drill map may be on no other.
+    pub documentation_layers: bool,
     /// The availability rule in plain words, when the property doesn't always show.
     pub shown_when: Option<&'static str>,
     /// `PROPERTY_BASE::Available`: whether the property shows for this item now.
@@ -175,6 +178,7 @@ impl PropertyDesc {
             ty,
             choices: &[],
             copper_layers: false,
+            documentation_layers: false,
             shown_when: None,
             available: always,
             writable: always,
@@ -199,6 +203,11 @@ impl PropertyDesc {
         self
     }
 
+    pub const fn with_documentation_layers(mut self) -> PropertyDesc {
+        self.documentation_layers = true;
+        self
+    }
+
     pub const fn with_choices(mut self, choices: &'static [&'static str]) -> PropertyDesc {
         self.choices = choices;
         self
@@ -220,9 +229,10 @@ impl PropertyDesc {
     /// The names the property takes on this board: a `Choice`'s own; a `Layer`'s own when it
     /// lists some, else the board's enabled layers in KiCad's UI order (copper from the front
     /// to the back, then the technical and user layers), only the copper ones for a property
-    /// that takes copper layers. A layer property also takes the item's `current` layer, which
-    /// is listed last when the rest doesn't have it, as `SetLayer` accepts an item's own layer
-    /// whether or not the board enables it. Empty for any other type, a net included:
+    /// that takes copper layers and only the documentation layers for one that takes those. A
+    /// layer property also takes the item's `current` layer, which is listed last when the rest
+    /// doesn't have it, as `SetLayer` accepts an item's own layer whether or not the board
+    /// enables it. Empty for any other type, a net included:
     /// `list_nets` gives those. This is the one rule: the setters accept exactly these.
     pub fn choices_on(&self, board: &Board, current: Option<PcbLayerId>) -> Vec<String> {
         let mut names: Vec<String> = match self.ty {
@@ -234,6 +244,9 @@ impl PropertyDesc {
                 let mut layers = board.layers.cu_stack();
                 if !self.copper_layers {
                     layers.extend(board.layers.tech_and_user_order());
+                }
+                if self.documentation_layers {
+                    layers.retain(|l| lf_board::is_documentation_layer(*l));
                 }
                 layers.into_iter().map(|id| id.name()).collect()
             }
