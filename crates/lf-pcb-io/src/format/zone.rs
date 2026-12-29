@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const ZONE* ), format( const ZONE_LAYER_PROPERTIES& ), formatPolyPts, formatLayers), common/io/kicad/kicad_io_utils.cpp (FormatBool, FormatUuid, FormatCustomProperties) @ e3efa3e
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const ZONE* ), formatCopperOrGraphicalZone, formatRuleArea, formatZoneHeader, formatZonePolygon, format( const ZONE_LAYER_PROPERTIES& ), formatPolyPts, formatLayers), common/io/kicad/kicad_io_utils.cpp (FormatBool, FormatUuid, FormatCustomProperties) @ e3efa3e
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. The zone's net is written only when the zone has a name for it (KiCad checks the net code is above zero), and the layers are cut to those the board has enabled only when a board is given, as `GetBoard()` is null for a zone on its own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -39,18 +39,160 @@ fn allowed(not_allowed: bool) -> Node {
     })
 }
 
-/// `format( const ZONE* )`. A zone in a footprint is written in the library frame, as it is
-/// stored.
+/// `format( const ZONE* )`: a rule area, or a copper or graphical zone. A zone in a footprint
+/// is written in the library frame, as it is stored.
 pub(crate) fn format_zone(zone: &Zone, board: Option<&Board>) -> Node {
+    if zone.is_rule_area {
+        format_rule_area(zone, board)
+    } else {
+        format_copper_or_graphical_zone(zone, board)
+    }
+}
+
+/// `formatCopperOrGraphicalZone`.
+fn format_copper_or_graphical_zone(zone: &Zone, board: Option<&Board>) -> Node {
     let mut items = vec![sym("zone")];
 
     if zone.is_on_copper_layer()
-        && !zone.is_rule_area
         && let Some(net) = &zone.net
     {
         items.push(list("net", vec![text(net)]));
     }
 
+    format_zone_header(zone, board, &mut items);
+
+    if zone.priority > 0 {
+        // KiCad prints the unsigned priority with `%d` (pcb_io_kicad_sexpr.cpp), so a value
+        // above `i32::MAX` comes out negative.
+        items.push(list(
+            "priority",
+            vec![Node::Number((zone.priority as i32).to_string())],
+        ));
+    }
+
+    // Add teardrop keywords in file: (attr (teardrop (type xxx))).
+    if zone.is_teardrop_area() {
+        let kind = if zone.teardrop_type == TeardropType::ViaPad {
+            "padvia"
+        } else {
+            "track_end"
+        };
+        items.push(list(
+            "attr",
+            vec![list("teardrop", vec![list("type", vec![sym(kind)])])],
+        ));
+    }
+
+    let mut connect = vec![sym("connect_pads")];
+    match zone.pad_connection {
+        // The default option is not saved or loaded.
+        ZoneConnection::Thermal => {}
+        ZoneConnection::ThtThermal => connect.push(sym("thru_hole_only")),
+        ZoneConnection::Full => connect.push(sym("yes")),
+        ZoneConnection::None => connect.push(sym("no")),
+    }
+    connect.push(list("clearance", vec![num(zone.local_clearance())]));
+    items.push(Node::List(connect));
+
+    items.push(list("min_thickness", vec![num(zone.min_thickness)]));
+
+    items.push(format_fill(zone));
+
+    for (layer, properties) in &zone.layer_properties {
+        // Do not store the layer properties if no value is actually set.
+        if let Some((x, y)) = properties.hatching_offset {
+            items.push(list(
+                "property",
+                vec![
+                    list("layer", vec![text(&layer.name())]),
+                    list("hatch_position", vec![list("xy", vec![num(x), num(y)])]),
+                ],
+            ));
+        }
+    }
+
+    format_zone_polygon(zone, &mut items);
+
+    // Save the PolysList (filled areas).
+    for layer in zone.layer_set().seq() {
+        let Some(fill) = zone.filled.get(&layer) else {
+            continue;
+        };
+        for (ii, polygon) in fill.polys.iter().enumerate() {
+            let mut node = vec![
+                sym("filled_polygon"),
+                list("layer", vec![text(&layer.name())]),
+            ];
+            if zone.is_island(layer, ii) {
+                node.push(boolean("island", true));
+            }
+            node.push(format_poly_pts(&polygon[0]));
+            items.push(Node::List(node));
+        }
+    }
+
+    format_custom_properties(&zone.custom_properties, &mut items);
+    Node::List(items)
+}
+
+/// `formatRuleArea`: the shared header, the keepout and placement settings and the outline.
+/// The copper zone's settings (priority, pad connection, fill and its polygons) aren't
+/// written for a rule area.
+fn format_rule_area(zone: &Zone, board: Option<&Board>) -> Node {
+    let mut items = vec![sym("zone")];
+
+    format_zone_header(zone, board, &mut items);
+
+    // Keepout settings.
+    items.push(list(
+        "keepout",
+        vec![
+            list("tracks", vec![allowed(zone.do_not_allow_tracks)]),
+            list("vias", vec![allowed(zone.do_not_allow_vias)]),
+            list("pads", vec![allowed(zone.do_not_allow_pads)]),
+            list("copperpour", vec![allowed(zone.do_not_allow_zone_fills)]),
+            list("footprints", vec![allowed(zone.do_not_allow_footprints)]),
+        ],
+    ));
+
+    // Multichannel settings.
+    let mut placement = vec![sym("placement")];
+    placement.push(boolean("enabled", zone.placement_area_enabled));
+    let source = |name: &str| list(name, vec![text(&zone.placement_area_source)]);
+    match zone.placement_area_source_type {
+        PlacementSource::Sheetname => placement.push(source("sheetname")),
+        PlacementSource::ComponentClass => placement.push(source("component_class")),
+        PlacementSource::GroupPlacement => placement.push(source("group")),
+        // These are transitory and should not be saved.
+        PlacementSource::DesignBlock => {}
+    }
+    if let Some(link) = &zone.link_set {
+        let opts = &zone.repeat_options;
+        let mut l = vec![
+            sym("link"),
+            text(&link.as_string()),
+            boolean("placement", opts.copy_placement),
+            boolean("routing", opts.copy_routing),
+            boolean("connected_routing", opts.connected_routing_only),
+            boolean("other_items", opts.copy_other_items),
+            boolean("group_items", opts.group_items),
+            boolean("locked_items", opts.include_locked_items),
+        ];
+        if let Some(anchor) = &opts.anchor {
+            l.push(list("anchor", vec![text(&anchor.as_string())]));
+        }
+        placement.push(Node::List(l));
+    }
+    items.push(Node::List(placement));
+
+    format_zone_polygon(zone, &mut items);
+
+    format_custom_properties(&zone.custom_properties, &mut items);
+    Node::List(items)
+}
+
+/// `formatZoneHeader`: what rule areas and other zones share.
+fn format_zone_header(zone: &Zone, board: Option<&Board>, items: &mut Vec<Node>) {
     if zone.locked {
         items.push(boolean("locked", true));
     }
@@ -98,101 +240,10 @@ pub(crate) fn format_zone(zone: &Zone, board: Option<&Board>) -> Node {
         "hatch",
         vec![sym(hatch), num(zone.border_hatch_pitch)],
     ));
+}
 
-    if zone.priority > 0 {
-        // KiCad prints the unsigned priority with `%d` (pcb_io_kicad_sexpr.cpp), so a value
-        // above `i32::MAX` comes out negative.
-        items.push(list(
-            "priority",
-            vec![Node::Number((zone.priority as i32).to_string())],
-        ));
-    }
-
-    // Add teardrop keywords in file: (attr (teardrop (type xxx))).
-    if zone.is_teardrop_area() {
-        let kind = if zone.teardrop_type == TeardropType::ViaPad {
-            "padvia"
-        } else {
-            "track_end"
-        };
-        items.push(list(
-            "attr",
-            vec![list("teardrop", vec![list("type", vec![sym(kind)])])],
-        ));
-    }
-
-    let mut connect = vec![sym("connect_pads")];
-    match zone.pad_connection {
-        // The default option is not saved or loaded.
-        ZoneConnection::Thermal => {}
-        ZoneConnection::ThtThermal => connect.push(sym("thru_hole_only")),
-        ZoneConnection::Full => connect.push(sym("yes")),
-        ZoneConnection::None => connect.push(sym("no")),
-    }
-    connect.push(list("clearance", vec![num(zone.local_clearance())]));
-    items.push(Node::List(connect));
-
-    items.push(list("min_thickness", vec![num(zone.min_thickness)]));
-
-    if zone.is_rule_area {
-        // Keepout settings.
-        items.push(list(
-            "keepout",
-            vec![
-                list("tracks", vec![allowed(zone.do_not_allow_tracks)]),
-                list("vias", vec![allowed(zone.do_not_allow_vias)]),
-                list("pads", vec![allowed(zone.do_not_allow_pads)]),
-                list("copperpour", vec![allowed(zone.do_not_allow_zone_fills)]),
-                list("footprints", vec![allowed(zone.do_not_allow_footprints)]),
-            ],
-        ));
-
-        // Multichannel settings.
-        let mut placement = vec![sym("placement")];
-        placement.push(boolean("enabled", zone.placement_area_enabled));
-        let source = |name: &str| list(name, vec![text(&zone.placement_area_source)]);
-        match zone.placement_area_source_type {
-            PlacementSource::Sheetname => placement.push(source("sheetname")),
-            PlacementSource::ComponentClass => placement.push(source("component_class")),
-            PlacementSource::GroupPlacement => placement.push(source("group")),
-            // These are transitory and should not be saved.
-            PlacementSource::DesignBlock => {}
-        }
-        if let Some(link) = &zone.link_set {
-            let opts = &zone.repeat_options;
-            let mut l = vec![
-                sym("link"),
-                text(&link.as_string()),
-                boolean("placement", opts.copy_placement),
-                boolean("routing", opts.copy_routing),
-                boolean("connected_routing", opts.connected_routing_only),
-                boolean("other_items", opts.copy_other_items),
-                boolean("group_items", opts.group_items),
-                boolean("locked_items", opts.include_locked_items),
-            ];
-            if let Some(anchor) = &opts.anchor {
-                l.push(list("anchor", vec![text(&anchor.as_string())]));
-            }
-            placement.push(Node::List(l));
-        }
-        items.push(Node::List(placement));
-    }
-
-    items.push(format_fill(zone));
-
-    for (layer, properties) in &zone.layer_properties {
-        // Do not store the layer properties if no value is actually set.
-        if let Some((x, y)) = properties.hatching_offset {
-            items.push(list(
-                "property",
-                vec![
-                    list("layer", vec![text(&layer.name())]),
-                    list("hatch_position", vec![list("xy", vec![num(x), num(y)])]),
-                ],
-            ));
-        }
-    }
-
+/// `formatZonePolygon`: the outline's first polygon, its outline and holes.
+fn format_zone_polygon(zone: &Zone, items: &mut Vec<Node>) {
     if zone.num_corners() > 0 {
         for chain in &zone.outline.polys[0] {
             if chain.point_count() == 0 {
@@ -201,27 +252,6 @@ pub(crate) fn format_zone(zone: &Zone, board: Option<&Board>) -> Node {
             items.push(list("polygon", vec![format_poly_pts(chain)]));
         }
     }
-
-    // Save the PolysList (filled areas).
-    for layer in zone.layer_set().seq() {
-        let Some(fill) = zone.filled.get(&layer) else {
-            continue;
-        };
-        for (ii, polygon) in fill.polys.iter().enumerate() {
-            let mut node = vec![
-                sym("filled_polygon"),
-                list("layer", vec![text(&layer.name())]),
-            ];
-            if zone.is_island(layer, ii) {
-                node.push(boolean("island", true));
-            }
-            node.push(format_poly_pts(&polygon[0]));
-            items.push(Node::List(node));
-        }
-    }
-
-    format_custom_properties(&zone.custom_properties, &mut items);
-    Node::List(items)
 }
 
 /// The `fill` list.

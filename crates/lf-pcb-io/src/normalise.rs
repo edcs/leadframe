@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE::GetWidth, GetStroke, SetWidth), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (unbakeLinear, formatBoardLayers, formatLayers, the teardrop case of format( const ZONE* ), the layers, island area and clearance of format( const ZONE* ), the zone layer connections and primitives of format( const PAD* ), the zone layer connections and drill of format( const PCB_VIA* ), format( const PCB_REFERENCE_IMAGE* ), the 3D models of format( const FOOTPRINT* ), formatSetup, WriteEmbeddedFiles, formatNetChains), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLayer, the `*.Cu` layer mask, the teardrop UUID loop in parseZONE) @ e3efa3e
+// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE::GetWidth, GetStroke, SetWidth), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (unbakeLinear, formatBoardLayers, formatLayers, the teardrop case of format( const ZONE* ), the layers and island area of format( const ZONE* ), formatRuleArea, the zone layer connections and primitives of format( const PAD* ), the zone layer connections and drill of format( const PCB_VIA* ), format( const PCB_REFERENCE_IMAGE* ), the 3D models of format( const FOOTPRINT* ), formatSetup, WriteEmbeddedFiles, formatNetChains), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLayer, the `*.Cu` layer mask, the teardrop UUID loop in parseZONE) @ e3efa3e
 // Deliberate differences: KiCad has no such function; its save and load do these things one item at a time. Here they are gathered so a caller can tell what a save changes on purpose from what it would lose. Teardrop zones get their UUIDs in board-children order, then by footprint; a reader meets them in the written order, which differs only when two teardrops share a layer and every vertex.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -48,8 +48,8 @@ use crate::parse::zone::teardrop_uuid_name;
 /// - **The setup.** See `normalise_setup`: legacy via tenting, the mark of legacy design
 ///   settings, and the default stackup.
 /// - **Zones, pads and vias.** See `normalise_zone`, `normalise_pad` and `normalise_via`:
-///   layers the board hasn't enabled, the island area outside its mode, a rule area's
-///   clearance, zone layer connections and proxy primitive widths.
+///   layers the board hasn't enabled, the island area outside its mode, a rule area's copper
+///   zone settings, zone layer connections and proxy primitive widths.
 /// - **Rounded values.** A reference image's scale and opacity (`%g`) and a 3D model's
 ///   offset, scale, rotation and opacity come back as the text the writer gave them.
 /// - **Embedded files.** A file with no data isn't written; a footprint's files are written
@@ -294,7 +294,9 @@ fn normalise_via(via: &mut lf_board::Via, copper_count: usize, cu_stack: &[PcbLa
 /// - **Layers.** `format( const ZONE* )` writes only the zone's layers the board has enabled.
 /// - **Island area.** `island_area_min` is written only in the area removal mode, so in the
 ///   others it reads back as the default.
-/// - **Rule areas.** A rule area writes its clearance as 0 (`GetLocalClearance`).
+/// - **Rule areas.** `formatRuleArea` writes none of a copper zone's settings (priority, pad
+///   connection, clearance, minimum thickness, fill and its polygons, layer properties), so
+///   they read back as the parser's new zone has them.
 fn normalise_zone(zone: &mut lf_board::Zone, enabled: &[PcbLayerId]) {
     if zone.is_teardrop_area() {
         zone.name.clear();
@@ -327,7 +329,31 @@ fn normalise_zone(zone: &mut lf_board::Zone, enabled: &[PcbLayerId]) {
         zone.min_island_area = lf_board::Zone::default().min_island_area;
     }
     if zone.is_rule_area {
-        zone.zone_clearance = 0;
+        let fresh = crate::parse::zone::new_zone();
+        zone.priority = fresh.priority;
+        zone.teardrop_type = fresh.teardrop_type;
+        zone.pad_connection = fresh.pad_connection;
+        zone.zone_clearance = fresh.zone_clearance;
+        zone.min_thickness = fresh.min_thickness;
+        zone.is_filled = fresh.is_filled;
+        zone.set_fill_mode(fresh.fill_mode());
+        zone.thermal_relief_gap = fresh.thermal_relief_gap;
+        zone.thermal_relief_spoke_width = fresh.thermal_relief_spoke_width;
+        zone.corner_smoothing = fresh.corner_smoothing;
+        zone.corner_radius = fresh.corner_radius;
+        zone.island_removal_mode = fresh.island_removal_mode;
+        zone.min_island_area = fresh.min_island_area;
+        zone.hatch_thickness = fresh.hatch_thickness;
+        zone.hatch_gap = fresh.hatch_gap;
+        zone.hatch_orientation = fresh.hatch_orientation;
+        zone.hatch_smoothing_level = fresh.hatch_smoothing_level;
+        zone.hatch_smoothing_value = fresh.hatch_smoothing_value;
+        zone.hatch_border_algorithm = fresh.hatch_border_algorithm;
+        zone.hatch_hole_min_area = fresh.hatch_hole_min_area;
+        zone.thieving = fresh.thieving;
+        zone.layer_properties.clear();
+        // The reader gives each layer an empty fill (`SetLayerSet`).
+        zone.un_fill();
     }
 }
 

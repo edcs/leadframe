@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_zone.cpp (SingleLayer, MultipleLayers, RescuedLayers) @ e3efa3e
+// Ported from KiCad: qa/tests/pcbnew/test_zone.cpp (SingleLayer, MultipleLayers, RescuedLayers), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatRuleArea) @ e3efa3e
 // Deliberate differences: the KiCad tests build a ZONE and ask it; these start from the file text of the demo boards, check the typed zones of the board model, and save and load through the reader and writer.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -181,7 +181,8 @@ fn zone_layers_read_as_in_kicad() {
 }
 
 /// A keepout zone comes back from a save as it went in, once KiCad's own rules for a rule
-/// area (no net, no clearance) are applied, and the save is stable.
+/// area (`formatRuleArea`: no net and none of a copper zone's settings) are applied, and the
+/// save is stable.
 #[test]
 fn zones_round_trip_through_the_writer() {
     let text = "(kicad_pcb\n\t(version 20261031)\n\t(generator \"pcbnew\")\n\t(generator_version \"10.99\")\n\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper \"A4\")\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t)\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t\t(allow_soldermask_bridges_in_footprints no)\n\t\t(tenting front back)\n\t\t(pcbplotparams\n\t\t\t(layerselection 0x00000000_00000000_55555555_5755f5ff)\n\t\t)\n\t)\n\t(zone\n\t\t(net 0)\n\t\t(net_name \"\")\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"11111111-1111-1111-1111-111111111111\")\n\t\t(hatch edge 0.5)\n\t\t(connect_pads\n\t\t\t(clearance 0.5)\n\t\t)\n\t\t(min_thickness 0.25)\n\t\t(filled_areas_thickness no)\n\t\t(keepout\n\t\t\t(tracks not_allowed)\n\t\t\t(vias allowed)\n\t\t\t(pads allowed)\n\t\t\t(copperpour allowed)\n\t\t\t(footprints allowed)\n\t\t)\n\t\t(placement\n\t\t\t(enabled no)\n\t\t\t(sheetname \"\")\n\t\t)\n\t\t(fill\n\t\t\t(thermal_gap 0.5)\n\t\t\t(thermal_bridge_width 0.5)\n\t\t)\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)\n\t\t\t)\n\t\t)\n\t)\n\t(embedded_fonts no)\n)\n";
@@ -192,11 +193,13 @@ fn zones_round_trip_through_the_writer() {
         let end = start + t[start..].find("\n\t)\n").unwrap() + 4;
         t[start..end].to_string()
     };
-    // KiCad leaves the net out of a rule area and the clearance of one at 0, whatever the
-    // file had; the keepout and the outline come back as they went in.
+    // KiCad leaves a rule area's net, pad connection, minimum thickness and fill out, whatever
+    // the file had; the keepout and the outline come back as they went in.
     let zone = block(&saved);
     assert!(!zone.contains("(net"));
-    assert!(zone.contains("\t\t(clearance 0)\n"));
+    assert!(!zone.contains("(connect_pads"));
+    assert!(!zone.contains("(min_thickness"));
+    assert!(!zone.contains("(fill"));
     assert!(zone.contains("\t\t\t(tracks not_allowed)\n\t\t\t(vias allowed)\n"));
     assert!(zone.contains("(xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)"));
     // The save is stable.

@@ -63,6 +63,22 @@ fn not_allowed(args: &[Node]) -> Result<bool, ReadError> {
     }
 }
 
+/// The zone `parseZONE` starts from, before it reads any token.
+pub(crate) fn new_zone() -> Zone {
+    let mut zone = Zone::default();
+    zone.priority = 0;
+    // This is the default for board files, and the tokens omitted from the file when they are
+    // at their defaults are reset.
+    zone.island_removal_mode = IslandRemovalMode::Always;
+    zone.pad_connection = ZoneConnection::Thermal;
+    zone.set_fill_mode(ZoneFillMode::Polygons);
+    zone.corner_smoothing = CornerSmoothing::NoSmoothing;
+    zone.corner_radius = 0;
+    zone.hatch_smoothing_level = 0;
+    zone.locked = false;
+    zone
+}
+
 /// `parseZONE`. The caller drops a zone with no outline vertices.
 pub(crate) fn parse_zone(node: &Node, ctx: &mut ReadContext) -> Result<Zone, ReadError> {
     let mut hatch_style = ZoneBorderDisplayStyle::NoHatch;
@@ -76,17 +92,7 @@ pub(crate) fn parse_zone(node: &Node, ctx: &mut ReadContext) -> Result<Zone, Rea
     let mut has_fill_segments = false;
     let mut fill_islands: Vec<(PcbLayerId, usize)> = Vec::new();
 
-    let mut zone = Zone::default();
-    zone.priority = 0;
-    // This is the default for board files, and the tokens omitted from the file when they are
-    // at their defaults are reset.
-    zone.island_removal_mode = IslandRemovalMode::Always;
-    zone.pad_connection = ZoneConnection::Thermal;
-    zone.set_fill_mode(ZoneFillMode::Polygons);
-    zone.corner_smoothing = CornerSmoothing::NoSmoothing;
-    zone.corner_radius = 0;
-    zone.hatch_smoothing_level = 0;
-    zone.locked = false;
+    let mut zone = new_zone();
 
     for child in node.children() {
         // Legacy locked.
