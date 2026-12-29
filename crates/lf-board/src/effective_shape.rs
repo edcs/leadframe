@@ -696,8 +696,8 @@ pub(crate) fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
 }
 
 /// `ROUNDRECT( SHAPE_RECT( start, w, h ), r ).TransformToPolygon()` for a rectangle shape: its
-/// outline, the corners kept as arcs; `None` for a rectangle too small to have one, where
-/// KiCad leaves the buffer as it was.
+/// outline, the corners kept as arcs; `None` when it gives none, where KiCad leaves the buffer
+/// as it was.
 pub(crate) fn round_rect_outline(s: &PcbShape) -> Option<lf_geom::ShapePolySet> {
     let mut parts = Vec::new();
     round_rect_parts(s, 0, true, false, &mut parts);
@@ -739,8 +739,9 @@ fn round_rect_parts(s: &PcbShape, width: i32, solid_fill: bool, stroke: bool, ou
     }
     let x_edge = w.wrapping_sub(r.wrapping_mul(2));
     let y_edge = h.wrapping_sub(r.wrapping_mul(2));
-    // Degenerate sizes give no outline.
-    if x_edge < 0 || y_edge < 0 || w <= 0 || h <= 0 {
+    // Nothing to emit for a collapsed rectangle; one of no width or height still gives its
+    // four corners.
+    if x_edge < 0 || y_edge < 0 {
         return;
     }
 
