@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/zone_settings.cpp (ZONE_SETTINGS::operator<<, ExportSetting), pcbnew/dialogs/panel_zone_properties.cpp (PANEL_ZONE_PROPERTIES::AcceptOptions: the limits), pcbnew/dialogs/dialog_non_copper_zones_properties.cpp and dialog_rule_area_properties.cpp (TransferDataFromWindow) and pcbnew/edit_zone_helpers.cpp (PCB_EDIT_FRAME::Edit_Zone_Params: one commit) @ 97647cd
-// Deliberate differences: the settings are one message, of which only what is given changes, where KiCad exports the whole of its `ZONE_SETTINGS`. A limit is checked only on a value that changes, so a zone whose file is outside one can still be edited. The priority, the thieving settings, the hatch border algorithm and the minimum hole ratio stay zone properties. A copper thieving zone is refused, as KiCad's Properties dialog refuses it. A rule area keeps its priority, where KiCad's OK sets it to 0. A name is taken as given: KiCad's dialogs make it unique, which is the caller's.
+// Deliberate differences: the settings are one message, of which only what is given changes, where KiCad exports the whole of its `ZONE_SETTINGS`. A limit is checked only on a value that changes, so a zone whose file is outside one can still be edited. The priority, the thieving settings, the hatch border algorithm and the minimum hole ratio stay zone properties. A copper thieving zone is refused, as KiCad's Properties dialog refuses it. A name is taken as given: KiCad's dialogs make it unique, which is the caller's.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `set_zone_settings`: what a zone's properties dialog edits, set as one change.
@@ -276,6 +276,10 @@ fn with_settings(board: &Board, zone: &Zone, s: &ZoneSettings) -> Result<Zone, A
         return Err(ApiError::invalid(format!("this zone has no {name}")));
     }
     let mut z = zone.clone();
+    if kind == Kind::RuleArea {
+        // The priority means nothing to a rule area, and KiCad's OK clears it.
+        z.priority = 0;
+    }
     if let Some(fill) = s.fill_mode {
         z.set_fill_mode(match fill {
             ZoneFill::Solid => ZoneFillMode::Polygons,
@@ -314,12 +318,13 @@ fn with_settings(board: &Board, zone: &Zone, s: &ZoneSettings) -> Result<Zone, A
         s.corner_radius_mm,
         0.0,
     )?;
-    length(
-        "min_width_mm",
-        &mut z.min_thickness,
-        s.min_width_mm,
-        THICKNESS_MIN_MM,
-    )?;
+    // Only the copper zone dialog has a least width.
+    let least = if kind == Kind::Copper {
+        THICKNESS_MIN_MM
+    } else {
+        0.0
+    };
+    length("min_width_mm", &mut z.min_thickness, s.min_width_mm, least)?;
     if let Some(degrees) = s.hatch_orientation_deg {
         if !degrees.is_finite() {
             return Err(ApiError::invalid(
@@ -450,6 +455,9 @@ fn with_settings(board: &Board, zone: &Zone, s: &ZoneSettings) -> Result<Zone, A
 fn fill_changed(before: &Zone, after: &Zone) -> bool {
     let mut same = after.clone();
     same.name.clone_from(&before.name);
+    if before.is_rule_area {
+        same.priority = before.priority;
+    }
     same.locked = before.locked;
     same.border_style = before.border_style;
     same.border_hatch_pitch = before.border_hatch_pitch;

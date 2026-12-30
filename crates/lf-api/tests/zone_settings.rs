@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use lf_api::{ApiError, Envelope, ErrorCode, Workspace};
+use lf_board::{BoardItem, Kiid};
 use lf_commit::Origin;
 use serde_json::{Value, json};
 
@@ -169,6 +170,41 @@ fn a_rule_area_takes_its_keep_outs_and_placement() {
     let after = settings(&mut ws, &z.rule);
     assert_eq!(after["keep_out"], wanted["keep_out"]);
     assert_eq!(after["placement"], wanted["placement"]);
+}
+
+/// As KiCad's OK: a rule area loses the priority its file gave it, with nothing else changed.
+#[test]
+fn a_rule_areas_priority_is_cleared() {
+    let Some((mut ws, _)) = opened("priority") else {
+        return;
+    };
+    let extra = "(priority 3) (keepout (tracks not_allowed) (vias allowed) (pads allowed) \
+                 (copperpour allowed) (footprints allowed))";
+    let added = ok(
+        &mut ws,
+        json!({"command": "add_items", "items": [
+            zone("acacacac-0000-4000-8000-000000000004", "F.Cu", extra),
+        ]}),
+    );
+    let rule = added["added"][0].as_str().unwrap().to_string();
+    let id = Kiid::parse(&rule).unwrap();
+    let priority = |ws: &Workspace| match ws.documents()[0].board.item(&id) {
+        Some(BoardItem::Zone(zone)) => zone.priority,
+        _ => panic!("a zone"),
+    };
+    assert_eq!(priority(&ws), 3);
+    set(&mut ws, &rule, json!({})).unwrap();
+    assert_eq!(priority(&ws), 0);
+}
+
+/// Only the copper zone dialog has a least width.
+#[test]
+fn a_non_copper_zone_takes_a_narrow_minimum_width() {
+    let Some((mut ws, z)) = opened("narrow") else {
+        return;
+    };
+    set(&mut ws, &z.silk, json!({"min_width_mm": 0.01})).unwrap();
+    assert_eq!(settings(&mut ws, &z.silk)["min_width_mm"], 0.01);
 }
 
 #[test]

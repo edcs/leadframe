@@ -127,6 +127,29 @@ describe('the zone dialogs', () => {
     });
   });
 
+  it('no_corner_smoothing_leaves_no_radius', () => {
+    viewer.zones.c = { ...viewer.zones.c, corner_smoothing: 'fillet', corner_radius_mm: 1 };
+    expect(changes('c', (f) => (f.smoothing = 'none'))).toEqual({
+      corner_smoothing: 'none',
+      corner_radius_mm: 0,
+    });
+  });
+
+  it('takes_an_area_in_its_own_units', () => {
+    expect(
+      changes('c', (f) => {
+        f.islands = 'below_area_limit';
+        f.area = '4 mm2';
+      }),
+    ).toEqual({ island_removal: 'below_area_limit', min_island_area_mm2: 4 });
+  });
+
+  it('ok_on_a_rule_area_is_sent_with_nothing_changed', async () => {
+    store.openDialog('ruleAreaProperties', { id: 'r' });
+    await submitZone(store, read('r'), read('r'), edit);
+    expect(link.commands).toMatchObject([{ command: 'set_zone_settings', id: 'r', settings: {} }]);
+  });
+
   it('a_zone_just_hatched_gets_a_size', () => {
     expect(changes('s', (f) => setHatched(f, true))).toEqual({
       fill_mode: 'hatch',

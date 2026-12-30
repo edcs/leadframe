@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/dialogs/panel_zone_properties.cpp (PANEL_ZONE_PROPERTIES: TransferZoneSettingsToWindow, AcceptOptions), pcbnew/dialogs/dialog_copper_zones.cpp, pcbnew/dialogs/dialog_non_copper_zones_properties.cpp (TransferDataToWindow, TransferDataFromWindow and the hatch defaults), pcbnew/dialogs/dialog_rule_area_properties.cpp (TransferDataToWindow, TransferDataFromWindow), pcbnew/edit_zone_helpers.cpp (PCB_EDIT_FRAME::Edit_Zone_Params) and pcbnew/board.cpp (BOARD::GetUniqueZoneName) @ 97647cd
-// Deliberate differences: OK sends the settings that changed as one command, conditional on the revision the dialog opened at, and nothing for no change. The server checks the limits, so a refused value keeps the dialog open with its message. A rule area keeps its priority, where KiCad's OK sets it to 0. The source of a placement area is typed, where KiCad lists the board's sheet names, component classes and groups. A copper zone dialog edits one zone, with no list of the board's zones, no priority order and no fill preview. A copper thieving zone has no dialog, as in KiCad.
+// Deliberate differences: OK sends the settings that changed as one command, conditional on the revision the dialog opened at, and nothing for no change, a rule area aside, whose priority the server sets to 0 as KiCad's OK does. The server checks the limits, so a refused value keeps the dialog open with its message. The source of a placement area is typed, where KiCad lists the board's sheet names, component classes and groups. A copper zone dialog edits one zone, with no list of the board's zones, no priority order and no fill preview. A copper thieving zone has no dialog, as in KiCad.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the three zone dialogs hold, and the command their OK sends.
 import type { ZoneSettings } from './api';
@@ -65,6 +65,7 @@ export const PLACEMENT_CHOICES = [
 
 export interface ZoneForm {
   id: string;
+  kind: ZoneKind;
   /** The layers the dialog has boxes for, with the board's names for them. */
   choices: { value: string; label: string }[];
   layers: string[];
@@ -107,6 +108,7 @@ export function readZone(viewer: ViewerLike, id: string, frame: EditStart['frame
     .filter((l) => kind === 'rule' || l.value.endsWith('.Cu') === (kind === 'copper'));
   return {
     id,
+    kind,
     choices,
     layers: [...layers],
     name: s.name ?? '',
@@ -210,6 +212,8 @@ export function zoneChanges(
   set('hatch_pitch_mm', length(form.pitch, was.pitch));
   set('corner_smoothing', pick(form.smoothing, was.smoothing));
   if (form.smoothing !== 'none') set('corner_radius_mm', length(form.radius, was.radius));
+  // With no smoothing there is no radius; a rule area has neither.
+  else if (was.radius !== '' && number(was.radius) !== 0) out.corner_radius_mm = 0;
   set('min_width_mm', length(form.minWidth, was.minWidth));
   if (form.hatched !== was.hatched) out.fill_mode = form.hatched ? 'hatch' : 'solid';
   if (form.hatched) {
@@ -218,8 +222,8 @@ export function zoneChanges(
     if (angle !== undefined) out.hatch_orientation_deg = angle - 360 * Math.ceil((angle - 180) / 360);
     set('hatch_width_mm', length(form.hatchWidth, was.hatchWidth));
     set('hatch_gap_mm', length(form.hatchGap, was.hatchGap));
-    if (form.level !== was.level) out.hatch_smoothing_level = Math.trunc(value(form.level, 'angle'));
-    set('hatch_smoothing_amount', length(form.amount, was.amount, 'angle'));
+    if (form.level !== was.level) out.hatch_smoothing_level = Math.trunc(value(form.level, 'number'));
+    set('hatch_smoothing_amount', length(form.amount, was.amount, 'number'));
     if (JSON.stringify(form.offsets) !== JSON.stringify(was.offsets)) {
       out.hatch_offsets = form.offsets
         .filter((o) => form.layers.includes(o.layer))
@@ -235,7 +239,7 @@ export function zoneChanges(
   // With no net there is nothing for an island to be cut off from.
   const islands = form.choices.length && form.net === '' && out.net !== undefined ? 'never' : form.islands;
   set('island_removal', pick(islands, was.islands));
-  if (islands === 'below_area_limit') set('min_island_area_mm2', length(form.area, was.area, 'angle'));
+  if (islands === 'below_area_limit') set('min_island_area_mm2', length(form.area, was.area, 'area'));
   if (JSON.stringify(form.keepOut) !== JSON.stringify(was.keepOut)) out.keep_out = form.keepOut;
   if (JSON.stringify(form.placement) !== JSON.stringify(was.placement)) {
     out.placement = {
@@ -278,7 +282,8 @@ export async function submitZone(
     store.dialogError(settings.error as string);
     return false;
   }
-  if (Object.keys(settings).length === 0) {
+  // A rule area's command goes even with nothing changed, as KiCad's OK sets its priority to 0.
+  if (Object.keys(settings).length === 0 && was.kind !== 'rule') {
     store.closeDialog();
     return true;
   }
