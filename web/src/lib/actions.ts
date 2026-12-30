@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
-// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. Rotate, Flip, Mirror and Distribute take a footprint's field or drawing as its footprint. There is no Override locks: a locked item refuses the action, Duplicate included, which KiCad allows on a locked item, and Align too, where KiCad lines the others up with the locked one. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. A menu has no submenus, and the menus hold only the entries that work here.
+// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. Rotate, Flip, Mirror and Distribute take a footprint's field or drawing as its footprint. There is no Override locks, so locks are treated as KiCad treats them with it off. Align refuses a group holding a locked item, as the server does, where KiCad moves the group. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. A menu has no submenus, and the menus hold only the entries that work here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The edit actions the keys and menus run, each one command on the selection, and the menus'
 // entries.
@@ -88,11 +88,13 @@ function withMembers(store: BoardStore, ids: string[]): string[] {
 export const deleteSelection: Action = async (store) => {
   const ids = selected(store);
   if (ids.length === 0) return false;
-  // KiCad's Delete only selects the footprint of a selected pad; the next one deletes it.
+  // KiCad's Delete only selects the footprint of a selected pad, and the next one deletes it,
+  // but it asks about locks first: a locked item refuses the call with the pad still selected.
+  const locked = store.viewer.holds_locked(JSON.stringify(ids));
   const owners = ids.map((id) =>
     kindOf(store, id) === 'pad' ? (footprintOf(store.viewer, id) ?? id) : id,
   );
-  if (owners.some((id) => !ids.includes(id))) {
+  if (!locked && owners.some((id) => !ids.includes(id))) {
     store.select([...new Set(owners)]);
     return false;
   }
@@ -146,7 +148,9 @@ export const ungroup: Action = async (store) => {
   const ids = selected(store).filter((id) => kindOf(store, id) === 'group');
   if (ids.length === 0) return false;
   const members = ids.flatMap((id) => store.viewer.group_members(id));
-  if ((await store.edit({ command: 'ungroup', ids })) === null) return false;
+  // KiCad's Ungroup checks no locks.
+  const command = { command: 'ungroup', ids, include_locked: true } as const;
+  if ((await store.edit(command)) === null) return false;
   await store.settled();
   store.select(members);
   return true;
@@ -158,12 +162,6 @@ export function align(to: Alignment): Action {
   return async (store) => {
     const ids = selected(store);
     if (ids.length < 2) return false;
-    // The server lines the others up with a locked item rather than refuse it.
-    const locked = store.moveTargets().find((id) => store.viewer.holds_locked(JSON.stringify([id])));
-    if (locked !== undefined) {
-      store.say(`${store.titleOf(locked)} is locked, so the selection can’t be aligned; unlock it first.`);
-      return false;
-    }
     return (await store.edit({ command: 'align_items', ids, to })) !== null;
   };
 }
@@ -183,7 +181,8 @@ export function distribute(by: Distribution): Action {
 }
 
 export const swap: Action = async (store) => {
-  const ids = selected(store);
+  // KiCad's Swap drops tracks before it asks about locks.
+  const ids = selected(store).filter((id) => kindOf(store, id) !== 'track');
   if (ids.length < 2) return false;
   return (await store.edit({ command: 'swap_positions', ids })) !== null;
 };

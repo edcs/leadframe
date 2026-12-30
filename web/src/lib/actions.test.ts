@@ -146,6 +146,16 @@ describe('delete', () => {
     expect(sent()).toMatchObject([{ command: 'delete_items', ids: ['a', 't'] }]);
   });
 
+  it('refuses a locked pad rather than select its footprint', async () => {
+    viewer.locked = ['p'];
+    store.select(['p', 't']);
+    refuse('p is locked, so it can’t be deleted');
+    expect(await actions.deleteSelection(store)).toBe(false);
+    expect(sent()).toMatchObject([{ command: 'delete_items', ids: ['p', 't'] }]);
+    expect(get(store.selection)).toEqual(['p', 't']);
+    expect(get(store.notice)?.text).toMatch(/is locked/);
+  });
+
   it('takes a group’s members with it, through nested groups', async () => {
     viewer.others.h = { kind: 'group' };
     viewer.members = { g: ['a', 'h'], h: ['t'] };
@@ -213,7 +223,8 @@ describe('group', () => {
     viewer.members = { g: ['a', 't'] };
     store.select(['g', 'v']);
     await actions.ungroup(store);
-    expect(sent()).toMatchObject([{ command: 'ungroup', ids: ['g'] }]);
+    // KiCad's Ungroup checks no locks.
+    expect(sent()).toMatchObject([{ command: 'ungroup', ids: ['g'], include_locked: true }]);
     expect(get(store.selection)).toEqual(['a', 't']);
   });
 });
@@ -229,14 +240,21 @@ describe('arranging', () => {
     ]);
   });
 
-  it('refuses to align a selection that holds a locked item, naming it', async () => {
+  it('aligns a selection that holds a locked item, which KiCad lines the others up with', async () => {
     store.select(['a', 'b2']);
     viewer.locked = ['b2'];
-    expect(await actions.align('left')(store)).toBe(false);
-    expect(link.commands).toEqual([]);
-    expect(get(store.notice)?.text).toBe(
-      'Footprint U2 is locked, so the selection can’t be aligned; unlock it first.',
-    );
+    expect(await actions.align('left')(store)).toBe(true);
+    expect(sent()).toEqual([
+      { expected_revision: 2, command: 'align_items', ids: ['a', 'b2'], to: 'left' },
+    ]);
+  });
+
+  it('leaves tracks out of a swap before the lock is asked about, as KiCad’s Swap does', async () => {
+    store.select(['a', 't']);
+    expect(await actions.swap(store)).toBe(false);
+    store.select(['a', 't', 'b2']);
+    await actions.swap(store);
+    expect(sent()).toMatchObject([{ command: 'swap_positions', ids: ['a', 'b2'] }]);
   });
 
   it('distributes three or more, and swaps two or more', async () => {

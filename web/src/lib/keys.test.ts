@@ -76,12 +76,12 @@ describe('keys', () => {
     expect(await sent(key('l'))).toEqual([
       { command: 'set_properties', ids: ['a'], properties: { Locked: true } },
     ]);
-    expect(await sent(key('s', { altKey: true }), ['a', 't'])).toEqual([
-      { command: 'swap_positions', ids: ['a', 't'] },
+    expect(await sent(key('s', { altKey: true }), ['a', 'g'])).toEqual([
+      { command: 'swap_positions', ids: ['a', 'g'] },
     ]);
     // Option+S on a Mac gives another character.
-    expect(await sent(key('ß', { altKey: true, code: 'KeyS' }), ['a', 't'])).toEqual([
-      { command: 'swap_positions', ids: ['a', 't'] },
+    expect(await sent(key('ß', { altKey: true, code: 'KeyS' }), ['a', 'g'])).toEqual([
+      { command: 'swap_positions', ids: ['a', 'g'] },
     ]);
     // Properties and Add Footprint are bound, and send nothing yet.
     expect(await sent(key('e'))).toEqual([]);

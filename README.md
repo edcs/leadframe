@@ -232,7 +232,7 @@ In the app:
   | Ctrl+`A`, Ctrl+Shift+`A` | Select all, or nothing |
   | Home (Cmd+`0` on a Mac) | Zoom to fit |
 
-  Ctrl is Cmd on a Mac. In a text field the keys type. A pad, field or drawing of a footprint turns, flips and mirrors with its footprint. Apart from lock, group and ungroup, an action on a selection that holds a locked item does nothing and says why; there is no Override locks.
+  Ctrl is Cmd on a Mac. In a text field the keys type. A pad, field or drawing of a footprint turns, flips and mirrors with its footprint. Locks are KiCad's with Override locks off: rotate, flip, mirror, delete, duplicate, swap and distribute do nothing to a selection that holds a locked item, and say why. Align lines the others up with a locked item, and lock, group and ungroup work on locked items.
 - A right click opens a menu of what applies to the selection, taking the item under the pointer when nothing is selected. It has the actions above, and mirroring, grouping, aligning and distributing. The File, Edit and View menus sit in the toolbar.
 - `U` selects the connection, as KiCad's Select Connection does. Each press widens the selection along the copper: to the next junctions, vias and pads first, then up to the pads, then over everything connected. Zones are never selected. With nothing connected selected, it starts from the copper under the pointer. Properties says how many items are selected and the length of their tracks; Escape clears them all.
 - Ctrl or Cmd with `Z` undoes, and adding Shift redoes. Ctrl or Cmd with `S` saves, even from a text field.

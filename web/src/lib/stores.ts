@@ -1359,7 +1359,7 @@ export class BoardStore {
   }
 
   /** What an item is called, such as `Footprint U1`; its ID once it is gone. */
-  titleOf(id: string): string {
+  private titleOf(id: string): string {
     try {
       return itemTitle(this.viewer.describe(id, ''), this.viewer.footprints());
     } catch {
