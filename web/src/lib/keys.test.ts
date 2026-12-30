@@ -4,6 +4,7 @@ import { get } from 'svelte/store';
 
 import { handleKey, handleKeyUp, type KeyLike } from './keys';
 import { BoardStore, type Mover } from './stores';
+import { CommandError } from './ws';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 
 let viewer: FakeViewer;
@@ -259,6 +260,18 @@ describe('keys', () => {
 });
 
 describe('keys on a selected pad', () => {
+  it('F on a field sends the field and shows the refusal', async () => {
+    viewer.others.r = { kind: 'field', owner: 'a' };
+    link.reply = async () => {
+      throw new CommandError({ code: 'invalid_argument', message: 'r moves with its footprint' });
+    };
+    store.select(['r']);
+    handleKey(key('f'), store);
+    await settle();
+    expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['flip_items', ['r']]]);
+    expect(get(store.notice)?.text).toMatch(/moves with its footprint/);
+  });
+
   it('R rotates the pad’s footprint', async () => {
     store.select(['p']);
     handleKey(key('r'), store);

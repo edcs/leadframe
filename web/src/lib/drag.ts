@@ -1,9 +1,9 @@
 // Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea; RequestSelection's hover selection for a move with nothing selected), pcbnew/tools/edit_tool_move_fct.cpp (doMoveSelection: what a move takes, the anchor it follows the pointer by, turns and flips while moving, the click that drops it, and the locked items it leaves), pcbnew/tools/edit_tool.cpp (Rotate and Flip during a move) @ 97647cd
-// Deliberate differences: a drag moves the selection when the press is on one of its items, not anywhere in its bounding box, and a drag on an item outside the selection moves that item, where KiCad draws a box. A drag of tracks and vias moves them, where KiCad's drag starts the router. A footprint's field or drawing moves its footprint, not itself. There is no grid, so the pointer isn't snapped to one, and it isn't snapped to other items' anchors. There is no Override locks. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
+// Deliberate differences: a drag moves the selection when the press is on one of its items, not anywhere in its bounding box, and a drag on an item outside the selection moves that item, where KiCad draws a box. A drag of tracks and vias moves them, where KiCad's drag starts the router. A footprint's field or drawing named on its own isn't drawn under the pointer and is refused at the drop, where KiCad moves it inside its footprint. There is no grid, so the pointer isn't snapped to one, and it isn't snapped to other items' anchors. There is no Override locks. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pointer handling for the board: select any item, by click or by box, move any selection by
-// drag or with the move tool (a pad or other child of a footprint moves its footprint, as KiCad
-// promotes it), pan and zoom.
+// drag or with the move tool (a pad of a footprint moves its footprint, as KiCad promotes it),
+// pan and zoom.
 import { get } from 'svelte/store';
 
 import { footprintOf, isCrossing, LOCKED, type Candidates, type HitSummary, type SelectMode } from './selection';
@@ -290,11 +290,22 @@ export class PointerController implements Mover {
         this.viewer.preview_turned(ids, JSON.stringify(turns), delta.x, delta.y);
       }
     } catch {
-      return false;
+      // The viewer can't draw a footprint's child apart from it. The move goes on undrawn,
+      // and the server answers the drop.
+      return this.holdsChild(held.ids);
     }
     this.showPosition(held);
     this.store.invalidate();
     return true;
+  }
+
+  /** Whether all the items are on the board and one is a footprint's child. */
+  private holdsChild(ids: string[]): boolean {
+    try {
+      return ids.map((id) => this.viewer.describe(id, '').owner).some(Boolean);
+    } catch {
+      return false;
+    }
   }
 
   /** Marks a lone selected footprint where the preview has it. */
@@ -509,7 +520,7 @@ export class PointerController implements Mover {
       if (result?.revision === expected || result?.changed?.length === 0) this.rollBack();
     } catch (e) {
       this.rollBack();
-      this.store.fail(e);
+      this.store.fail(e, ids);
     }
   }
 

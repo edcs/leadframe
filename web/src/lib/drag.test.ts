@@ -244,6 +244,32 @@ describe('selecting what is under the pointer', () => {
     expect(get(store.selection)).toEqual(['p']);
   });
 
+  it('drags a footprint’s field as itself, and shows the refusal', async () => {
+    viewer.others.r = { kind: 'field', owner: 'a' };
+    viewer.candidates = { items: [{ id: 'r', kind: 'field', label: 'U1' }], more: [] };
+    link.reply = async () => {
+      throw new CommandError({ code: 'invalid_argument', message: 'r moves with its footprint' });
+    };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(viewer.previews.at(-1)?.[0]).toEqual(['r']);
+    expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['move_items', ['r']]]);
+    expect(get(store.notice)?.text).toMatch(/moves with its footprint/);
+  });
+
+  it('sends the drop of a field the viewer can’t draw, for the server to refuse', async () => {
+    viewer.others.r = { kind: 'field', owner: 'a' };
+    viewer.candidates = { items: [{ id: 'r', kind: 'field', label: 'U1' }], more: [] };
+    viewer.throwOnPreview = true;
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['move_items', ['r']]]);
+  });
+
   it('selects a track on a click, without moving it', async () => {
     viewer.candidates = { items: [track], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
@@ -794,6 +820,18 @@ describe('moving any item', () => {
     expect(viewer.previews).toEqual([]);
     expect(link.commands).toEqual([]);
     expect(get(store.selection)).toEqual(['a', 't']);
+  });
+
+  it('M on a footprint’s field picks up the field, not the footprint', async () => {
+    viewer.others.r = { kind: 'field', owner: 'a' };
+    store.select(['r']);
+    hover(100, 200);
+    key('m');
+    hover(150, 230);
+    press(150, 230);
+    await settle();
+    expect(viewer.previews.at(-1)?.[0]).toEqual(['r']);
+    expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['move_items', ['r']]]);
   });
 
   it('a drag on a pad of a locked footprint selects the pad and moves nothing', async () => {

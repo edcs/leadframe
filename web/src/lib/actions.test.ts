@@ -257,6 +257,25 @@ describe('arranging', () => {
     expect(sent()).toMatchObject([{ command: 'swap_positions', ids: ['a', 'b2'] }]);
   });
 
+  it('sends a field as it is and shows the refusal', async () => {
+    viewer.others.r = { kind: 'field', owner: 'a' };
+    store.select(['r']);
+    for (const run of [actions.flip, actions.rotateCcw, actions.mirrorH]) {
+      refuse('r moves with its footprint');
+      expect(await run(store)).toBe(false);
+      expect(get(store.notice)?.text).toMatch(/moves with its footprint/);
+    }
+    expect(sent().map((c) => c.ids)).toEqual([['r'], ['r'], ['r']]);
+  });
+
+  it('distributes pads as they are, which the server refuses', async () => {
+    store.select(['p', 'b2', 't']);
+    refuse('p moves with its footprint');
+    expect(await actions.distribute('horizontal_gaps')(store)).toBe(false);
+    expect(sent()).toMatchObject([{ command: 'distribute_items', ids: ['p', 'b2', 't'] }]);
+    expect(get(store.notice)?.text).toMatch(/moves with its footprint/);
+  });
+
   it('distributes three or more, and swaps two or more', async () => {
     store.select(['a', 'b2']);
     expect(await actions.distribute('horizontal_gaps')(store)).toBe(false);

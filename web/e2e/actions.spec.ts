@@ -88,3 +88,53 @@ test('the_edit_menu_lists_undo_redo_and_the_actions_with_their_keys', async ({ p
   await page.keyboard.press('Escape');
   await expect.poll(count).toBe(had);
 });
+
+/** A page point where a click picks a footprint's field and nothing else. */
+const loneField = (page: Page) =>
+  page.evaluate(() => {
+    const { viewer } = (window as any).__leadframe;
+    const r = document.querySelector('canvas')!.getBoundingClientRect();
+    for (let y = 4; y < r.height; y += 4) {
+      for (let x = 4; x < r.width; x += 4) {
+        const { items } = viewer.selection_candidates(x, y);
+        if (items.length !== 1 || items[0].kind !== 'field') continue;
+        const { owner } = viewer.describe(items[0].id, '');
+        const reference = viewer.footprints().find((f: any) => f.id === owner)?.reference;
+        if (reference) return { id: items[0].id, reference, px: r.left + x, py: r.top + y };
+      }
+    }
+    throw new Error('no field to pick');
+  });
+
+test('a_field_is_refused_rather_than_moving_its_footprint', async ({ page, served, agent }) => {
+  await openApp(page, served);
+  const field = await loneField(page);
+  const start = await agent.footprint(field.reference);
+  const refusal = page.getByRole('status').filter({ hasText: /footprint/i });
+  const refused = async (act: () => Promise<unknown>) => {
+    await page.evaluate(() => (window as any).__leadframe.store.dismiss());
+    await expect(refusal).toHaveCount(0);
+    await act();
+    await expect(refusal).toBeVisible();
+    await expect(revText(page)).toHaveText('rev 0');
+  };
+  const drop = () => page.mouse.move(field.px + 60, field.py + 40, { steps: 4 });
+
+  await refused(async () => {
+    await page.mouse.move(field.px, field.py);
+    await page.mouse.down();
+    await drop();
+    await page.mouse.up();
+  });
+  await page.evaluate((id) => (window as any).__leadframe.store.select([id]), field.id);
+  await refused(() => page.keyboard.press('f'));
+  await refused(() => page.keyboard.press('r'));
+  await refused(async () => {
+    await page.mouse.move(field.px, field.py);
+    await page.keyboard.press('m');
+    await drop();
+    await page.mouse.down();
+    await page.mouse.up();
+  });
+  expect(await agent.footprint(field.reference)).toEqual(start);
+});

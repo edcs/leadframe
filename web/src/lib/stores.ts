@@ -1281,8 +1281,8 @@ export class BoardStore {
     }
   }
 
-  /** What a move of the selection moves: a pad, field or drawing of a footprint stands for
-   * its footprint, and each item comes once. */
+  /** What a move of the selection moves: a pad of a footprint stands for its footprint, and
+   * each item comes once. */
   moveTargets(): string[] {
     const ids = get(this.selection).map((id) => footprintOf(this.viewer, id) ?? id);
     return [...new Set(ids)];
@@ -1343,7 +1343,7 @@ export class BoardStore {
     try {
       return ((await this.send(fields, true)) ?? {}) as Record<string, unknown>;
     } catch (e) {
-      this.fail(this.named(e, fields));
+      this.fail(e, fields.ids as string[] | undefined);
       return null;
     }
   }
@@ -1368,10 +1368,10 @@ export class BoardStore {
   }
 
   /** A refusal with each item the edit named by ID given by its title. */
-  private named(error: unknown, fields: Fields): unknown {
+  private named(error: unknown, ids: string[]): unknown {
     if (!(error instanceof CommandError)) return error;
     let { message } = error.error;
-    for (const id of (fields.ids as string[] | undefined) ?? []) {
+    for (const id of ids) {
       // Whole words only: an ID is never part of one.
       const whole = new RegExp(`(?<![\\w-])${id}(?![\\w-])`, 'g');
       if (whole.test(message)) message = message.replace(whole, this.titleOf(id));
@@ -1408,7 +1408,8 @@ export class BoardStore {
   }
 
   /** Shows why a command failed. */
-  fail(error: unknown): void {
+  fail(error: unknown, ids: string[] = []): void {
+    error = this.named(error, ids);
     if (!(error instanceof CommandError)) {
       this.say(String(error));
       return;

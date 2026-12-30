@@ -201,18 +201,19 @@ export function choiceNote(detail: ItemDetail): string {
 }
 
 /** The footprint a drag or a rotation of this item applies to: a footprint itself, or the
- * footprint that owns a pad, a field or a drawing, as KiCad promotes a pad to its footprint.
- * Null for an item no footprint owns. */
+ * footprint that owns a pad, as KiCad promotes a pad to its footprint. Null for anything else,
+ * a footprint's field or drawing included: the command takes it as it is. */
 export function footprintOf(viewer: ViewerLike, id: string): string | null {
   const footprints = viewer.footprints();
   if (footprints.some((f) => f.id === id)) return id;
-  let owner: string | null | undefined;
+  let detail: { kind: string; owner?: string | null };
   try {
-    owner = viewer.describe(id, '').owner;
+    detail = viewer.describe(id, '');
   } catch {
     return null;
   }
-  return owner && footprints.some((f) => f.id === owner) ? owner : null;
+  const { kind, owner } = detail;
+  return kind === 'pad' && owner && footprints.some((f) => f.id === owner) ? owner : null;
 }
 
 export type MenuAction =
