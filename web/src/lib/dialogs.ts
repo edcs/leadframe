@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/dialogs/dialog_move_exact.cpp (DIALOG_MOVE_EXACT: GetTranslationInIU, ToPolarDeg, OnPolarChanged, TransferDataFromWindow, OnTextChanged, buildRotationAnchorMenu), pcbnew/dialogs/dialog_position_relative.cpp (DIALOG_POSITION_RELATIVE: getTranslationInIU, OnPolarChanged, OnClear, getAnchorPos), pcbnew/pcb_origin_transforms.cpp (PCB_ORIGIN_TRANSFORMS::FromDisplay: the sense of a typed angle), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact), pcbnew/tools/position_relative_tool.cpp (POSITION_RELATIVE_TOOL::PositionRelative: the anchor) and common/dialog_shim.cpp (DIALOG_SHIM::SaveControlState: the values kept) @ 97647cd
+// Ported from KiCad: pcbnew/dialogs/dialog_move_exact.cpp (DIALOG_MOVE_EXACT: GetTranslationInIU, ToPolarDeg, OnPolarChanged, TransferDataFromWindow, OnTextChanged, buildRotationAnchorMenu), pcbnew/dialogs/dialog_position_relative.cpp (DIALOG_POSITION_RELATIVE: getTranslationInIU, OnPolarChanged, OnClear, getAnchorPos), pcbnew/pcb_origin_transforms.cpp (PCB_ORIGIN_TRANSFORMS::FromDisplay: the sense of a typed angle), common/widgets/unit_binder.cpp (UNIT_BINDER::GetDoubleValue and GetAngleValue: where an angle is flipped), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact), pcbnew/tools/position_relative_tool.cpp (POSITION_RELATIVE_TOOL::PositionRelative: the anchor) and common/dialog_shim.cpp (DIALOG_SHIM::SaveControlState: the values kept) @ 97647cd
 // Deliberate differences: the fields take plain numbers. The status bar's Y up stands for KiCad's inverted Y axis. Move Exactly's check of the board's area reads where the items are, not the box around them, and runs on the delta, where KiCad reads the two fields even in polar mode. A turn is applied by `rotate_items`, about the middle the server finds. The picked reference item is kept by its ID, so its position is read when OK is pressed. Reset does nothing when an item has no position, as a group has none.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the dialogs hold, and the commands their OK sends.
@@ -99,44 +99,45 @@ function number(text: string): number | null {
 const round = (v: number) => toNm(v) + 0;
 const show = (v: number) => String(round(v));
 
-/** Distance and angle of a delta. Angles turn counter-clockwise on screen with Y down, as
- * KiCad's do. */
-function toPolar(x: number, y: number): [number, number] {
+/** Distance and angle of a delta in the frame's sense of Y. Angles turn counter-clockwise on
+ * screen whichever way Y points, as KiCad's do. */
+function toPolar(x: number, y: number, yUp: boolean): [number, number] {
   const r = Math.hypot(x, y);
-  return [r, r === 0 ? 0 : (Math.atan2(-y, x) * 180) / Math.PI];
+  return [r, r === 0 ? 0 : (Math.atan2(yUp ? y : -y, x) * 180) / Math.PI];
 }
 
-function fromPolar(r: number, angle: number): [number, number] {
+function fromPolar(r: number, angle: number, yUp: boolean): [number, number] {
   const a = (angle * Math.PI) / 180;
-  return [r * Math.cos(a), -r * Math.sin(a)];
+  const up = r * Math.sin(a);
+  return [r * Math.cos(a), yUp ? up : -up];
 }
 
 /** The "Use polar coordinates" box was switched. */
-export function togglePolar<T extends PolarPair>(form: T): T {
+export function togglePolar<T extends PolarPair>(form: T, yUp: boolean): T {
   const x = number(form.x) ?? 0;
   const y = number(form.y) ?? 0;
   const s = { ...form.state };
   const polar = !form.polar;
   if (polar) {
     if (x !== s.x || y !== s.y) {
-      const [r, a] = toPolar(x, y);
+      const [r, a] = toPolar(x, y, yUp);
       Object.assign(s, { x, y, r: round(r), a: round(a) });
     }
     return { ...form, polar, state: s, x: show(s.r), y: show(s.a) };
   }
   if (x !== s.r || y !== s.a) {
-    const [dx, dy] = fromPolar(x, y);
+    const [dx, dy] = fromPolar(x, y, yUp);
     Object.assign(s, { r: x, a: y, x: round(dx), y: round(dy) });
   }
   return { ...form, polar, state: s, x: show(s.x), y: show(s.y) };
 }
 
 /** The delta the two fields give, in the frame's sense of Y. */
-export function delta(form: PolarPair): { dx: number; dy: number } | Problem {
+export function delta(form: PolarPair, yUp: boolean): { dx: number; dy: number } | Problem {
   const x = number(form.x);
   const y = number(form.y);
   if (x === null || y === null) return notANumber(x === null ? form.x : form.y);
-  const [dx, dy] = form.polar ? fromPolar(x, y) : [x, y];
+  const [dx, dy] = form.polar ? fromPolar(x, y, yUp) : [x, y];
   return { dx: round(dx), dy: round(dy) };
 }
 
@@ -159,7 +160,7 @@ export function moveExactFields(
   local: Point | null,
   yUp: boolean,
 ): Fields | Problem {
-  const moved = delta(form);
+  const moved = delta(form, yUp);
   if ('error' in moved) return moved;
   const angle = number(form.rotate);
   if (angle === null) return notANumber(form.rotate);
@@ -182,7 +183,7 @@ export function positionFields(
   local: Point | null,
   yUp: boolean,
 ): Fields | Problem {
-  const offset = delta(form);
+  const offset = delta(form, yUp);
   if ('error' in offset) return offset;
   const at = form.reference;
   const reference = at.type === 'grid' ? 'grid_origin' : at.type === 'item' ? at.id : 'origin';
@@ -218,7 +219,7 @@ export function isOffBoard(
   form: PolarPair,
   yUp: boolean,
 ): boolean {
-  const moved = delta(form);
+  const moved = delta(form, yUp);
   if ('error' in moved) return false;
   const dy = yUp ? -moved.dy : moved.dy;
   return ids.some((id) => {
@@ -280,7 +281,7 @@ export function resetOffset(
   if (!anchor || !from) return null;
   const x = anchor.x - from.x;
   const y = (anchor.y - from.y) * (yUp ? -1 : 1);
-  const [r, a] = form.polar ? toPolar(x, y) : [x, y];
+  const [r, a] = form.polar ? toPolar(x, y, yUp) : [x, y];
   return { ...form, [field]: show(field === 'x' ? r : a) };
 }
 

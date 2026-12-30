@@ -169,19 +169,34 @@ describe('Move Exactly', () => {
       dx: 1.732051,
       dy: -1,
     });
-    // With Y up the dialog's Y is the frame's, as with KiCad's inverted Y axis.
-    expect(moveExactFields(form({ x: '10', y: '90', polar: true }), ['a'], null, true)).toMatchObject({
-      dy: -10,
-      frame: { origin: 'page', y_up: true },
-    });
+  });
+
+  // On screen, a delta's Y points down in the Y-down frame and up in the Y-up one.
+  const upScreen = (dy: number, yUp: boolean) => (yUp ? dy : -dy);
+
+  it.each([false, true])('takes 90 degrees as up on screen, with Y up %s', (yUp) => {
+    const fields = moveExactFields(form({ x: '10', y: '90', polar: true }), ['a'], null, yUp);
+    expect(fields).toMatchObject({ dx: 0 });
+    expect(upScreen((fields as unknown as { dy: number }).dy, yUp)).toBe(10);
+  });
+
+  it.each([false, true])('keeps the screen direction across the polar switch, with Y up %s', (yUp) => {
+    // Up and to the right on screen.
+    const typed = form({ x: '3', y: yUp ? '4' : '-4' });
+    const polar = togglePolar(typed, yUp);
+    expect(polar).toMatchObject({ x: '5', y: '53.130102' });
+    expect(togglePolar(polar, yUp)).toMatchObject({ x: typed.x, y: typed.y });
+    // Typed as polar, then switched to X and Y.
+    const cartesian = togglePolar({ ...polar, x: '10', y: '90' }, yUp);
+    expect(cartesian).toMatchObject({ x: '0', y: yUp ? '10' : '-10' });
   });
 
   it('keeps the values across the polar switch', () => {
     const cartesian = form({ x: '3', y: '4' });
-    const polar = togglePolar(cartesian);
+    const polar = togglePolar(cartesian, false);
     expect(polar).toMatchObject({ polar: true, x: '5', y: '-53.130102' });
-    expect(togglePolar(polar)).toMatchObject({ polar: false, x: '3', y: '4' });
-    expect(togglePolar({ ...polar, x: '10', y: '0' })).toMatchObject({ x: '10', y: '0' });
+    expect(togglePolar(polar, false)).toMatchObject({ polar: false, x: '3', y: '4' });
+    expect(togglePolar({ ...polar, x: '10', y: '0' }, false)).toMatchObject({ x: '10', y: '0' });
   });
 
   it('turns in one batch with the move, about what the choice says', () => {
@@ -258,7 +273,9 @@ describe('Position Relative', () => {
     expect(resetOffset(store, ['a'], cartesian, 'y', false)?.y).toBe('-20');
     expect(resetOffset(store, ['a'], cartesian, 'y', true)?.y).toBe('20');
     expect(resetOffset(store, ['a'], base, 'x', false)?.x).toBe('28.284271');
+    // The reference is down and to the right on screen, so the item is up and to the left.
     expect(resetOffset(store, ['a'], base, 'y', false)?.y).toBe('135');
+    expect(resetOffset(store, ['a'], base, 'y', true)?.y).toBe('135');
   });
 
   it('keeps its values, and drops the reference with the board', () => {

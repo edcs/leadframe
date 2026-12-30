@@ -107,7 +107,7 @@
   />
   {#snippet options()}
     <label>
-      <input type="checkbox" checked={form.polar} onchange={() => (form = togglePolar(form))} />
+      <input type="checkbox" checked={form.polar} onchange={() => (form = togglePolar(form, yUp()))} />
       Use polar coordinates
     </label>
   {/snippet}
