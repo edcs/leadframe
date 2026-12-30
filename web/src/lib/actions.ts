@@ -346,8 +346,7 @@ export const properties: Action = async (store) => {
 /** KiCad's Place Footprints (`A`): the chooser, then the footprint under the pointer. Nothing
  * while something is moving, which KiCad's tool refuses too. */
 export const placeFootprint: Action = async (store) => {
-  if (store.mover?.moving()) return false;
-  store.select([]);
+  if (store.mover && !store.mover.placeTool()) return false;
   store.openDialog('footprintChooser');
   return true;
 };

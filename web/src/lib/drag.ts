@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea; RequestSelection's hover selection for a move with nothing selected; Main: a double click opens the properties), pcbnew/tools/edit_tool_move_fct.cpp (doMoveSelection: what a move takes, the anchor it follows the pointer by, turns and flips while moving, the click that drops it, and the locked items it leaves), pcbnew/tools/edit_tool.cpp (Rotate and Flip during a move), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::Paste and placeBoardItems: what is pasted follows the pointer until a click) @ 97647cd
-// Deliberate differences: a drag moves the selection when the press is on one of its items, not anywhere in its bounding box, and a drag on an item outside the selection moves that item, where KiCad draws a box. A drag of tracks and vias moves them, where KiCad's drag starts the router. A footprint's field or drawing named on its own isn't drawn under the pointer and is refused at the drop, where KiCad moves it inside its footprint. There is no grid, so the pointer isn't snapped to one, and it isn't snapped to other items' anchors. There is no Override locks. A click places a library footprint, and another of the same one follows the pointer until Esc, where KiCad's next click opens the chooser again and its Esc leaves the tool on; the footprint is drawn as its file has it, without what Board Setup's footprint defaults would change. What is pasted is drawn from the clipboard's text and reaches the board at the click, with no ratsnest lines before it; Esc leaves nothing to take back. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
+// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea; RequestSelection's hover selection for a move with nothing selected; Main: a double click opens the properties), pcbnew/tools/edit_tool_move_fct.cpp (doMoveSelection: what a move takes, the anchor it follows the pointer by, turns and flips while moving, the click that drops it, and the locked items it leaves), pcbnew/tools/edit_tool.cpp (Rotate and Flip during a move), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::Paste and placeBoardItems: what is pasted follows the pointer until a click), pcbnew/tools/board_editor_control.cpp (PlaceFootprint: the click that places, the click that opens the chooser, Esc and Undo, and what another tool ends) @ 97647cd
+// Deliberate differences: a drag moves the selection when the press is on one of its items, not anywhere in its bounding box, and a drag on an item outside the selection moves that item, where KiCad draws a box. A drag of tracks and vias moves them, where KiCad's drag starts the router. A footprint's field or drawing named on its own isn't drawn under the pointer and is refused at the drop, where KiCad moves it inside its footprint. There is no grid, so the pointer isn't snapped to one, and it isn't snapped to other items' anchors. There is no Override locks. A library footprint under the pointer is drawn as its file has it, without what Board Setup's footprint defaults would change. What is pasted is drawn from the clipboard's text and reaches the board at the click, with no ratsnest lines before it; Esc leaves nothing to take back. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pointer handling for the board: select any item, by click or by box, move any selection by
 // drag or with the move tool (a pad of a footprint moves its footprint, as KiCad promotes it),
@@ -70,6 +70,11 @@ interface Pasting {
   at: { x: number; y: number } | null;
 }
 
+/** Where the copy's origin is, in mm: what the ghost is drawn at and what a click sends. */
+function spotOf(p: Pasting): { x: number; y: number } | null {
+  return p.at && { x: round(p.at.x + p.shift.x), y: round(p.at.y + p.shift.y) };
+}
+
 /** A point turned counter-clockwise on screen, with Y down, about the origin. */
 function turned(p: { x: number; y: number }, degrees: number): { x: number; y: number } {
   const a = (degrees * Math.PI) / 180;
@@ -110,9 +115,12 @@ export class PointerController implements Mover {
   private mode: Mode = { kind: 'idle' };
   private held: Moving | null = null;
   private pasting: Pasting | null = null;
+  /** Whether KiCad's Place Footprint tool is on. It holds a footprint in `pasting`, or nothing,
+   * and then a click opens the chooser. */
+  private placing = false;
   /** Where the pointer last was, in canvas pixels. */
   private last: Pixel | null = null;
-  private readonly unsubscribe: () => void;
+  private readonly unsubscribe: (() => void)[];
 
   constructor(
     private readonly viewer: ViewerLike,
@@ -121,15 +129,21 @@ export class PointerController implements Mover {
     store.mover = this;
     // A change set for the moved items (an agent's edit) ends their preview in the viewer; the
     // move draws it again from the board as it now is.
-    this.unsubscribe = store.revision.subscribe(() => this.boardChanged());
+    this.unsubscribe = [
+      store.revision.subscribe(() => this.boardChanged()),
+      // Another tool starting ends the placing one. The move tool doesn't: KiCad comes back
+      // to Place Footprint after it.
+      store.measure.active.subscribe((on) => on && this.endPlacing()),
+      store.localRatsnest.active.subscribe((on) => on && this.endPlacing()),
+    ];
   }
 
   /** Stops following the board. */
   dispose(): void {
-    this.endPaste();
+    this.endPlacing();
     this.store.selectionBox.set(null);
     if (this.store.mover === this) this.store.mover = null;
-    this.unsubscribe();
+    for (const stop of this.unsubscribe) stop();
   }
 
   down(e: PressEvent): void {
@@ -179,6 +193,12 @@ export class PointerController implements Mover {
       this.mode = { kind: 'idle' };
       return;
     }
+    // KiCad's Place Footprint with nothing held: a click picks the next footprint.
+    if (this.placing) {
+      this.mode = { kind: 'idle' };
+      this.store.openDialog('footprintChooser');
+      return;
+    }
     const mode = e.mode ?? 'replace';
     const candidates = this.viewer.selection_candidates(e.x, e.y);
     const startPx = { x: e.x, y: e.y };
@@ -204,7 +224,7 @@ export class PointerController implements Mover {
   /** KiCad's double click: the properties of the one item its clicks selected. A tool that
    * takes clicks, a move and a modifier keep it from opening. */
   doubleClick(e: { button: number; mode?: SelectMode }): void {
-    if (e.button !== 0 || (e.mode ?? 'replace') !== 'replace' || this.moving()) return;
+    if (e.button !== 0 || (e.mode ?? 'replace') !== 'replace' || this.moving() || this.placing) return;
     if (get(this.store.picking) || get(this.store.dialog)) return;
     if (get(this.store.measure.active) || get(this.store.localRatsnest.active)) return;
     const [id, ...more] = get(this.store.selection);
@@ -264,6 +284,9 @@ export class PointerController implements Mover {
    * pointer, until a click drops it. With nothing selected it takes what is under the pointer,
    * asking where a click would; with nothing there, or a button held, it does nothing. */
   startMoveTool(abandoned?: () => void): void {
+    // KiCad's Place Footprint drops what it holds for the move tool.
+    const fromLibrary = this.pasting !== null && 'library' in this.pasting.what;
+    if (fromLibrary && (this.mode.kind === 'idle' || this.mode.kind === 'pan')) this.endPaste();
     if (!this.free()) return;
     const at = this.store.hoverAt ?? this.last;
     if (!at) return;
@@ -293,9 +316,27 @@ export class PointerController implements Mover {
     return this.hold({ text, options }, () => this.viewer.show_ghost(text));
   }
 
-  /** KiCad's Place Footprint: the footprint follows the pointer by its anchor. */
+  /** KiCad's Place Footprint, started: the tool is on with nothing held, and other tools are
+   * off. False while something is moving. */
+  placeTool(): boolean {
+    if (!this.free()) return false;
+    this.store.measure.leave();
+    this.store.localRatsnest.end();
+    this.store.select([]);
+    this.placing = true;
+    return true;
+  }
+
+  /** The footprint the chooser gave follows the pointer by its anchor. */
   startPlacing({ library, name, sexpr }: LibraryChoice): boolean {
-    return this.hold({ library, name }, () => this.viewer.show_footprint_ghost(sexpr));
+    const held = this.hold({ library, name }, () => this.viewer.show_footprint_ghost(sexpr));
+    if (held) this.placing = true;
+    return held;
+  }
+
+  endPlacing(): void {
+    this.placing = false;
+    this.endPaste();
   }
 
   private hold(what: Pasting['what'], show: () => unknown): boolean {
@@ -317,7 +358,8 @@ export class PointerController implements Mover {
     return true;
   }
 
-  endPaste(): void {
+  /** Drops what is being pasted or placed, if anything is. The placing tool stays on. */
+  private endPaste(): void {
     if (!this.pasting) return;
     this.pasting = null;
     this.viewer.end_ghost();
@@ -333,9 +375,10 @@ export class PointerController implements Mover {
 
   private drawPaste(): boolean {
     const p = this.pasting;
-    if (!p?.at) return true;
+    const spot = p && spotOf(p);
+    if (!p || !spot) return true;
     try {
-      this.viewer.move_ghost(round(p.at.x + p.shift.x), round(p.at.y + p.shift.y), p.angle, p.flip);
+      this.viewer.move_ghost(spot.x, spot.y, p.angle, p.flip);
     } catch {
       return false;
     }
@@ -343,38 +386,34 @@ export class PointerController implements Mover {
     return true;
   }
 
-  /** Places one footprint where the pointer is. The next one follows the pointer as the
-   * library has it, on the front at angle 0. */
+  /** Places the footprint where the pointer is, and holds nothing, as KiCad's click does. */
   private async placeOne(at: Pixel): Promise<void> {
     this.place(at);
     const p = this.pasting;
-    if (!p?.at || !('library' in p.what)) return;
-    const command = {
+    const spot = p && spotOf(p);
+    if (!p || !spot || !('library' in p.what)) return;
+    this.endPaste();
+    await this.store.edit({
       command: 'place_footprint',
       ...p.what,
-      x: round(p.at.x),
-      y: round(p.at.y),
+      ...spot,
       ...(p.angle !== 0 ? { angle: p.angle } : {}),
       ...(p.flip ? { side: 'back' } : {}),
-    } as const;
-    p.angle = 0;
-    p.flip = false;
-    this.drawPaste();
-    await this.store.edit(command);
+    });
   }
 
   /** Sends the paste where the pointer is, and selects what it adds, as KiCad leaves it. */
   private async dropPaste(at: Pixel): Promise<void> {
     this.place(at);
     const p = this.pasting;
-    if (!p?.at || !('text' in p.what)) return;
+    const spot = p && spotOf(p);
+    if (!p || !spot || !('text' in p.what)) return;
     const { text, options } = p.what;
     this.endPaste();
     const result = await this.store.edit({
       command: 'paste',
       text,
-      x: round(p.at.x + p.shift.x),
-      y: round(p.at.y + p.shift.y),
+      ...spot,
       references: options.references,
       ...(options.clearNets ? { clear_nets: true } : {}),
       ...(p.angle !== 0 ? { angle: p.angle } : {}),
@@ -698,7 +737,13 @@ export class PointerController implements Mover {
    * there was one. Without either the key is left to the rest of the app. */
   escape(): boolean {
     const boxing = this.mode.kind === 'box' && this.mode.dragging;
-    if (!boxing && !this.moving()) return false;
+    if (!boxing && !this.moving()) {
+      // Esc with nothing held ends Place Footprint. An open dialog or pick list takes it first.
+      const open = get(this.store.dialog) !== null || get(this.store.pickChoices) !== null;
+      if (!this.placing || open) return false;
+      this.placing = false;
+      return true;
+    }
     const abandoned = this.held?.abandoned;
     this.cancel();
     abandoned?.();

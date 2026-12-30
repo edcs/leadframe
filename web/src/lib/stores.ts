@@ -235,11 +235,16 @@ export interface Mover {
   /** KiCad's Paste: the items of the clipboard's text follow the pointer until a click puts
    * them on the board. `moving` holds meanwhile. False, saying why, for text it can't read. */
   startPaste(text: string, options: PasteOptions): boolean;
-  /** KiCad's Place Footprint: the library footprint follows the pointer, and each click places
-   * one, until Esc. `moving` holds meanwhile. False, saying why, for text it can't read. */
+  /** KiCad's Place Footprint tool, started with nothing held: a click on the board opens the
+   * chooser, and Esc ends it, as another tool starting does. `moving` doesn't hold. False while
+   * something is moving. */
+  placeTool(): boolean;
+  /** The library footprint follows the pointer until a click places it, which leaves the tool
+   * on with nothing held. Esc drops it. `moving` holds meanwhile. False, saying why, for text it
+   * can't read. */
   startPlacing(footprint: LibraryChoice): boolean;
-  /** Drops what is being pasted or placed, if anything is. */
-  endPaste(): void;
+  /** Ends the placing tool, and drops what is being pasted or placed. */
+  endPlacing(): void;
 }
 
 /** A library footprint picked in the chooser: its names, and its file's text. */
@@ -720,7 +725,7 @@ export class BoardStore {
     this.dialogMemory.boards++;
     this.closeDialog();
     this.closeChoices();
-    this.mover?.endPaste();
+    this.mover?.endPlacing();
     this.measure.leave();
     this.localRatsnest.leave();
     // The local origin is a point on the board left; its frame goes with it.

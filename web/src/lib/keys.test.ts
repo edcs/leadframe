@@ -42,7 +42,8 @@ function fakeMover(over: Partial<Mover>): Mover {
     pointer: () => null,
     startPaste: () => false,
     startPlacing: () => false,
-    endPaste() {},
+    placeTool: () => true,
+    endPlacing() {},
     ...over,
   };
 }

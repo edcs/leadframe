@@ -99,7 +99,8 @@ describe('turns and flips', () => {
       pointer: () => null,
       startPaste: () => false,
       startPlacing: () => false,
-      endPaste() {},
+      placeTool: () => true,
+      endPlacing() {},
     } satisfies Mover;
     for (const action of all) await action(store);
     expect(turns).toEqual(['turn false', 'turn true', 'flip']);
@@ -179,7 +180,8 @@ describe('duplicate', () => {
     pointer: () => null,
     startPaste: () => false,
     startPlacing: () => false,
-      endPaste() {},
+    placeTool: () => true,
+    endPlacing() {},
     ...over,
   });
 

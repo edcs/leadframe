@@ -44,6 +44,11 @@ const spotAt = (page: Page, across: number, down: number) =>
 /** Chooses R_0603 by its name, leaving it under the pointer. */
 async function chooseR0603(page: Page) {
   await page.keyboard.press('a');
+  await pickR0603(page);
+}
+
+/** Picks R_0603 in the chooser that is open. */
+async function pickR0603(page: Page) {
   await expect(search(page)).toBeFocused();
   await page.keyboard.type('R_0603');
   await expect(selectedRow(page)).toHaveAttribute('data-lib-id', 'Resistor_SMD:R_0603_1608Metric');
@@ -70,9 +75,11 @@ test.describe('with the project’s own libraries', () => {
     expect(first.angle).toBeCloseTo(90, 3);
     expect(first.layer).toBe('F.Cu');
 
-    // The same footprint is still under the pointer, as the library has it; F turns it over.
-    expect(await placing(page)).toBe(true);
+    // Nothing is held now: the next click opens the chooser, and F turns over what it gives.
+    expect(await placing(page)).toBe(false);
     const next = await spotAt(page, 0.6, 0.3);
+    await page.mouse.click(next.px, next.py);
+    await pickR0603(page);
     await page.mouse.move(next.px, next.py);
     await page.keyboard.press('f');
     await page.mouse.click(next.px, next.py);
@@ -86,9 +93,25 @@ test.describe('with the project’s own libraries', () => {
     await chooseR0603(page);
     const to = await spotAt(page, 0.3, 0.3);
     await page.mouse.move(to.px, to.py);
+    // The first Esc drops the footprint and leaves the tool on.
     await page.keyboard.press('Escape');
     expect(await placing(page)).toBe(false);
     await page.mouse.click(to.px, to.py);
+    await expect(search(page)).toBeFocused();
+    await expect(revText(page)).toHaveText('rev 0');
+
+    // Cancelling the chooser stays in the tool.
+    await page.keyboard.press('Escape');
+    await expect(chooser(page)).toBeHidden();
+    await page.mouse.click(to.px, to.py);
+    await expect(chooser(page)).toBeVisible();
+    await chooser(page).getByRole('button', { name: 'Cancel' }).click();
+    await expect(chooser(page)).toBeHidden();
+
+    // With nothing held, Esc ends it.
+    await page.keyboard.press('Escape');
+    await page.mouse.click(to.px, to.py);
+    await expect(chooser(page)).toBeHidden();
     await expect(revText(page)).toHaveText('rev 0');
     expect(await placed(page)).toEqual([]);
   });

@@ -990,23 +990,89 @@ describe('pasting', () => {
 });
 
 describe('placing a library footprint', () => {
-  it('places one at each click, turned and on the side shown, until Esc', async () => {
+  const choice = { library: 'L', name: 'F', sexpr: '(footprint)' };
+  const click = (x: number) => pointer.down({ x, y: 200, button: 0, space: false });
+  const sent = () => link.commands.map(({ board: _b, expected_revision: _r, ...c }) => c);
+  const chooserOpen = () => get(store.dialog)?.name === 'footprintChooser';
+  const place = () => {
     pointer.move({ x: 100, y: 200 });
-    expect(pointer.startPlacing({ library: 'L', name: 'F', sexpr: '(footprint)' })).toBe(true);
+    expect(pointer.placeTool()).toBe(true);
+    expect(pointer.startPlacing(choice)).toBe(true);
+  };
+
+  it('places at a click, turned and on the side shown, and the next click opens the chooser', async () => {
+    place();
     pointer.turn(false);
     pointer.flip();
-    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    click(100);
     await settle();
-    // The next one is as the library has it.
-    pointer.down({ x: 200, y: 200, button: 0, space: false });
-    await settle();
-    expect(link.commands.map(({ board: _b, expected_revision: _r, ...c }) => c)).toEqual([
+    expect(sent()).toEqual([
       { command: 'place_footprint', library: 'L', name: 'F', x: 10, y: 20, angle: 90, side: 'back' },
-      { command: 'place_footprint', library: 'L', name: 'F', x: 20, y: 20 },
     ]);
-    expect(pointer.moving()).toBe(true);
-    expect(pointer.escape()).toBe(true);
     expect(pointer.moving()).toBe(false);
     expect(viewer.calls).toContain('end_ghost');
+    expect(chooserOpen()).toBe(false);
+    click(200);
+    expect(chooserOpen()).toBe(true);
+    // Cancelling it leaves the tool on.
+    store.closeDialog();
+    click(200);
+    expect(chooserOpen()).toBe(true);
+    expect(sent()).toHaveLength(1);
+  });
+
+  it('drops the footprint at the first Esc and ends at the second', () => {
+    place();
+    expect(pointer.escape()).toBe(true);
+    expect(pointer.moving()).toBe(false);
+    click(100);
+    expect(chooserOpen()).toBe(true);
+    // The dialog's own Esc isn't the tool's.
+    expect(pointer.escape()).toBe(false);
+    store.closeDialog();
+    expect(pointer.escape()).toBe(true);
+    expect(pointer.escape()).toBe(false);
+    click(100);
+    expect(chooserOpen()).toBe(false);
+    expect(link.commands).toEqual([]);
+  });
+
+  it('drops the footprint at Ctrl+Z and stays on', () => {
+    place();
+    handleKey({ key: 'z', ctrlKey: true, preventDefault() {} } as KeyboardEvent, store);
+    expect(pointer.moving()).toBe(false);
+    expect(link.commands).toEqual([]);
+    click(100);
+    expect(chooserOpen()).toBe(true);
+  });
+
+  it.each([
+    ['the measure tool', () => store.measure.toggle()],
+    ['the local ratsnest tool', () => store.localRatsnest.toggle()],
+    ['opening another board', () => store.openBoard('c')],
+  ])('ends with %s', (_, start) => {
+    place();
+    start();
+    expect(pointer.moving()).toBe(false);
+    store.measure.leave();
+    store.localRatsnest.end();
+    click(100);
+    expect(chooserOpen()).toBe(false);
+  });
+
+  it('drops the footprint for the move tool and comes back after it', async () => {
+    place();
+    viewer.moveCandidates = {
+      items: [{ id: 'a', description: 'a', fill: false }],
+      more: [],
+    } as unknown as typeof viewer.moveCandidates;
+    pointer.startMoveTool();
+    expect(viewer.calls).toContain('end_ghost');
+    expect(pointer.moving()).toBe(true);
+    click(200);
+    await settle();
+    expect(sent().map((c) => c.command)).toEqual(['move_items']);
+    click(200);
+    expect(chooserOpen()).toBe(true);
   });
 });
