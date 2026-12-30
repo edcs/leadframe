@@ -51,6 +51,8 @@ export interface DialogMemory {
   /** Paste Special's "Clear net assignments", kept until the page reloads; KiCad's
    * `DIALOG_SHIM` keeps it in its settings across runs. */
   pasteClearNets: boolean;
+  /** The page Board Setup was closed on, which it opens on again, as KiCad's paged dialogs do. */
+  setupPage?: string;
   /** The `Library:Name` last chosen in the footprint chooser, which it opens on, as KiCad's
    * opens on the latest of its history. */
   lastFootprint?: string;

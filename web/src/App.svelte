@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
 
   import BoardCanvas from './components/BoardCanvas.svelte';
+  import BoardSetup from './components/BoardSetup.svelte';
   import FootprintChooser from './components/FootprintChooser.svelte';
   import DimensionProperties from './components/dialogs/DimensionProperties.svelte';
   import CopperZoneProperties from './components/dialogs/CopperZoneProperties.svelte';
@@ -239,7 +240,9 @@
 
 {#if store && dialog && $dialog}
   {#key $dialog.key}
-    {#if $dialog.name === 'moveExact'}
+    {#if $dialog.name === 'boardSetup'}
+      <BoardSetup {store} />
+    {:else if $dialog.name === 'moveExact'}
       <MoveExact {store} ids={$dialog.props.ids as string[]} />
     {:else if $dialog.name === 'pasteSpecial'}
       <PasteSpecial {store} text={$dialog.props.text as string} />

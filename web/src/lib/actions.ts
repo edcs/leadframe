@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/tools/edit_tool.cpp (MoveExact, makePositioningToolsMenu), pcbnew/tools/position_relative_tool.cpp (PositionRelative: what it takes), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::copyToClipboard and cutToClipboard), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::Paste), pcbnew/tools/edit_tool.cpp (Properties) and pcbnew/edit.cpp (PCB_EDIT_FRAME::OnEditItemRequest: the dialog of each kind), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/tools/edit_tool.cpp (MoveExact, makePositioningToolsMenu), pcbnew/tools/position_relative_tool.cpp (PositionRelative: what it takes), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::copyToClipboard and cutToClipboard), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::Paste), pcbnew/tools/edit_tool.cpp (Properties) and pcbnew/edit.cpp (PCB_EDIT_FRAME::OnEditItemRequest: the dialog of each kind), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::BoardSetup), pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
 // Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. A footprint's field or drawing named on its own is refused for Move, Rotate, Flip, Mirror and Distribute, and a pad for Distribute, where KiCad edits it inside its footprint; a pad is its footprint for the rest. There is no Override locks, so locks are treated as KiCad treats them with it off. Align refuses a group holding a locked item, as the server does, where KiCad moves the group. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. A footprint's pad, field or drawing on its own can't be copied, so it can't be cut either. Copy takes its origin from where the pointer last was over the board, and the selection's centre when it never was. Move Exactly, Position Relative To, Paste Special and Properties open only while nothing is moving. Properties opens for a footprint, a footprint's pad and field, a text, a text box, a dimension, a zone, and any number of tracks and vias together: every other kind has no dialog yet. A menu has no submenus, and the menus hold only the entries that work here. Place Footprints is named Add Footprint…
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The edit actions the keys and menus run, each a command on the selection or two, and the
@@ -372,8 +372,17 @@ function modifier(mac: boolean): string {
   return mac ? 'Cmd' : 'Ctrl';
 }
 
+export async function boardSetup(store: BoardStore): Promise<boolean> {
+  store.openDialog('boardSetup');
+  return true;
+}
+
 export function fileMenu(store: BoardStore, mac: boolean): MenuEntry[] {
-  return [entry('Save', () => store.save(false), `${modifier(mac)}+S`)];
+  return [
+    entry('Save', () => store.save(false), `${modifier(mac)}+S`),
+    'separator',
+    entry('Board Setup…', () => boardSetup(store), '', get(store.board) !== null && !store.mover?.moving()),
+  ];
 }
 
 export function editMenu(store: BoardStore, mac: boolean): MenuEntry[] {

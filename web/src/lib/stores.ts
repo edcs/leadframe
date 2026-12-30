@@ -1308,12 +1308,14 @@ export class BoardStore {
   /** The dialog's OK: sends its command, and closes the dialog unless it fails. `ids` are
    * the items the command names, for the message to call by their titles. It expects the
    * revision the user has seen, or for a dialog that holds what it read, the one its `edit`
-   * started from (moved past this client's own edits since). */
+   * started from (moved past this client's own edits since). `explain` may word a refusal
+   * itself, and `stale` says what to show once the page has caught up with a newer board. */
   async submitDialog(
     fields: Fields,
     ids: string[],
     edit?: EditStart,
-    stale?: () => string,
+    stale?: () => string | Promise<string>,
+    explain?: (error: unknown) => string | null,
   ): Promise<boolean> {
     const open = get(this.dialog);
     if (!open || open.busy) return false;
@@ -1327,7 +1329,9 @@ export class BoardStore {
       const behind = edit && stale && still() ? await this.outdated(e, edit) : null;
       // Cancelled while the page caught up, there is no dialog to move to the newer board.
       const error =
-        behind === 'caught up' && still() ? stale!() : (behind ?? this.refusal(e, ids).text);
+        behind === 'caught up' && still()
+          ? await stale!()
+          : (behind ?? explain?.(e) ?? this.refusal(e, ids).text);
       if (still()) this.dialog.update((d) => d && { ...d, error, busy: false });
       // Cancelled meanwhile: the refusal is still worth saying.
       else this.fail(e, ids);
