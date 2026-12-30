@@ -140,7 +140,7 @@ async function zoomTo(page, reference) {
 
 /** Times the lines during a drag of a part with ground pads, then abandons the drag. */
 async function checkLines(page) {
-  await page.keyboard.press('f');
+  await page.keyboard.press('Home');
   await page.waitForTimeout(300);
   const target = await page.evaluate((wanted) => {
     const viewer = window.__leadframe.viewer;
@@ -225,7 +225,7 @@ async function checkLines(page) {
     delete viewer.render;
     delete viewer.preview_items;
   });
-  await page.keyboard.press('f');
+  await page.keyboard.press('Home');
   await page.waitForTimeout(300);
   const q = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))];
   const stat = (a) => ({ median: q(a, 0.5), p95: q(a, 0.95), samples: a.length });

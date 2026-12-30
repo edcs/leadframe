@@ -72,6 +72,8 @@ interface Moving {
   /** Picked from under the pointer with nothing selected: it is selected only while it moves,
    * as KiCad's hover selection is. */
   hover: boolean;
+  /** Runs when the user gives the move up. */
+  abandoned?: () => void;
   /** Where the board has the lone selected footprint, read once: the list of footprints is
    * too big to read on every pointer move. */
   mark?: { id: string; x: number; y: number };
@@ -186,7 +188,7 @@ export class PointerController implements Mover {
   /** KiCad's Move: the selection follows the pointer from the anchor of it nearest the
    * pointer, until a click drops it. With nothing selected it takes what is under the pointer,
    * asking where a click would; with nothing there, or a button held, it does nothing. */
-  startMoveTool(): void {
+  startMoveTool(abandoned?: () => void): void {
     if (!this.free()) return;
     const at = this.store.hoverAt ?? this.last;
     if (!at) return;
@@ -198,7 +200,10 @@ export class PointerController implements Mover {
     this.store.localRatsnest.end();
     const revision = this.store.pressRevision();
     if (!found) {
-      if (this.pickUp(ids, at, revision)) this.follow(at);
+      if (this.pickUp(ids, at, revision)) {
+        this.held!.abandoned = abandoned;
+        this.follow(at);
+      }
     } else if (found.items.length === 1) this.moveHovered(found.items[0].id, at, revision);
     else this.store.offerChoices(found, at, 'replace', (id) => this.moveHovered(id, at, revision));
   }
@@ -247,7 +252,7 @@ export class PointerController implements Mover {
 
   private selectDragged(item: HitSummary): void {
     if (!get(this.store.selection).includes(item.id)) {
-      this.store.select([item.id], 'replace', item.from ?? null);
+      this.store.select([item.id]);
     }
   }
 
@@ -469,7 +474,7 @@ export class PointerController implements Mover {
       more = [];
     }
     if (items.length > 1) this.store.offerChoices({ items, more }, at, mode);
-    else if (items.length === 1) this.store.select([items[0].id], mode, items[0].from ?? null);
+    else if (items.length === 1) this.store.select([items[0].id], mode);
     // A click on nothing with a modifier leaves the selection.
     else if (mode === 'replace') this.store.select([]);
   }
@@ -486,7 +491,9 @@ export class PointerController implements Mover {
   escape(): boolean {
     const boxing = this.mode.kind === 'box' && this.mode.dragging;
     if (!boxing && !this.held) return false;
+    const abandoned = this.held?.abandoned;
     this.cancel();
+    abandoned?.();
     return true;
   }
 

@@ -697,6 +697,22 @@ pub fn snap(replica: &Replica, px: f64, py: f64, radius_px: f64) -> Result<Optio
     Ok(Some(json!({"x": at.x, "y": at.y, "id": id.to_string()})))
 }
 
+/// The items a group or generator holds itself, as IDs, those the board has; none for any
+/// other item. The server's `delete_items` removes a group alone, so the browser names the
+/// members with it, as KiCad's Delete takes them.
+pub fn group_members(replica: &Replica, id: &str) -> Result<Vec<String>, String> {
+    let board = replica.board();
+    let key = resolve(board, id)?;
+    Ok(match board.item(&key) {
+        Some(item @ (BoardItem::Group(_) | BoardItem::Generator(_))) => Board::member_uuids(item)
+            .into_iter()
+            .filter(|member| board.item(member).is_some())
+            .map(|member| member.to_string())
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
 /// IDs from a JSON array of UUIDs or footprint references.
 pub(crate) fn ids_of(board: &Board, json: &str) -> Result<Vec<ItemId>, String> {
     let names: Vec<String> =

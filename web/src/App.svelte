@@ -4,10 +4,12 @@
   import BoardCanvas from './components/BoardCanvas.svelte';
   import ItemBrowser from './components/ItemBrowser.svelte';
   import LayerList from './components/LayerList.svelte';
+  import MenuBar from './components/MenuBar.svelte';
   import ViewOptions from './components/ViewOptions.svelte';
   import Properties from './components/Properties.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import init, { Viewer } from './lib/wasm/lf_wasm.js';
+  import { isMac } from './lib/selection';
   import { BoardStore, type ViewerLike } from './lib/stores';
   import type { Envelope } from './lib/api';
   import { LiveConnection } from './lib/ws';
@@ -137,6 +139,7 @@
   <header>
     <span class="mark" aria-hidden="true"></span>
     <strong>Leadframe</strong>
+    {#if store}<MenuBar {store} />{/if}
     {#if store && boards.length > 1}
       <select
         aria-label="Board"
@@ -150,7 +153,7 @@
     {#if store}
       <button class="quiet" onclick={() => store?.undo()} title="Undo">Undo <kbd>Ctrl Z</kbd></button>
       <button class="quiet" onclick={() => store?.redo()} title="Redo">Redo <kbd>Shift Ctrl Z</kbd></button>
-      <button class="quiet" onclick={() => store?.fit()} title="Fit the board">Fit <kbd>F</kbd></button>
+      <button class="quiet" onclick={() => store?.fit()} title="Fit the board">Fit <kbd>{isMac() ? 'Cmd 0' : 'Home'}</kbd></button>
       <button onclick={() => store?.save(false)} title="Save the board file">Save <kbd>Ctrl S</kbd></button>
     {/if}
     <button class="quiet" onclick={toggleTheme} aria-label="Switch to {theme === 'dark' ? 'light' : 'dark'} theme">

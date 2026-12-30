@@ -1,11 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { get } from 'svelte/store';
 
+  import { contextMenu, type MenuEntry } from '../lib/actions';
   import { PointerController } from '../lib/drag';
   import { FrameLoop } from '../lib/frameloop';
   import { handleKey, handleKeyUp } from '../lib/keys';
   import { watchPixelRatio } from '../lib/pixelratio';
   import { isMac, selectMode } from '../lib/selection';
+  import ContextMenu from './ContextMenu.svelte';
   import MeasureOverlay from './MeasureOverlay.svelte';
   import PickList from './PickList.svelte';
   import SelectionBox from './SelectionBox.svelte';
@@ -30,6 +33,8 @@
   let space = $state(false);
   let panning = $state(false);
   let dpr = $state(1);
+  /** The context menu, while it is open. */
+  let menu = $state<{ entries: MenuEntry[]; x: number; y: number } | null>(null);
 
   const redraw = $derived(store ? store.redraw : null);
   const measuring = $derived(store ? store.measure.active : null);
@@ -42,9 +47,33 @@
     return () => made?.dispose();
   });
 
-  function local(e: PointerEvent | WheelEvent) {
+  function local(e: MouseEvent) {
     const r = canvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) * dpr, y: (e.clientY - r.top) * dpr };
+  }
+
+  /** KiCad's right click: the menu acts on the selection, or with nothing selected on what
+   * is under the pointer, asking which where a click would. */
+  function oncontextmenu(e: MouseEvent) {
+    e.preventDefault();
+    if (!pointer || !store || !viewer || pointer.moving()) return;
+    const s = store;
+    const show = () => {
+      menu = { entries: contextMenu(s, isMac()), x: e.clientX, y: e.clientY };
+    };
+    if (get(s.selection).length === 0) {
+      const at = local(e);
+      const found = viewer.selection_candidates(at.x, at.y);
+      if (found.items.length > 1) {
+        s.offerChoices(found, at, 'replace', (id) => {
+          s.select([id]);
+          show();
+        });
+        return;
+      }
+      if (found.items.length === 1) s.select([found.items[0].id]);
+    }
+    show();
   }
 
   function onpointerdown(e: PointerEvent) {
@@ -181,7 +210,7 @@
   <div
     class="surface"
     role="img"
-    aria-label="Board view. Click an item to select it, with Shift to add, Ctrl to toggle or Ctrl+Shift to remove; drag from empty board to select with a box; drag an item or the selection to move it, or press M and click where it goes; R turns and F flips what is being moved. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
+    aria-label="Board view. Click an item to select it, with Shift to add, Ctrl to toggle or Ctrl+Shift to remove; drag from empty board to select with a box; drag an item or the selection to move it, or press M and click where it goes; R turns and F flips the selection, or what is being moved; a right click opens the edit menu; Home fits the board. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
   >
     <canvas
       bind:this={canvas}
@@ -191,7 +220,7 @@
       {onpointercancel}
       {onpointerleave}
       {onwheel}
-      oncontextmenu={(e) => e.preventDefault()}
+      {oncontextmenu}
     ></canvas>
   </div>
   {#if store && viewer}
@@ -199,6 +228,9 @@
     <SelectionBox {store} {viewer} {width} {height} {dpr} />
     <PickList {store} {dpr} {width} {height} />
     <MeasureOverlay {store} {viewer} {width} {height} {dpr} />
+  {/if}
+  {#if menu}
+    <ContextMenu {...menu} label="Board" onclose={() => (menu = null)} />
   {/if}
 </div>
 

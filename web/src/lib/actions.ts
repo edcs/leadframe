@@ -1,0 +1,328 @@
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
+// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. Rotate, Flip, Mirror and Distribute take a footprint's field or drawing as its footprint. There is no Override locks: a locked item refuses the action, Duplicate included, which KiCad allows on a locked item, and Align too, where KiCad lines the others up with the locked one. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. A menu has no submenus, and the menus hold only the entries that work here.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The edit actions the keys and menus run, each one command on the selection, and the menus'
+// entries.
+import { get } from 'svelte/store';
+
+import { footprintOf } from './selection';
+import type { BoardStore } from './stores';
+
+export type Action = (store: BoardStore) => Promise<boolean>;
+
+/** The selected items, or none while a move holds them. */
+function selected(store: BoardStore): string[] {
+  return store.mover?.moving() ? [] : get(store.selection);
+}
+
+/** As `selected`, with a footprint's child given as its footprint. */
+function targets(store: BoardStore): string[] {
+  return store.mover?.moving() ? [] : store.moveTargets();
+}
+
+function rotate(clockwise: boolean): Action {
+  return async (store) => {
+    if (store.mover?.moving()) {
+      store.mover.turn(clockwise);
+      return true;
+    }
+    const ids = targets(store);
+    if (ids.length === 0) return false;
+    // Seen from the back, KiCad turns the other way, so it turns that way on screen.
+    const angle = clockwise !== store.viewer.view_options().from_back ? -90 : 90;
+    return (await store.edit({ command: 'rotate_items', ids, angle })) !== null;
+  };
+}
+
+export const rotateCcw = rotate(false);
+export const rotateCw = rotate(true);
+
+export const flip: Action = async (store) => {
+  if (store.mover?.moving()) {
+    store.mover.flip();
+    return true;
+  }
+  const ids = targets(store);
+  if (ids.length === 0) return false;
+  return (await store.edit({ command: 'flip_items', ids })) !== null;
+};
+
+function mirror(direction: 'horizontal' | 'vertical'): Action {
+  return async (store) => {
+    const ids = targets(store);
+    if (ids.length === 0) return false;
+    const result = await store.edit({ command: 'mirror_items', ids, direction });
+    if (result === null) return false;
+    const skipped = (result.skipped as string[] | undefined) ?? [];
+    if (skipped.some((id) => kindOf(store, id) === 'footprint')) {
+      store.say('Footprints can’t be mirrored. Use Flip to move them to the other side of the board.');
+    } else if (skipped.length > 0) {
+      store.say('Items that can’t be mirrored were skipped.');
+    }
+    return true;
+  };
+}
+
+export const mirrorH = mirror('horizontal');
+export const mirrorV = mirror('vertical');
+
+function kindOf(store: BoardStore, id: string): string | null {
+  try {
+    return store.viewer.describe(id, '').kind;
+  } catch {
+    return null;
+  }
+}
+
+/** The items, each group after what it holds, as KiCad's Delete takes a group's members. */
+function withMembers(store: BoardStore, ids: string[]): string[] {
+  const out = new Set<string>();
+  const add = (id: string) => {
+    for (const member of store.viewer.group_members(id)) add(member);
+    out.add(id);
+  };
+  ids.forEach(add);
+  return [...out];
+}
+
+export const deleteSelection: Action = async (store) => {
+  const ids = selected(store);
+  if (ids.length === 0) return false;
+  // KiCad's Delete only selects the footprint of a selected pad; the next one deletes it.
+  const owners = ids.map((id) =>
+    kindOf(store, id) === 'pad' ? (footprintOf(store.viewer, id) ?? id) : id,
+  );
+  if (owners.some((id) => !ids.includes(id))) {
+    store.select([...new Set(owners)]);
+    return false;
+  }
+  return (await store.edit({ command: 'delete_items', ids: withMembers(store, ids) })) !== null;
+};
+
+/** KiCad's Duplicate: the copies are selected and follow the pointer, and abandoning that
+ * takes them back. */
+export const duplicate: Action = async (store) => {
+  const ids = selected(store);
+  if (ids.length === 0) return false;
+  const result = await store.edit({ command: 'duplicate_items', ids });
+  if (result === null) return false;
+  await store.settled();
+  const added = result.added as string[];
+  store.select(added);
+  // Copies the replica doesn't have yet aren't selected, and there is nothing to move.
+  const shown = get(store.selection);
+  if (added.every((id) => shown.includes(id))) {
+    store.mover?.startMoveTool(() => void store.undoAt(result.revision as number));
+  }
+  return true;
+};
+
+/** In the board editor KiCad numbers no pads, so this is Duplicate. */
+export const duplicateIncrement: Action = duplicate;
+
+export const toggleLock: Action = async (store) => {
+  // KiCad locks no pad on its own.
+  const ids = selected(store).filter((id) => kindOf(store, id) !== 'pad');
+  if (ids.length === 0) return false;
+  // As `modifyLockSelected`: one locked item makes it unlock them all.
+  const locked = ids.some((id) =>
+    store.viewer.describe(id, '').properties?.some((p) => p.name === 'Locked' && p.value === 'true'),
+  );
+  const properties = { Locked: !locked };
+  return (await store.edit({ command: 'set_properties', ids, properties })) !== null;
+};
+
+export const group: Action = async (store) => {
+  const ids = targets(store);
+  if (ids.length < 2) return false;
+  const result = await store.edit({ command: 'group_items', ids });
+  if (result === null) return false;
+  await store.settled();
+  store.select([result.group as string]);
+  return true;
+};
+
+export const ungroup: Action = async (store) => {
+  const ids = selected(store).filter((id) => kindOf(store, id) === 'group');
+  if (ids.length === 0) return false;
+  const members = ids.flatMap((id) => store.viewer.group_members(id));
+  if ((await store.edit({ command: 'ungroup', ids })) === null) return false;
+  await store.settled();
+  store.select(members);
+  return true;
+};
+
+export type Alignment = 'left' | 'center_x' | 'right' | 'top' | 'center_y' | 'bottom';
+
+export function align(to: Alignment): Action {
+  return async (store) => {
+    const ids = selected(store);
+    if (ids.length < 2) return false;
+    // The server lines the others up with a locked item rather than refuse it.
+    const locked = store.moveTargets().find((id) => store.viewer.holds_locked(JSON.stringify([id])));
+    if (locked !== undefined) {
+      store.say(`${store.titleOf(locked)} is locked, so the selection can’t be aligned; unlock it first.`);
+      return false;
+    }
+    return (await store.edit({ command: 'align_items', ids, to })) !== null;
+  };
+}
+
+export type Distribution =
+  | 'horizontal_centers'
+  | 'horizontal_gaps'
+  | 'vertical_centers'
+  | 'vertical_gaps';
+
+export function distribute(by: Distribution): Action {
+  return async (store) => {
+    const ids = targets(store);
+    if (ids.length < 3) return false;
+    return (await store.edit({ command: 'distribute_items', ids, by })) !== null;
+  };
+}
+
+export const swap: Action = async (store) => {
+  const ids = selected(store);
+  if (ids.length < 2) return false;
+  return (await store.edit({ command: 'swap_positions', ids })) !== null;
+};
+
+export const selectAll: Action = async (store) => {
+  // Further than a board reaches; the box takes what a click could.
+  const far = 2000;
+  store.select(store.viewer.items_in_box(-far, -far, far, far, false));
+  return true;
+};
+
+export const unselectAll: Action = async (store) => {
+  store.select([]);
+  return true;
+};
+
+/** KiCad's Properties dialog (`E`): none yet. */
+export const properties: Action = async () => false;
+
+/** KiCad's Place Footprints (`A`): none yet. */
+export const placeFootprint: Action = async () => false;
+
+export interface MenuItem {
+  label: string;
+  /** The key that does the same, as the menu shows it. */
+  key?: string;
+  enabled: boolean;
+  /** Set for an entry that switches something, and whether it is on. */
+  checked?: boolean;
+  run: () => unknown;
+}
+
+export type MenuEntry = MenuItem | 'separator';
+
+function entry(label: string, run: () => unknown, key?: string, enabled = true): MenuItem {
+  return { label, key, enabled, run };
+}
+
+/** The modifier's name: Cmd on a Mac. */
+function modifier(mac: boolean): string {
+  return mac ? 'Cmd' : 'Ctrl';
+}
+
+export function fileMenu(store: BoardStore, mac: boolean): MenuEntry[] {
+  return [entry('Save', () => store.save(false), `${modifier(mac)}+S`)];
+}
+
+export function editMenu(store: BoardStore, mac: boolean): MenuEntry[] {
+  const mod = modifier(mac);
+  const some = get(store.selection).length > 0;
+  return [
+    entry('Undo', () => store.undo(), `${mod}+Z`),
+    entry('Redo', () => store.redo(), `${mod}+Shift+Z`),
+    'separator',
+    entry('Delete', () => deleteSelection(store), 'Del', some),
+    entry('Duplicate', () => duplicate(store), `${mod}+D`, some),
+    'separator',
+    entry('Select All', () => selectAll(store), `${mod}+A`),
+    entry('Unselect All', () => unselectAll(store), `${mod}+Shift+A`, some),
+    'separator',
+    entry('Properties…', () => properties(store), 'E', false),
+  ];
+}
+
+export function viewMenu(store: BoardStore, mac: boolean): MenuEntry[] {
+  const options = get(store.viewOptions);
+  const toggle = (label: string, key: 'fromBack' | 'padNumbers' | 'ratsnestCurved') => ({
+    ...entry(label, () => store.setViewOptions({ [key]: !options[key] })),
+    checked: options[key],
+  });
+  return [
+    entry('Zoom to Fit', () => store.fit(), mac ? 'Cmd+0' : 'Home'),
+    'separator',
+    toggle('Flip Board View', 'fromBack'),
+    toggle('Show Pad Numbers', 'padNumbers'),
+    toggle('Curved Ratsnest Lines', 'ratsnestCurved'),
+    entry('Inactive Layer View Mode', () => store.cycleHighContrast(), 'H'),
+    {
+      ...entry('Local Ratsnest', () => store.localRatsnest.toggle()),
+      checked: get(store.localRatsnest.active),
+    },
+  ];
+}
+
+/** The board's context menu: as KiCad's, only what applies to the selection. */
+export function contextMenu(store: BoardStore, mac: boolean): MenuEntry[] {
+  const mod = modifier(mac);
+  const ids = get(store.selection);
+  const kinds = ids.map((id) => kindOf(store, id));
+  const some = ids.length > 0;
+  const two = ids.length > 1;
+  const three = ids.length > 2;
+  const mirrorable = kinds.some((kind) => kind !== 'pad');
+  const action = (label: string, run: Action, enabled: boolean, key?: string) =>
+    entry(label, () => run(store), key, enabled);
+  return tidy([
+    action('Select All', selectAll, true, `${mod}+A`),
+    action('Unselect All', unselectAll, some, `${mod}+Shift+A`),
+    'separator',
+    entry('Move', () => store.mover?.startMoveTool(), 'M', some),
+    action('Change Side / Flip', flip, some, 'F'),
+    action('Swap', swap, two, mac ? 'Option+S' : 'Alt+S'),
+    'separator',
+    action('Group', group, two),
+    action('Ungroup', ungroup, kinds.includes('group')),
+    action('Toggle Lock', toggleLock, kinds.some((kind) => kind !== 'pad'), 'L'),
+    'separator',
+    action('Rotate Counterclockwise', rotateCcw, some, 'R'),
+    action('Rotate Clockwise', rotateCw, some, 'Shift+R'),
+    action('Mirror Horizontally', mirrorH, mirrorable),
+    action('Mirror Vertically', mirrorV, mirrorable),
+    'separator',
+    action('Align to Left', align('left'), two),
+    action('Align to Horizontal Center', align('center_x'), two),
+    action('Align to Right', align('right'), two),
+    action('Align to Top', align('top'), two),
+    action('Align to Vertical Center', align('center_y'), two),
+    action('Align to Bottom', align('bottom'), two),
+    'separator',
+    action('Distribute Horizontally by Centers', distribute('horizontal_centers'), three),
+    action('Distribute Horizontally with Even Gaps', distribute('horizontal_gaps'), three),
+    action('Distribute Vertically by Centers', distribute('vertical_centers'), three),
+    action('Distribute Vertically with Even Gaps', distribute('vertical_gaps'), three),
+    'separator',
+    action('Duplicate', duplicate, some, `${mod}+D`),
+    action('Delete', deleteSelection, some, 'Del'),
+    'separator',
+    action('Properties…', properties, false, 'E'),
+  ]);
+}
+
+/** The entries that apply, with a separator only between two of them. */
+function tidy(entries: MenuEntry[]): MenuEntry[] {
+  const out: MenuEntry[] = [];
+  for (const e of entries) {
+    if (e === 'separator') {
+      if (out.length > 0 && out.at(-1) !== 'separator') out.push(e);
+    } else if (e.enabled) out.push(e);
+  }
+  if (out.at(-1) === 'separator') out.pop();
+  return out;
+}

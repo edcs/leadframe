@@ -158,6 +158,8 @@ export interface ViewerLike {
   move_candidates(px: number, py: number): Candidates;
   /** Whether a move of the items is refused because of a lock. */
   holds_locked(idsJson: string): boolean;
+  /** The items a group holds itself; none for anything else. */
+  group_members(id: string): string[];
   end_preview(): void;
   pan(dx: number, dy: number): void;
   zoom_at(px: number, py: number, factor: number): void;
@@ -175,8 +177,9 @@ export type Turn =
 
 /** What the pointer offers the keys: KiCad's move tool. */
 export interface Mover {
-  /** KiCad's Move (`M`): the selection follows the pointer until a click drops it. */
-  startMoveTool(): void;
+  /** KiCad's Move (`M`): the selection follows the pointer until a click drops it.
+   * `abandoned` runs when the user gives the move up. */
+  startMoveTool(abandoned?: () => void): void;
   /** Whether items are being moved, by a drag or the move tool. */
   moving(): boolean;
   /** Turns what is being moved 90 degrees about the point it was picked up by. */
@@ -251,13 +254,6 @@ export function originLabel(origin: Origin | null): string {
   return origin.kind;
 }
 
-/** An angle folded into (-180, 180], the range the server stores. */
-export function normaliseAngle(degrees: number): number {
-  let a = ((degrees % 360) + 360) % 360;
-  if (a > 180) a -= 360;
-  return a;
-}
-
 /** Whether the server's name for a board is the one asked for: the same, or the same file
  * named from the project directory (`./a.kicad_pcb`) or by an absolute path. */
 export function sameBoard(requested: string | null, served: string): boolean {
@@ -279,7 +275,7 @@ function ratsnestJson(o: Partial<ViewOptions>): Record<string, unknown> {
 }
 
 /** A command's own fields; the store adds the board and the revision. */
-type Fields = { command: Command['command'] } & Record<string, unknown>;
+export type Fields = { command: Command['command'] } & Record<string, unknown>;
 
 export class BoardStore {
   readonly revision = writable(0);
@@ -360,7 +356,8 @@ export class BoardStore {
   /** Bumped whenever the picture changes, so overlays redraw. */
   readonly redraw = writable(0);
 
-  private readonly viewer: ViewerLike;
+  /** The board's replica and renderer. */
+  readonly viewer: ViewerLike;
   private readonly link: Link;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   /** True from asking for a board until its snapshot arrives. */
@@ -377,10 +374,6 @@ export class BoardStore {
   private pressed: number | null = null;
   /** The revisions drops are walking `own` from now, each with how many walks. */
   private walking = new Map<number, number>();
-  /** The last turn this client asked for on the board shown now: the footprint, the angle it
-   * asked for and the revision its result announced. Until that revision's change set is
-   * shown, the next turn of the same footprint builds on this angle, not the one shown. */
-  private turned: { id: string; angle: number; revision: number } | null = null;
   /** Bumped when a snapshot or a board switch resets `announced`; results sent before it are stale. */
   private generation = 0;
   /** The board last asked for, as it was asked for. */
@@ -398,9 +391,6 @@ export class BoardStore {
   private spaceUndo: { previous: Point | null } | null = null;
   /** Shift is held. */
   private shift = false;
-  /** For each selected group, the item the click landed on, such as a grouped footprint: what
-   * `R` turns. */
-  private readonly groupFrom = new Map<string, string>();
   /** What the modifiers of the click that opened the pick list do with the choice. */
   private pickMode: SelectMode = 'replace';
   /** What the choice does instead of being selected. */
@@ -532,7 +522,6 @@ export class BoardStore {
     this.announced = frame.revision;
     this.own.clear();
     this.pressed = null;
-    this.turned = null;
     this.generation++;
     this.conflict.set(false);
     // A reload can drop nets: those hidden, open or highlighted go with them.
@@ -616,7 +605,6 @@ export class BoardStore {
     this.announced = 0;
     this.own.clear();
     this.pressed = null;
-    this.turned = null;
     this.generation++;
     this.revision.set(0);
     this.board.set(name);
@@ -636,7 +624,6 @@ export class BoardStore {
     this.openNet.set(null);
     this.onlyUnconnected.set(false);
     this.selection.set([]);
-    this.groupFrom.clear();
     this.selectionSummary.set(null);
     this.selectionBox.set(null);
     this.detail.set(null);
@@ -655,11 +642,8 @@ export class BoardStore {
 
   // Selection and the view.
 
-  /** Changes the selection by `ids`, as the mode says; items the board lacks are left out.
-   * `from` is the item a group, the one ID given, was selected through. */
-  select(ids: string[], mode: SelectMode = 'replace', from: string | null = null): void {
-    if (mode === 'replace') this.groupFrom.clear();
-    if (from !== null && ids.length === 1) this.groupFrom.set(ids[0], from);
+  /** Changes the selection by `ids`, as the mode says; items the board lacks are left out. */
+  select(ids: string[], mode: SelectMode = 'replace'): void {
     this.setSelection(applySelection(get(this.selection), ids, mode));
   }
 
@@ -1090,11 +1074,10 @@ export class BoardStore {
 
   /** Selects an entry of the pick list, or gives it to what asked, and closes the list. */
   choose(id: string): void {
-    const entry = (get(this.pickChoices) ?? []).find((c) => c.id === id);
     const then = this.pickThen;
     this.closeChoices();
     if (then) then(id);
-    else this.select([id], this.pickMode, entry?.from ?? null);
+    else this.select([id], this.pickMode);
   }
 
   /** Closes the pick list, leaving the selection as it was. */
@@ -1354,50 +1337,46 @@ export class BoardStore {
     return this.attempt(() => this.send({ command: 'redo' }, false));
   }
 
-  /** Turns the selected footprint, or the footprint of the selected pad or other child, 90
-   * degrees counter-clockwise, as an absolute angle. Of several selected items, the first:
-   * the command turns one footprint. A selection that holds a locked item turns nothing and
-   * says why, as KiCad's Rotate does (`EDIT_TOOL::Rotate` filters locked items once pads have
-   * gone to their footprints); the server's `rotate_footprint` doesn't check locks. */
-  async rotateSelected(): Promise<boolean> {
-    const [selected] = get(this.selection);
-    const id =
-      selected === undefined ? null : footprintOf(this.viewer, this.groupFrom.get(selected) ?? selected);
-    if (selected === undefined) return false;
+  /** Sends an edit of the board, on the revision the user has seen, after any edit before it.
+   * Null, with the reason shown, when it is refused. */
+  async edit(fields: Fields): Promise<Record<string, unknown> | null> {
     try {
-      if (this.viewer.holds_locked(JSON.stringify(this.moveTargets()))) {
-        this.say(LOCKED);
-        return false;
-      }
+      return ((await this.send(fields, true)) ?? {}) as Record<string, unknown>;
     } catch (e) {
-      // An item went away with the selection still naming it.
-      console.error('Rotate failed:', e);
-      return false;
+      this.fail(this.named(e, fields));
+      return null;
     }
-    if (id === null) return false;
-    const generation = this.generation;
-    return this.attempt(() =>
-      this.serial(async () => {
-        // The angle is read once the previous change has landed, so two quick presses add up.
-        // If that change is slow to come, the turn builds on the angle the previous turn asked
-        // for, so no press is lost.
-        await this.settle();
-        const fp = this.viewer.footprints().find((f) => f.id === id);
-        if (!fp) return;
-        const last = this.turned;
-        const from = last && last.id === fp.id && get(this.revision) < last.revision ? last.angle : fp.angle;
-        const angle = normaliseAngle(from + 90);
-        const result = await this.transmit(
-          { command: 'rotate_footprint', id: fp.id, angle },
-          this.expectedRevision(),
-          generation,
-        );
-        const revision = (result as { revision?: unknown } | null)?.revision;
-        if (typeof revision === 'number' && generation === this.generation) {
-          this.turned = { id: fp.id, angle, revision };
-        }
-      }),
-    );
+  }
+
+  /** Waits, for a short time, for the board to show what the edits so far changed. */
+  settled(): Promise<void> {
+    return this.settle();
+  }
+
+  /** Undoes, if the board is still at `revision`: takes back the edit that made it. */
+  undoAt(revision: number): Promise<boolean> {
+    return this.attempt(() => this.send({ command: 'undo' }, true, revision));
+  }
+
+  /** What an item is called, such as `Footprint U1`; its ID once it is gone. */
+  titleOf(id: string): string {
+    try {
+      return itemTitle(this.viewer.describe(id, ''), this.viewer.footprints());
+    } catch {
+      return id;
+    }
+  }
+
+  /** A refusal with each item the edit named by ID given by its title. */
+  private named(error: unknown, fields: Fields): unknown {
+    if (!(error instanceof CommandError)) return error;
+    let { message } = error.error;
+    for (const id of (fields.ids as string[] | undefined) ?? []) {
+      // Whole words only: an ID is never part of one.
+      const whole = new RegExp(`(?<![\\w-])${id}(?![\\w-])`, 'g');
+      if (whole.test(message)) message = message.replace(whole, this.titleOf(id));
+    }
+    return new CommandError({ ...error.error, message });
   }
 
   async save(force: boolean): Promise<boolean> {

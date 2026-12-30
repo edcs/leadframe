@@ -57,7 +57,7 @@ try {
     // Picks, at the fitted view, where each pixel covers the most items: what a click selects
     // (`selection_candidates`) and the items under the pointer (`hits`), on a grid of points
     // across the canvas. The press of a drag makes both calls.
-    await page.keyboard.press('f');
+    await page.keyboard.press('Home');
     await page.waitForTimeout(300);
     const picks = await page.evaluate(() => {
       const q = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))];
@@ -145,7 +145,7 @@ try {
   const DRAG_UPDATES = 48;
   const DRAG_FRAME_MS = 10;
   const DRAG_OVER_BASELINE_MS = 1;
-  await page.keyboard.press('f');
+  await page.keyboard.press('Home');
   await page.waitForTimeout(300);
   await page.evaluate(() => {
     const viewer = window.__leadframe.viewer;

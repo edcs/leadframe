@@ -1,7 +1,10 @@
+// Ported from KiCad: pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the default hotkeys) @ 97647cd
+// Deliberate differences: Cmd+0 fits only with Cmd, as Ctrl+0 is the browser's zoom reset. Redo has no Ctrl+Y.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keyboard shortcuts.
 import { get } from 'svelte/store';
 
+import * as actions from './actions';
 import type { BoardStore } from './stores';
 
 export interface KeyLike {
@@ -10,6 +13,10 @@ export interface KeyLike {
   metaKey: boolean;
   shiftKey: boolean;
   altKey?: boolean;
+  /** The physical key, for Alt combinations a Mac types another character for. */
+  code?: string;
+  /** Something nearer the key has taken it. */
+  defaultPrevented?: boolean;
   /** True for the presses a held key repeats. */
   repeat?: boolean;
   /** The element the key went to (an `EventTarget` in the browser). */
@@ -34,6 +41,18 @@ function typing(raw: unknown): boolean {
 function spaceIsTheElements(raw: unknown): boolean {
   const tag = ((raw as { tagName?: string } | null)?.tagName ?? '').toUpperCase();
   return typing(raw) || tag === 'BUTTON' || tag === 'INPUT';
+}
+
+/** The action a plain key runs. Shift+R is the only one Shift changes. */
+function plainAction(key: string, shift: boolean): actions.Action | null {
+  if (key === 'r') return shift ? actions.rotateCw : actions.rotateCcw;
+  if (key === 'delete' || key === 'backspace') return shift ? null : actions.deleteSelection;
+  if (shift) return null;
+  if (key === 'f') return actions.flip;
+  if (key === 'l') return actions.toggleLock;
+  if (key === 'e') return actions.properties;
+  if (key === 'a') return actions.placeFootprint;
+  return null;
 }
 
 /** Runs the shortcut for a key press. True when it was one. */
@@ -74,33 +93,55 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     void (e.shiftKey ? store.redo() : store.undo());
     return true;
   }
-  if (mod) return false;
-  // KiCad's Move, and its Rotate (Shift for clockwise) and Flip while something is moving.
-  if (key === 'm' && !e.shiftKey && !(e.altKey ?? false)) {
+  const alt = e.altKey ?? false;
+  if (mod) {
+    if (alt) return false;
+    if (key === 'd') {
+      e.preventDefault();
+      if (!e.repeat) void (e.shiftKey ? actions.duplicateIncrement : actions.duplicate)(store);
+      return true;
+    }
+    if (key === 'a') {
+      e.preventDefault();
+      void (e.shiftKey ? actions.unselectAll : actions.selectAll)(store);
+      return true;
+    }
+    if (key === '0' && e.metaKey && !e.shiftKey) {
+      e.preventDefault();
+      store.fit();
+      return true;
+    }
+    return false;
+  }
+  // KiCad's Swap. A Mac's Option+S types another character, so the physical key counts too.
+  if (alt && !e.shiftKey && (key === 's' || (e.code === 'KeyS' && !/^[a-z]$/.test(key)))) {
+    e.preventDefault();
+    if (!e.repeat) void actions.swap(store);
+    return true;
+  }
+  // KiCad's Move.
+  if (key === 'm' && !e.shiftKey && !alt) {
     e.preventDefault();
     if (!e.repeat) mover?.startMoveTool();
     return true;
   }
-  if (mover?.moving() && (key === 'r' || (key === 'f' && !e.shiftKey))) {
+  const action = alt ? null : plainAction(key, e.shiftKey);
+  if (action) {
     e.preventDefault();
-    if (key === 'r') mover.turn(e.shiftKey);
-    else mover.flip();
+    // Only a turn repeats with a held key: a second Delete would take the footprint of a pad.
+    if (!e.repeat || key === 'r') void action(store);
     return true;
   }
-  if (key === 'r') {
+  if (key === 'home') {
+    if (e.defaultPrevented) return false;
     e.preventDefault();
-    void store.rotateSelected();
+    store.fit();
     return true;
   }
   // KiCad's Select Connection. The measure and local ratsnest tools pass it on, as KiCad's do.
   if (key === 'u' && !e.shiftKey && !(e.altKey ?? false)) {
     e.preventDefault();
     store.expandConnection();
-    return true;
-  }
-  if (key === 'f') {
-    e.preventDefault();
-    store.fit();
     return true;
   }
   if (key === '`') {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { rotateCcw } from '../lib/actions';
   import { isPage } from '../lib/frame';
   import { selectionNote, itemTitle, propertyRows } from '../lib/selection';
   import type { BoardStore } from '../lib/stores';
@@ -41,7 +42,7 @@
     </div>
     {#if footprint}
       <div class="actions">
-        <button onclick={() => store.rotateSelected()}>
+        <button onclick={() => rotateCcw(store)}>
           Rotate {$detail.kind === 'footprint' ? '' : `${footprint.reference} `}90&deg; <kbd>R</kbd>
         </button>
       </div>

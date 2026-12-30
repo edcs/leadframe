@@ -267,6 +267,11 @@ impl Viewer {
         drag_origin::holds_locked(&self.replica, ids_json).map_err(js_error)
     }
 
+    /// The IDs a group or generator holds itself; none for any other item.
+    pub fn group_members(&self, id: &str) -> Result<Vec<String>, JsValue> {
+        inspect::group_members(&self.replica, id).map_err(js_error)
+    }
+
     /// Ends the preview: the board is drawn as it is.
     pub fn end_preview(&mut self) {
         self.replica.end_preview();

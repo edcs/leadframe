@@ -2,6 +2,7 @@
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { rotateCcw } from './actions';
 import { PointerController } from './drag';
 import { handleKey } from './keys';
 import { BoardStore } from './stores';
@@ -195,7 +196,7 @@ describe('R before a drag', () => {
   const turnThenDrag = () => {
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.up({ x: 100, y: 200 });
-    const turned = store.rotateSelected();
+    const turned = rotateCcw(store);
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.move({ x: 150, y: 230 });
     return turned;
@@ -210,7 +211,7 @@ describe('R before a drag', () => {
     pointer.up({ x: 150, y: 230 });
     await settle();
     expect(link.commands.map((c) => [c.command, c.expected_revision])).toEqual([
-      ['rotate_footprint', 7],
+      ['rotate_items', 7],
       ['move_items', 8],
     ]);
     expect(viewer.calls.at(-1)).not.toBe('end_preview');
@@ -346,7 +347,7 @@ describe('selecting what is under the pointer', () => {
   });
 
   it('drags the selected group from a press on one of its members', async () => {
-    store.select(['g'], 'replace', 'p');
+    store.select(['g']);
     viewer.rawHits = [pad, track];
     viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }, track], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
@@ -389,22 +390,22 @@ describe('selecting what is under the pointer', () => {
     expect(get(store.notice)?.text).toMatch(/gone/i);
   });
 
-  it('R turns the footprint a click on its group landed on', async () => {
+  it('R turns the whole group a click selected, as KiCad’s Rotate does', async () => {
     viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.up({ x: 100, y: 200 });
     expect(get(store.selection)).toEqual(['g']);
-    expect(await store.rotateSelected()).toBe(true);
-    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['rotate_footprint', 'a']]);
+    expect(await rotateCcw(store)).toBe(true);
+    expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['rotate_items', ['g']]]);
   });
 
-  it('a group chosen from the pick list turns the footprint it stands for', async () => {
+  it('a group chosen from the pick list turns whole', async () => {
     viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }, track], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.up({ x: 100, y: 200 });
     store.choose('g');
-    expect(await store.rotateSelected()).toBe(true);
-    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['rotate_footprint', 'a']]);
+    expect(await rotateCcw(store)).toBe(true);
+    expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['rotate_items', ['g']]]);
   });
 
   it('a net highlight survives opening, hovering and closing the pick list', () => {
@@ -630,13 +631,6 @@ describe('moving any item', () => {
     expect(pointer.moving()).toBe(false);
   });
 
-  it('m with nothing selected does nothing', async () => {
-    hover(100, 200);
-    key('m');
-    expect(pointer.moving()).toBe(false);
-    expect(viewer.previews).toEqual([]);
-  });
-
   it('a middle drag pans during the move tool, and the items stay under the pointer', () => {
     store.select(['v']);
     hover(100, 200);
@@ -815,25 +809,23 @@ describe('moving any item', () => {
     expect(link.commands).toEqual([]);
   });
 
-  it('R on a pad of a locked footprint turns nothing and says why', async () => {
+  it('R on a pad of a locked footprint asks for its footprint, and shows the refusal', async () => {
     viewer.candidates = { items: [{ id: 'p', kind: 'pad', label: 'U1.1' }], more: [] };
-    viewer.locked = ['a'];
+    link.reply = async () => {
+      throw new CommandError({
+        code: 'invalid_argument',
+        message: 'a is locked, so it can’t turn; unlock it first, or give include_locked: true',
+      });
+    };
     press();
     pointer.up({ x: 100, y: 200 });
     expect(get(store.selection)).toEqual(['p']);
     key('r');
     await settle();
-    expect(get(store.notice)?.text).toMatch(/locked/i);
-    expect(link.commands).toEqual([]);
-  });
-
-  it('R with a locked item anywhere in the selection turns nothing, as KiCad does', async () => {
-    store.select(['a', 't']);
-    viewer.locked = ['t'];
-    key('r');
-    await settle();
-    expect(get(store.notice)?.text).toMatch(/locked/i);
-    expect(link.commands).toEqual([]);
+    expect(link.commands.map((c) => [c.command, c.ids, c.include_locked])).toEqual([
+      ['rotate_items', ['a'], undefined],
+    ]);
+    expect(get(store.notice)?.text).toMatch(/^Footprint U1 is locked, so it can’t turn/);
   });
 
   it('an agent deleting one of the moving items ends the move with a notice', () => {

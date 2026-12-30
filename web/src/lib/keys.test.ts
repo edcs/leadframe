@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
 
 import { handleKey, handleKeyUp, type KeyLike } from './keys';
-import { BoardStore } from './stores';
+import { BoardStore, type Mover } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 
 let viewer: FakeViewer;
@@ -31,6 +31,17 @@ function key(k: string, extra: Partial<KeyLike> = {}): KeyLike {
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
+function fakeMover(over: Partial<Mover>): Mover {
+  return {
+    startMoveTool() {},
+    moving: () => false,
+    turn() {},
+    flip() {},
+    escape: () => false,
+    ...over,
+  };
+}
+
 describe('keys', () => {
   it('Ctrl+Z undoes and Shift+Ctrl+Z redoes', async () => {
     handleKey(key('z', { ctrlKey: true }), store);
@@ -39,25 +50,118 @@ describe('keys', () => {
     expect(link.commands.map((c) => c.command)).toEqual(['undo', 'redo']);
   });
 
-  it('R rotates the selection by +90 as an absolute angle', async () => {
-    viewer.footprintList[0].angle = 180;
-    store.select(['a']);
-    handleKey(key('r'), store);
-    await settle();
-    expect(link.commands).toEqual([
-      { board: 'b', expected_revision: 2, command: 'rotate_footprint', id: 'a', angle: -90 },
-    ]);
-  });
-
   it('R with nothing selected does nothing', async () => {
     handleKey(key('r'), store);
     await settle();
     expect(link.commands).toEqual([]);
   });
 
-  it('F fits the view', () => {
+  it('kicads_default_keys_run_their_actions', async () => {
+    const sent = async (k: KeyLike, selection: string[] = ['a']) => {
+      link.commands.length = 0;
+      store.select(selection);
+      let prevented = false;
+      expect(handleKey({ ...k, preventDefault: () => (prevented = true) }, store)).toBe(true);
+      expect(prevented).toBe(true);
+      await settle();
+      return link.commands.map(({ board: _b, expected_revision: _r, ...c }) => c);
+    };
+    const turn = (angle: number) => [{ command: 'rotate_items', ids: ['a'], angle }];
+    expect(await sent(key('r'))).toEqual(turn(90));
+    expect(await sent(key('R', { shiftKey: true }))).toEqual(turn(-90));
+    expect(await sent(key('f'))).toEqual([{ command: 'flip_items', ids: ['a'] }]);
+    for (const k of ['Delete', 'Backspace']) {
+      expect(await sent(key(k))).toEqual([{ command: 'delete_items', ids: ['a'] }]);
+    }
+    expect(await sent(key('l'))).toEqual([
+      { command: 'set_properties', ids: ['a'], properties: { Locked: true } },
+    ]);
+    expect(await sent(key('s', { altKey: true }), ['a', 't'])).toEqual([
+      { command: 'swap_positions', ids: ['a', 't'] },
+    ]);
+    // Option+S on a Mac gives another character.
+    expect(await sent(key('ß', { altKey: true, code: 'KeyS' }), ['a', 't'])).toEqual([
+      { command: 'swap_positions', ids: ['a', 't'] },
+    ]);
+    // Properties and Add Footprint are bound, and send nothing yet.
+    expect(await sent(key('e'))).toEqual([]);
+    expect(await sent(key('a'))).toEqual([]);
+  });
+
+  it('Ctrl+D duplicates, then moves the copies; Ctrl+Shift+D does the same', async () => {
+    for (const extra of [{ ctrlKey: true }, { metaKey: true, shiftKey: true }]) {
+      const started: string[][] = [];
+      store.mover = fakeMover({ startMoveTool: () => started.push(get(store.selection)) });
+      link.commands.length = 0;
+      link.reply = async () => ({ revision: 2, added: ['t'] });
+      store.select(['a']);
+      expect(handleKey(key('d', extra), store)).toBe(true);
+      await settle();
+      expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['duplicate_items', ['a']]]);
+      expect(started).toEqual([['t']]);
+    }
+  });
+
+  it('a held key repeats only a turn', async () => {
+    store.select(['a', 't']);
+    handleKey(key('d', { ctrlKey: true, repeat: true }), store);
+    handleKey(key('l', { repeat: true }), store);
+    handleKey(key('s', { altKey: true, repeat: true }), store);
+    handleKey(key('f', { repeat: true }), store);
+    handleKey(key('Delete', { repeat: true }), store);
+    await settle();
+    expect(link.commands).toEqual([]);
+  });
+
+  it('Ctrl+A selects all and Ctrl+Shift+A nothing', () => {
+    viewer.inBox = ['a', 't'];
+    handleKey(key('a', { ctrlKey: true }), store);
+    expect(get(store.selection)).toEqual(['a', 't']);
+    handleKey(key('A', { ctrlKey: true, shiftKey: true }), store);
+    expect(get(store.selection)).toEqual([]);
+  });
+
+  it('zoom_to_fit_is_home_and_cmd_0_on_a_mac', () => {
+    const fits = () => viewer.calls.filter((c) => c === 'fit').length;
+    expect(handleKey(key('Home'), store)).toBe(true);
+    expect(fits()).toBe(1);
+    expect(handleKey(key('0', { metaKey: true }), store)).toBe(true);
+    expect(fits()).toBe(2);
+    // Ctrl+0 is the browser's own zoom reset, and F is Flip.
+    expect(handleKey(key('0', { ctrlKey: true }), store)).toBe(false);
     handleKey(key('f'), store);
-    expect(viewer.calls).toContain('fit');
+    // A list that moved by Home keeps it.
+    expect(handleKey(key('Home', { defaultPrevented: true }), store)).toBe(false);
+    expect(fits()).toBe(2);
+  });
+
+  it('keys_typed_in_a_field_go_to_the_field', async () => {
+    store.select(['a', 't']);
+    const ctrl = { ctrlKey: true };
+    const shift = { shiftKey: true };
+    const keys = [
+      key('r'), key('R', shift), key('f'), key('m'), key('l'), key('e'), key('a'), key('Delete'),
+      key('Backspace'), key('Home'), key('s', { altKey: true }), key('d', ctrl),
+      key('D', { ...ctrl, ...shift }), key('a', ctrl), key('A', { ...ctrl, ...shift }),
+      key('0', { metaKey: true }), key('z', ctrl), key('c', ctrl), key('v', ctrl),
+    ];
+    const fields = [
+      { tagName: 'INPUT', type: 'text' },
+      { tagName: 'TEXTAREA' },
+      // A search box, as the footprint chooser's.
+      { tagName: 'INPUT', type: 'search' },
+    ];
+    for (const target of fields) {
+      for (const k of keys) {
+        let prevented = false;
+        const handled = handleKey({ ...k, target, preventDefault: () => (prevented = true) }, store);
+        expect([k.key, handled, prevented]).toEqual([k.key, false, false]);
+      }
+    }
+    await settle();
+    expect(link.commands).toEqual([]);
+    expect(get(store.selection)).toEqual(['a', 't']);
+    expect(viewer.calls).not.toContain('fit');
   });
 
   it('ignores keys while focus is in an input', async () => {
@@ -159,7 +263,7 @@ describe('keys on a selected pad', () => {
     store.select(['p']);
     handleKey(key('r'), store);
     await settle();
-    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['rotate_footprint', 'a']]);
+    expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['rotate_items', ['a']]]);
   });
 });
 

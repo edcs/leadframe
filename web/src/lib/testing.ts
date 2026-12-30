@@ -97,6 +97,11 @@ export class FakeViewer {
     return [...c.items, ...c.more];
   }
   describe(id: string, frame: string): ItemDetail & { net?: string | null } {
+    const detail = this.item(id, frame);
+    if (!this.locked.includes(id)) return detail;
+    return { ...detail, properties: [...(detail.properties ?? []), { name: 'Locked', value: 'true' }] };
+  }
+  private item(id: string, frame: string): ItemDetail & { net?: string | null } {
     const shift = frame ? ((JSON.parse(frame) as Frame).origin as number[] | undefined)?.[0] ?? 0 : 0;
     const fp = this.footprintList.find((f) => f.id === id);
     if (fp) {
@@ -287,6 +292,11 @@ export class FakeViewer {
   locked: string[] = [];
   holds_locked(idsJson: string) {
     return (JSON.parse(idsJson) as string[]).some((id) => this.locked.includes(id));
+  }
+  /** Each group's direct members. */
+  members: Record<string, string[]> = {};
+  group_members(id: string) {
+    return this.members[id] ?? [];
   }
   end_preview() {
     this.calls.push('end_preview');

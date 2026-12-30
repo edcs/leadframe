@@ -2,6 +2,7 @@
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { rotateCcw } from './actions';
 import { handleKey } from './keys';
 import { BoardStore } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
@@ -244,8 +245,8 @@ describe('conditional commands', () => {
     store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 2, text: '', text_variables: {} });
     store.select(['a']);
     link.reply = async (envelope) => ({ revision: envelope.expected_revision === 2 ? 3 : 4, changed: [{}] });
-    const first = store.rotateSelected();
-    const second = store.rotateSelected();
+    const first = rotateCcw(store);
+    const second = rotateCcw(store);
     await settle();
     // The second waits for the first one's change set.
     expect(link.commands.map((c) => c.expected_revision)).toEqual([2]);
@@ -271,30 +272,14 @@ describe('conditional commands', () => {
       store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 2, text: '', text_variables: {} });
       store.select(['a']);
       slow();
-      const first = store.rotateSelected();
-      const second = store.rotateSelected();
+      const first = rotateCcw(store);
+      const second = rotateCcw(store);
       await vi.advanceTimersByTimeAsync(5000);
       await Promise.all([first, second]);
       expect(link.commands.map((c) => [c.expected_revision, c.angle])).toEqual([
         [2, 90],
-        [3, 180],
+        [3, 90],
       ]);
-    });
-
-    it('builds on the angle shown once the change set has come', async () => {
-      store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 2, text: '', text_variables: {} });
-      store.select(['a']);
-      slow();
-      const first = store.rotateSelected();
-      await vi.advanceTimersByTimeAsync(1000);
-      await first;
-      // Someone else turned it further before the change set was shown.
-      viewer.footprintList[0].angle = 180;
-      store.handleFrame(set(3));
-      const second = store.rotateSelected();
-      await vi.advanceTimersByTimeAsync(1000);
-      await second;
-      expect(link.commands.map((c) => c.angle)).toEqual([90, -90]);
     });
   });
 
@@ -302,8 +287,8 @@ describe('conditional commands', () => {
     store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 2, text: '', text_variables: {} });
     store.select(['a']);
     link.reply = async () => ({ revision: 3, changed: [{}] });
-    await store.rotateSelected();
-    await store.rotateSelected();
+    await rotateCcw(store);
+    await rotateCcw(store);
     expect(link.commands.map((c) => c.expected_revision)).toEqual([2, 3]);
   });
 });

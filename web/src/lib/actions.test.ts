@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { beforeEach, describe, expect, it } from 'vitest';
+import { get } from 'svelte/store';
+
+import * as actions from './actions';
+import { BoardStore, type Mover } from './stores';
+import { FakeLink, FakeViewer, MemoryStorage } from './testing';
+import { CommandError } from './ws';
+
+let viewer: FakeViewer;
+let link: FakeLink;
+let store: BoardStore;
+
+beforeEach(() => {
+  viewer = new FakeViewer();
+  viewer.footprintList.push({ ...viewer.footprintList[0], id: 'b2', reference: 'U2' });
+  link = new FakeLink();
+  store = new BoardStore({ viewer, link, storage: new MemoryStorage() });
+  store.handleFrame({ type: 'snapshot', board: 'b', revision: 2, text: '', text_variables: {} });
+});
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const sent = () => link.commands.map(({ board: _b, ...c }) => c);
+const change = (revision: number) =>
+  store.handleFrame({
+    type: 'change_set',
+    board: 'b',
+    revision,
+    origin: { kind: 'browser', client: 'me' },
+    items: [],
+  });
+const refuse = (message: string) => {
+  link.reply = async () => {
+    throw new CommandError({ code: 'invalid_argument', message });
+  };
+};
+
+describe('turns and flips', () => {
+  it('rotate_sends_rotate_items_with_90_and_the_selection', async () => {
+    store.select(['a', 't']);
+    expect(await actions.rotateCcw(store)).toBe(true);
+    expect(sent()).toEqual([
+      { expected_revision: 2, command: 'rotate_items', ids: ['a', 't'], angle: 90 },
+    ]);
+  });
+
+  it('turns the other way seen from the back, and turns a pad’s footprint', async () => {
+    viewer.viewState.from_back = true;
+    store.select(['p', 'a']);
+    await actions.rotateCcw(store);
+    expect(sent()).toMatchObject([{ ids: ['a'], angle: -90 }]);
+  });
+
+  it('two_quick_rs_turn_twice', async () => {
+    store.select(['a']);
+    let revision = 2;
+    link.reply = async () => ({ revision: ++revision, changed: [{}] });
+    const first = actions.rotateCcw(store);
+    const second = actions.rotateCcw(store);
+    await settle();
+    change(3);
+    await Promise.all([first, second]);
+    expect(sent().map((c) => [c.command, c.expected_revision, c.angle])).toEqual([
+      ['rotate_items', 2, 90],
+      ['rotate_items', 3, 90],
+    ]);
+  });
+
+  it('flips and mirrors, and says when a footprint can’t be mirrored', async () => {
+    store.select(['a', 't']);
+    await actions.flip(store);
+    link.reply = async () => ({ revision: 2, changed: [{}], skipped: ['a'] });
+    await actions.mirrorH(store);
+    await actions.mirrorV(store);
+    expect(sent().map((c) => [c.command, c.direction])).toEqual([
+      ['flip_items', undefined],
+      ['mirror_items', 'horizontal'],
+      ['mirror_items', 'vertical'],
+    ]);
+    expect(get(store.notice)?.text).toMatch(/Footprints can’t be mirrored/);
+  });
+
+  it('with nothing selected, or during a move, sends nothing', async () => {
+    const all = [
+      actions.rotateCcw, actions.rotateCw, actions.flip, actions.mirrorH, actions.mirrorV,
+      actions.deleteSelection, actions.duplicate, actions.duplicateIncrement, actions.toggleLock,
+      actions.group, actions.ungroup, actions.align('top'), actions.distribute('vertical_gaps'),
+      actions.swap,
+    ];
+    for (const action of all) expect(await action(store)).toBe(false);
+    store.select(['a', 'b2', 't']);
+    const turns: string[] = [];
+    store.mover = {
+      startMoveTool() {},
+      moving: () => true,
+      turn: (cw: boolean) => turns.push(`turn ${cw}`),
+      flip: () => turns.push('flip'),
+      escape: () => false,
+    } satisfies Mover;
+    for (const action of all) await action(store);
+    expect(turns).toEqual(['turn false', 'turn true', 'flip']);
+    expect(link.commands).toEqual([]);
+  });
+});
+
+describe('lock', () => {
+  it('toggle_lock_unlocks_when_any_item_is_locked_and_locks_otherwise', async () => {
+    store.select(['a', 't']);
+    viewer.locked = [];
+    await actions.toggleLock(store);
+    viewer.locked = ['t'];
+    await actions.toggleLock(store);
+    viewer.locked = ['a', 't'];
+    await actions.toggleLock(store);
+    expect(sent().map((c) => [c.command, c.ids, c.properties])).toEqual([
+      ['set_properties', ['a', 't'], { Locked: true }],
+      ['set_properties', ['a', 't'], { Locked: false }],
+      ['set_properties', ['a', 't'], { Locked: false }],
+    ]);
+  });
+
+  it('leaves pads out, which KiCad doesn’t lock', async () => {
+    store.select(['p']);
+    expect(await actions.toggleLock(store)).toBe(false);
+    expect(link.commands).toEqual([]);
+  });
+});
+
+describe('delete', () => {
+  it('delete_of_a_locked_item_says_why', async () => {
+    store.select(['a']);
+    refuse('a is locked, so it can’t be deleted; unlock it first, or give include_locked: true');
+    expect(await actions.deleteSelection(store)).toBe(false);
+    expect(sent()).toEqual([{ expected_revision: 2, command: 'delete_items', ids: ['a'] }]);
+    expect(get(store.notice)?.text).toBe(
+      'Footprint U1 is locked, so it can’t be deleted; unlock it first, or give include_locked: true',
+    );
+  });
+
+  it('first selects the footprint of a selected pad, as KiCad’s Delete does', async () => {
+    store.select(['p', 't']);
+    expect(await actions.deleteSelection(store)).toBe(false);
+    expect(get(store.selection)).toEqual(['a', 't']);
+    expect(link.commands).toEqual([]);
+    await actions.deleteSelection(store);
+    expect(sent()).toMatchObject([{ command: 'delete_items', ids: ['a', 't'] }]);
+  });
+
+  it('takes a group’s members with it, through nested groups', async () => {
+    viewer.others.h = { kind: 'group' };
+    viewer.members = { g: ['a', 'h'], h: ['t'] };
+    store.select(['g']);
+    await actions.deleteSelection(store);
+    expect(sent()).toMatchObject([{ command: 'delete_items', ids: ['a', 't', 'h', 'g'] }]);
+  });
+});
+
+describe('duplicate', () => {
+  const mover = (over: Partial<Mover> = {}): Mover => ({
+    startMoveTool() {},
+    moving: () => false,
+    turn() {},
+    flip() {},
+    escape: () => false,
+    ...over,
+  });
+
+  it('selects the copies once they are on the board, and moves them', async () => {
+    const started: string[][] = [];
+    let cancel: (() => void) | undefined;
+    store.mover = mover({
+      startMoveTool: (onCancel) => {
+        cancel = onCancel;
+        started.push(get(store.selection));
+      },
+    });
+    link.reply = async () => ({ revision: 3, added: ['t'] });
+    store.select(['a']);
+    const done = actions.duplicate(store);
+    await settle();
+    expect(started).toEqual([]);
+    change(3);
+    expect(await done).toBe(true);
+    expect(started).toEqual([['t']]);
+    // Abandoning the move takes the copies back, as KiCad reverts them.
+    cancel!();
+    await settle();
+    expect(sent().at(-1)).toEqual({ expected_revision: 3, command: 'undo' });
+  });
+
+  it('moves nothing when the copies never arrive', async () => {
+    let started = 0;
+    store.mover = mover({ startMoveTool: () => void started++ });
+    link.reply = async () => ({ revision: 3, added: ['nowhere'] });
+    store.select(['a']);
+    await actions.duplicate(store);
+    expect(started).toBe(0);
+  });
+});
+
+describe('group', () => {
+  it('groups two or more items and selects the group', async () => {
+    store.select(['a']);
+    expect(await actions.group(store)).toBe(false);
+    link.reply = async () => ({ revision: 2, group: 'g', changed: [] });
+    store.select(['a', 't']);
+    await actions.group(store);
+    expect(sent()).toMatchObject([{ command: 'group_items', ids: ['a', 't'] }]);
+    expect(get(store.selection)).toEqual(['g']);
+  });
+
+  it('ungroups the groups selected and selects what they held', async () => {
+    viewer.members = { g: ['a', 't'] };
+    store.select(['g', 'v']);
+    await actions.ungroup(store);
+    expect(sent()).toMatchObject([{ command: 'ungroup', ids: ['g'] }]);
+    expect(get(store.selection)).toEqual(['a', 't']);
+  });
+});
+
+describe('arranging', () => {
+  it('align_needs_two_items', async () => {
+    store.select(['a']);
+    expect(await actions.align('top')(store)).toBe(false);
+    store.select(['a', 'b2']);
+    expect(await actions.align('top')(store)).toBe(true);
+    expect(sent()).toEqual([
+      { expected_revision: 2, command: 'align_items', ids: ['a', 'b2'], to: 'top' },
+    ]);
+  });
+
+  it('refuses to align a selection that holds a locked item, naming it', async () => {
+    store.select(['a', 'b2']);
+    viewer.locked = ['b2'];
+    expect(await actions.align('left')(store)).toBe(false);
+    expect(link.commands).toEqual([]);
+    expect(get(store.notice)?.text).toBe(
+      'Footprint U2 is locked, so the selection can’t be aligned; unlock it first.',
+    );
+  });
+
+  it('distributes three or more, and swaps two or more', async () => {
+    store.select(['a', 'b2']);
+    expect(await actions.distribute('horizontal_gaps')(store)).toBe(false);
+    await actions.swap(store);
+    store.select(['a', 'b2', 't']);
+    await actions.distribute('horizontal_gaps')(store);
+    expect(sent().map((c) => [c.command, c.ids, c.by])).toEqual([
+      ['swap_positions', ['a', 'b2'], undefined],
+      ['distribute_items', ['a', 'b2', 't'], 'horizontal_gaps'],
+    ]);
+  });
+});
+
+describe('menu entries', () => {
+  const labels = (entries: actions.MenuEntry[]) =>
+    entries.flatMap((e) => (e === 'separator' ? [] : [e.label]));
+
+  it('lists the Edit menu with its keys, greying what can’t run', () => {
+    const edit = actions.editMenu(store, false);
+    expect(edit.flatMap((e) => (e === 'separator' ? [] : [[e.label, e.key, e.enabled]]))).toEqual([
+      ['Undo', 'Ctrl+Z', true],
+      ['Redo', 'Ctrl+Shift+Z', true],
+      ['Delete', 'Del', false],
+      ['Duplicate', 'Ctrl+D', false],
+      ['Select All', 'Ctrl+A', true],
+      ['Unselect All', 'Ctrl+Shift+A', false],
+      ['Properties…', 'E', false],
+    ]);
+  });
+
+  it('offers in the context menu only what applies to the selection', () => {
+    store.select(['a']);
+    const one = labels(actions.contextMenu(store, false));
+    expect(one).toContain('Rotate Counterclockwise');
+    expect(one).not.toContain('Align to Top');
+    expect(one).not.toContain('Ungroup');
+    store.select(['a', 'b2']);
+    const two = labels(actions.contextMenu(store, false));
+    expect(two).toContain('Align to Top');
+    expect(two).toContain('Swap');
+    expect(two).not.toContain('Distribute Vertically by Centers');
+    const entries = actions.contextMenu(store, false);
+    expect(entries[0]).not.toBe('separator');
+    expect(entries.at(-1)).not.toBe('separator');
+  });
+});

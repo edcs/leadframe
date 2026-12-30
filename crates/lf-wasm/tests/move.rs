@@ -10,7 +10,7 @@ use std::path::Path;
 use lf_board::{Board, BoardItem, ItemId, ItemTransform};
 use lf_geom::{EdaAngle, FlipDirection, Vector2I};
 use lf_wasm::drag_origin::{drag_origin, holds_locked};
-use lf_wasm::inspect::move_candidates;
+use lf_wasm::inspect::{group_members, move_candidates};
 use lf_wasm::replica::Replica;
 
 const TURN: &str = r#"[{"rotate": {"degrees": 90, "about": [100, 100]}}]"#;
@@ -230,4 +230,21 @@ fn m_with_nothing_selected_takes_a_pads_footprint_unless_it_is_locked() {
     let got = taken(&locked);
     assert!(!got.contains(&fp.to_string()), "{got:?}");
     assert!(!got.contains(&f.pads[0].to_string()), "{got:?}");
+}
+
+#[test]
+fn a_group_gives_the_members_the_board_has_and_anything_else_none() {
+    let plain = loaded(&text());
+    let fp = first(plain.board(), |i| matches!(i, BoardItem::Footprint(_)));
+    let group = "6b0e2f4a-1c3d-4e5f-8a9b-0c1d2e3f4a5b";
+    let missing = "6b0e2f4a-1c3d-4e5f-8a9b-0c1d2e3f4a5c";
+    let board = text();
+    let end = board.rfind(')').unwrap();
+    let with = format!(
+        "{}(group \"\" (uuid \"{group}\") (members \"{fp}\" \"{missing}\"))\n)\n",
+        &board[..end]
+    );
+    let replica = loaded(&with);
+    assert_eq!(group_members(&replica, group).unwrap(), [fp.to_string()]);
+    assert!(group_members(&replica, &fp.to_string()).unwrap().is_empty());
 }
