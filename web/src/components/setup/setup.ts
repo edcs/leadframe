@@ -233,9 +233,10 @@ export class BoardSetupSession {
     const rows = (spread.layers as Row[]).map((row) => {
       const mine = this.stackupRows.get(row.layer);
       if (!mine) return row;
-      // The spread sets the dielectric layers' thickness and nothing else.
-      return respread && row.layer.startsWith('Dielectric')
-        ? { ...mine, thickness: row.thickness }
+      // The spread gives each unlocked dielectric its type and thickness, and leaves a locked
+      // one as it was (`setDefaultLayerWidths`).
+      return respread && row.layer.startsWith('Dielectric') && !mine.locked
+        ? { ...mine, type: row.type, thickness: row.thickness }
         : mine;
     });
     const original = { ...baseline, impedance_controlled: stackup.read.impedance_controlled };

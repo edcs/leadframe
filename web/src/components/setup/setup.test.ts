@@ -180,9 +180,9 @@ describe('Board Setup', () => {
 
   it('a_new_copper_count_rebuilds_the_stackup_and_sets_the_layers_first', async () => {
     const copper = (layer: string, thickness = 0.035) => ({ layer, type: 'Copper', thickness });
-    const core = (n: number, thickness: number) => ({
+    const core = (n: number, thickness: number, type = 'Core') => ({
       layer: `Dielectric ${n}`,
-      type: 'Core',
+      type,
       thickness,
       sublayers: [],
     });
@@ -193,7 +193,7 @@ describe('Board Setup', () => {
         impedance_controlled: false,
         board_thickness: 1.6,
         layers: next.includes('In1.Cu')
-          ? [copper('F.Cu'), core(1, 0.1), copper('In1.Cu'), core(2, 1.3 - top), copper('B.Cu')]
+          ? [copper('F.Cu'), core(1, 0.1, 'PrePreg'), copper('In1.Cu'), core(2, 1.3 - top), copper('B.Cu')]
           : [copper('F.Cu'), core(1, 1.51), copper('B.Cu')],
       };
     };
@@ -213,7 +213,7 @@ describe('Board Setup', () => {
       'B.Cu',
     ]);
     // What was typed for a row that stays is kept, and its thickness spread again.
-    expect(rows()[1]).toMatchObject({ material: 'FR408HR', thickness: 0.1 });
+    expect(rows()[1]).toMatchObject({ material: 'FR408HR', type: 'PrePreg', thickness: 0.1 });
     session.change('physical_stackup', {
       ...fields('physical_stackup'),
       layers: rows().map((r) => (r.layer === 'In1.Cu' ? { ...r, thickness: 0.018 } : r)),

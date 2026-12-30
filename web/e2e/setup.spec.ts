@@ -60,6 +60,8 @@ test('changing_the_copper_count_to_four_adds_layers_and_one_undo_takes_them_back
     (await stackup()).layers.find((r: { layer: string }) => r.layer === layer);
   expect((await row('In1.Cu')).thickness).toBe(0.018);
   expect((await row('Dielectric 2')).thickness).toBe(spread);
+  // The outer dielectric was the two-layer board's core; with four layers it is prepreg.
+  expect((await row('Dielectric 1')).type).toBe('PrePreg');
 
   await page.keyboard.press('Control+Z');
   await expect(revText(page)).toHaveText('rev 2');
