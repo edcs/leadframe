@@ -211,22 +211,9 @@ fn stage(
     };
     let staged = stage_entries(board, entries, how, None, frame)?;
     let mut changes = staged.changes;
-    if discard_clashing_drill_maps(board, &mut changes) {
-        // KiCad reverts the paste: nothing changes.
-        return Ok(StagedPaste::default());
-    }
-
-    match mode {
-        PasteMode::Remove => {
-            for fp in pasted_footprints(&changes) {
-                set_reference(&mut changes, &fp, DEFAULT_REF);
-            }
-        }
-        PasteMode::Unique => reannotate_duplicates(board, &mut changes),
-        PasteMode::Keep => {}
-    }
 
     // The interactive move's Rotate and Flip, made while the copy's origin is still (0, 0).
+    // Before the drill maps are compared, as a flip moves one to another layer.
     let centre = Vector2I::default();
     let mut turns = Vec::new();
     if let Some(degrees) = angle {
@@ -241,6 +228,21 @@ fn stage(
         turns.push(ItemTransform::Flip { centre, direction });
     }
     turn_new(board, &mut changes, &turns)?;
+
+    if discard_clashing_drill_maps(board, &mut changes) {
+        // KiCad reverts the paste: nothing changes.
+        return Ok(StagedPaste::default());
+    }
+
+    match mode {
+        PasteMode::Remove => {
+            for fp in pasted_footprints(&changes) {
+                set_reference(&mut changes, &fp, DEFAULT_REF);
+            }
+        }
+        PasteMode::Unique => reannotate_duplicates(board, &mut changes),
+        PasteMode::Keep => {}
+    }
 
     // The interactive move: the copy's origin, (0, 0) in the clipboard, goes to the point.
     move_new(board, &mut changes, to)?;

@@ -483,6 +483,24 @@ fn a_mixed_paste_drops_only_the_clashing_drill_map() {
     ));
 }
 
+/// A flip moves a drill map to the other side, and it clashes with what is on the layer it
+/// lands on, not the one it was copied from.
+#[test]
+fn a_flipped_drill_map_clashes_on_the_layer_it_lands_on() {
+    let mut ws = workspace("flipped-map");
+    let text = copy(&mut ws, SOURCE, &[MAP]).replace("(layer \"Dwgs.User\")", "(layer \"F.Fab\")");
+    let mut paste = |flip: bool| {
+        let command = json!({"command": "paste", "text": text, "x": 10, "y": 10, "flip": flip});
+        added(&run(&mut ws, Some(SOURCE), command).unwrap())
+    };
+    assert_eq!(paste(false).len(), 1);
+    // F.Fab has a map now, but the flipped one goes to B.Fab.
+    assert_eq!(paste(true).len(), 1);
+    // And B.Fab has one.
+    assert!(paste(true).is_empty());
+    assert_eq!(drill_maps(source(&ws)), 4);
+}
+
 #[test]
 fn a_pasted_group_holds_the_pasted_members() {
     let mut ws = workspace("group");
