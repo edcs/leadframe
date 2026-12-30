@@ -7,10 +7,12 @@
 import { get } from 'svelte/store';
 
 import { footprintOf, isCrossing, LOCKED, type Candidates, type HitSummary, type SelectMode } from './selection';
-import type { BoardStore, Mover, Turn, ViewerLike } from './stores';
+import type { BoardStore, Mover, Pick, Turn, ViewerLike } from './stores';
 
 /** Pixels the pointer must travel before a press becomes a drag. */
 const DRAG_THRESHOLD = 3;
+/** How near an anchor a picked point snaps to it, in CSS pixels. */
+const SNAP_PIXELS = 25;
 
 export interface PressEvent {
   x: number;
@@ -116,6 +118,13 @@ export class PointerController implements Mover {
     }
     if (e.button !== 0) return;
     this.last = { x: e.x, y: e.y };
+    // A dialog's pick takes the click: nothing is selected or dragged.
+    const pick = get(this.store.picking);
+    if (pick) {
+      this.mode = { kind: 'idle' };
+      if (!choosing) this.pick(pick, e);
+      return;
+    }
     // A click drops what the move tool holds, and does nothing else.
     if (this.held) {
       this.mode = { kind: 'idle' };
@@ -157,6 +166,25 @@ export class PointerController implements Mover {
       dragging: false,
       revision: this.store.pressRevision(),
     };
+  }
+
+  /** What a click gives a dialog that asked for an item or a point. A point snaps to an
+   * anchor near it, as KiCad's picker does. */
+  private pick(pick: Pick, at: Pixel): void {
+    if (pick.kind === 'point') {
+      const snapped = this.viewer.snap(at.x, at.y, SNAP_PIXELS * this.store.pixelRatio);
+      const { x, y } = snapped ?? this.toMm(at.x, at.y);
+      this.store.picking.set(null);
+      pick.done({ x, y });
+      return;
+    }
+    const give = (id: string) => {
+      this.store.picking.set(null);
+      pick.done(id);
+    };
+    const { items, more } = this.viewer.selection_candidates(at.x, at.y);
+    if (items.length > 1) this.store.offerChoices({ items, more }, at, 'replace', give);
+    else if (items.length === 1) give(items[0].id);
   }
 
   /** The selected item the press is on, if any. */

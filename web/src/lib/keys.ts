@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the default hotkeys) @ 97647cd
-// Deliberate differences: Cmd+0 fits only with Cmd, as Ctrl+0 is the browser's zoom reset. Redo has no Ctrl+Y.
+// Deliberate differences: Cmd+0 fits only with Cmd, as Ctrl+0 is the browser's zoom reset. Redo has no Ctrl+Y. No key acts on the board while a dialog is open, Position Relative To's too, which KiCad leaves open beside the board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keyboard shortcuts.
 import { get } from 'svelte/store';
@@ -59,6 +59,16 @@ function plainAction(key: string, shift: boolean): actions.Action | null {
 export function handleKey(e: KeyLike, store: BoardStore): boolean {
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
+  // With a dialog open no key is the board's. Esc during a pick gives up the pick alone.
+  if (get(store.dialog) !== null) {
+    if (mod && key === 's') e.preventDefault();
+    else if (key === 'escape' && get(store.picking) !== null) {
+      e.preventDefault();
+      if (get(store.pickChoices) !== null) store.closeChoices();
+      else store.cancelPick();
+    } else return false;
+    return true;
+  }
   // Saving works from a text field too; the browser's own Save page dialog never helps.
   if (mod && key === 's') {
     e.preventDefault();
@@ -117,6 +127,12 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
   if (alt && !e.shiftKey && (key === 's' || (e.code === 'KeyS' && !/^[a-z]$/.test(key)))) {
     e.preventDefault();
     if (!e.repeat) void actions.swap(store);
+    return true;
+  }
+  // KiCad's Move Exactly and Position Relative To.
+  if (e.shiftKey && !alt && (key === 'm' || key === 'p')) {
+    e.preventDefault();
+    if (!e.repeat) void (key === 'm' ? actions.moveExactly : actions.positionRelative)(store);
     return true;
   }
   // KiCad's Move.

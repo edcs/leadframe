@@ -1,11 +1,11 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
-// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. A footprint's field or drawing named on its own is refused for Move, Rotate, Flip, Mirror and Distribute, and a pad for Distribute, where KiCad edits it inside its footprint; a pad is its footprint for the rest. There is no Override locks, so locks are treated as KiCad treats them with it off. Align refuses a group holding a locked item, as the server does, where KiCad moves the group. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. A menu has no submenus, and the menus hold only the entries that work here.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/tools/edit_tool.cpp (MoveExact, makePositioningToolsMenu), pcbnew/tools/position_relative_tool.cpp (PositionRelative: what it takes), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
+// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. A footprint's field or drawing named on its own is refused for Move, Rotate, Flip, Mirror and Distribute, and a pad for Distribute, where KiCad edits it inside its footprint; a pad is its footprint for the rest. There is no Override locks, so locks are treated as KiCad treats them with it off. Align refuses a group holding a locked item, as the server does, where KiCad moves the group. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. Move Exactly and Position Relative To open only while nothing is moving. A menu has no submenus, and the menus hold only the entries that work here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The edit actions the keys and menus run, each one command on the selection, and the menus'
 // entries.
 import { get } from 'svelte/store';
 
-import { footprintOf } from './selection';
+import { footprintOf, LOCKED } from './selection';
 import type { BoardStore } from './stores';
 
 export type Action = (store: BoardStore) => Promise<boolean>;
@@ -188,6 +188,24 @@ export const swap: Action = async (store) => {
   return (await store.edit({ command: 'swap_positions', ids })) !== null;
 };
 
+/** Opens a dialog on the items, unless one is locked: KiCad's tools then do nothing, and
+ * say why. */
+function dialogOn(store: BoardStore, name: string, ids: string[]): boolean {
+  if (ids.length === 0) return false;
+  if (store.viewer.holds_locked(JSON.stringify(ids))) {
+    store.say(LOCKED);
+    return false;
+  }
+  store.openDialog(name, { ids });
+  return true;
+}
+
+export const moveExactly: Action = async (store) => dialogOn(store, 'moveExact', targets(store));
+
+/** With its pads as they are: the server moves a pad's footprint, and anchors on the pad. */
+export const positionRelative: Action = async (store) =>
+  dialogOn(store, 'positionRelative', selected(store));
+
 export const selectAll: Action = async (store) => {
   // Further than a board reaches; the box takes what a click could.
   const far = 2000;
@@ -295,6 +313,9 @@ export function contextMenu(store: BoardStore, mac: boolean): MenuEntry[] {
     action('Rotate Clockwise', rotateCw, some, 'Shift+R'),
     action('Mirror Horizontally', mirrorH, mirrorable),
     action('Mirror Vertically', mirrorV, mirrorable),
+    'separator',
+    action('Move Exactly…', moveExactly, some, 'Shift+M'),
+    action('Position Relative To…', positionRelative, some, 'Shift+P'),
     'separator',
     action('Align to Left', align('left'), two),
     action('Align to Horizontal Center', align('center_x'), two),

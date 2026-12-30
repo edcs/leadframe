@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
 
   import BoardCanvas from './components/BoardCanvas.svelte';
+  import MoveExact from './components/dialogs/MoveExact.svelte';
+  import PositionRelative from './components/dialogs/PositionRelative.svelte';
   import ItemBrowser from './components/ItemBrowser.svelte';
   import LayerList from './components/LayerList.svelte';
   import MenuBar from './components/MenuBar.svelte';
@@ -39,6 +41,8 @@
   const notice = $derived(store ? store.notice : null);
   const conflict = $derived(store ? store.conflict : null);
   const board = $derived(store ? store.board : null);
+  const dialog = $derived(store ? store.dialog : null);
+  const picking = $derived(store ? store.picking : null);
 
   /**
    * Which board opens: `?board=<path>` if given; otherwise the project's only board;
@@ -201,6 +205,9 @@
         {listError || 'No board files in this project. Add a .kicad_pcb to the folder you served.'}
       </p>
     {/if}
+    {#if picking && $picking}
+      <p class="pick" role="status">{$picking.message} Esc cancels.</p>
+    {/if}
     {#if notice && $notice}
       <div class="notice" class:sticky={$notice.sticky} role="status">
         <span>{$notice.text}</span>
@@ -218,6 +225,16 @@
 
   {#if store}<div class="status"><StatusBar {store} /></div>{/if}
 </div>
+
+{#if store && dialog && $dialog}
+  {#key $dialog.key}
+    {#if $dialog.name === 'moveExact'}
+      <MoveExact {store} ids={$dialog.props.ids as string[]} />
+    {:else if $dialog.name === 'positionRelative'}
+      <PositionRelative {store} ids={$dialog.props.ids as string[]} />
+    {/if}
+  {/key}
+{/if}
 
 <style>
   .app {
@@ -346,6 +363,18 @@
   }
   .chooser li button:hover {
     background: var(--bg-hover);
+  }
+  .pick {
+    position: absolute;
+    top: var(--sp-5);
+    left: 50%;
+    transform: translateX(-50%);
+    margin: 0;
+    padding: var(--sp-3) var(--sp-5);
+    background: var(--bg-raised);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-md);
+    pointer-events: none;
   }
   .notice {
     position: absolute;

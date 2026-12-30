@@ -225,6 +225,8 @@ In the app:
   | `R`, Shift+`R` | Rotate by 90 degrees, counterclockwise or clockwise |
   | `F` | Change side (flip) |
   | `M` | [Move](#moving-items) |
+  | Shift+`M` | [Move Exactly](#dialogs) |
+  | Shift+`P` | [Position Relative To](#dialogs) |
   | `Delete` or `Backspace` | Delete. On a pad, the first press selects its footprint, as in KiCad |
   | Ctrl+`D`, Ctrl+Shift+`D` | Duplicate: the copies follow the pointer, and Esc takes them back |
   | `L` | Lock, or unlock if any selected item is locked |
@@ -233,6 +235,7 @@ In the app:
   | Home (Cmd+`0` on a Mac) | Zoom to fit |
 
   Ctrl is Cmd on a Mac. In a text field the keys type. A pad of a footprint turns, flips and mirrors with its footprint. A field or drawing selected on its own doesn't move, turn, flip, mirror or distribute, and neither does a pad under distribute; the refusal says why. Locks are KiCad's with Override locks off: rotate, flip, mirror, delete, duplicate, swap and distribute do nothing to a selection that holds a locked item, and say why. Align lines the others up with a locked item, and lock, group and ungroup work on locked items.
+- <a id="dialogs"></a>Shift+`M` opens KiCad's Move Exactly: an X and Y offset, or a distance and angle, and a turn about the item's anchor or the selection's centre, the local origin or the drill/place origin. Shift+`P` opens Position Relative To, which puts the selection at an offset from the grid origin, the local origin, or an item or point you click on the board; Esc gives up the click. The fields take plain numbers in millimetres and degrees, with Y as the status bar's frame has it, and keep their values until you reload the page. Enter is OK and Esc is Cancel. If the server refuses, the dialog stays open and says why. A selection that holds a locked item opens neither.
 - A right click opens a menu of what applies to the selection, taking the item under the pointer when nothing is selected. It has the actions above, and mirroring, grouping, aligning and distributing. The File, Edit and View menus sit in the toolbar.
 - `U` selects the connection, as KiCad's Select Connection does. Each press widens the selection along the copper: to the next junctions, vias and pads first, then up to the pads, then over everything connected. Zones are never selected. With nothing connected selected, it starts from the copper under the pointer. Properties says how many items are selected and the length of their tracks; Escape clears them all.
 - Ctrl or Cmd with `Z` undoes, and adding Shift redoes. Ctrl or Cmd with `S` saves, even from a text field.

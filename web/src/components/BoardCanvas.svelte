@@ -56,7 +56,8 @@
    * is under the pointer, asking which where a click would. */
   function oncontextmenu(e: MouseEvent) {
     e.preventDefault();
-    if (!pointer || !store || !viewer || pointer.moving()) return;
+    // A right click during a dialog's pick does nothing: Esc gives the pick up.
+    if (!pointer || !store || !viewer || pointer.moving() || get(store.picking)) return;
     const s = store;
     const show = () => {
       menu = { entries: contextMenu(s, isMac()), x: e.clientX, y: e.clientY };

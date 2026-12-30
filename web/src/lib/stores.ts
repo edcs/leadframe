@@ -15,6 +15,7 @@ import type {
   UnconnectedItem,
 } from './api';
 import { frameFor, frameJson, PAGE_FRAME, choiceOf, toNm, type FrameChoice, type Point } from './frame';
+import type { DialogMemory } from './dialogs';
 import { MeasureTool } from './measure';
 import { LocalRatsnestTool } from './ratsnest';
 import {
@@ -277,6 +278,24 @@ function ratsnestJson(o: Partial<ViewOptions>): Record<string, unknown> {
 /** A command's own fields; the store adds the board and the revision. */
 export type Fields = { command: Command['command'] } & Record<string, unknown>;
 
+/** The dialog open over the board. */
+export interface OpenDialog {
+  name: string;
+  props: Record<string, unknown>;
+  /** Why the last OK failed, or empty. */
+  error: string;
+  /** An OK is on its way to the server. */
+  busy: boolean;
+  /** Tells one opening from the next. */
+  key: number;
+}
+
+/** A dialog waiting for a click on the board: on an item, or on a point. `message` says so. */
+export type Pick = { message: string } & (
+  | { kind: 'item'; done: (id: string) => void }
+  | { kind: 'point'; done: (at: Point) => void }
+);
+
 export class BoardStore {
   readonly revision = writable(0);
   readonly origin = writable<Origin | null>(null);
@@ -307,6 +326,13 @@ export class BoardStore {
   readonly frameChoices: Readable<FrameChoice[]>;
   /** The measure tool. */
   readonly measure: MeasureTool;
+  /** The open dialog, or none. */
+  readonly dialog = writable<OpenDialog | null>(null);
+  /** What the open dialog waits for a click to give; the dialog is hidden meanwhile. */
+  readonly picking = writable<Pick | null>(null);
+  /** What the dialogs keep for the session. */
+  readonly dialogMemory: DialogMemory = { boards: 0, moveExact: {} };
+  private dialogs = 0;
   /** KiCad's Local Ratsnest tool. One tool is on at a time: starting one ends the other. */
   readonly localRatsnest: LocalRatsnestTool;
   /** Device pixels per CSS pixel: canvas pixels are device pixels. */
@@ -608,6 +634,9 @@ export class BoardStore {
     this.generation++;
     this.revision.set(0);
     this.board.set(name);
+    // KiCad destroys its dialogs with the board.
+    this.dialogMemory.boards++;
+    this.closeDialog();
     this.closeChoices();
     this.measure.leave();
     this.localRatsnest.leave();
@@ -1168,6 +1197,58 @@ export class BoardStore {
     this.invalidate();
   }
 
+  // Dialogs.
+
+  openDialog(name: string, props: object = {}): void {
+    this.cancelPick();
+    this.closeChoices();
+    const key = ++this.dialogs;
+    this.dialog.set({ name, props: { ...props }, error: '', busy: false, key });
+  }
+
+  closeDialog(): void {
+    this.cancelPick();
+    this.dialog.set(null);
+  }
+
+  /** Shows why the dialog's values can't be sent. */
+  dialogError(error: string): void {
+    this.dialog.update((d) => d && { ...d, error });
+  }
+
+  /** The dialog's OK: sends its command, and closes the dialog unless it fails. `ids` are
+   * the items the command names, for the message to call by their titles. */
+  async submitDialog(fields: Fields, ids: string[]): Promise<boolean> {
+    const open = get(this.dialog);
+    if (!open || open.busy) return false;
+    this.dialog.set({ ...open, error: '', busy: true });
+    const still = () => get(this.dialog)?.key === open.key;
+    try {
+      await this.send(fields, true);
+    } catch (e) {
+      if (still()) this.dialog.update((d) => d && { ...d, error: this.refusal(e, ids).text, busy: false });
+      // Cancelled meanwhile: the refusal is still worth saying.
+      else this.fail(e, ids);
+      return false;
+    }
+    if (still()) this.closeDialog();
+    return true;
+  }
+
+  /** Hides the dialog until a click on the board gives what it asked for. */
+  startPick(pick: Pick): void {
+    this.measure.leave();
+    this.localRatsnest.end();
+    this.picking.set(pick);
+  }
+
+  /** Gives up a pick: the dialog comes back as it was. */
+  cancelPick(): void {
+    if (get(this.picking) === null) return;
+    this.closeChoices();
+    this.picking.set(null);
+  }
+
   // Commands.
 
   /** The revision a conditional command sent now should expect. */
@@ -1409,19 +1490,19 @@ export class BoardStore {
 
   /** Shows why a command failed. */
   fail(error: unknown, ids: string[] = []): void {
+    const { text, sticky } = this.refusal(error, ids);
+    this.say(text, sticky);
+  }
+
+  /** What to tell the user about a refused command. */
+  private refusal(error: unknown, ids: string[]): Notice {
     error = this.named(error, ids);
-    if (!(error instanceof CommandError)) {
-      this.say(String(error));
-      return;
-    }
+    if (!(error instanceof CommandError)) return { text: String(error), sticky: false };
     const { code, message, current_revision } = error.error;
     if (code === 'revision_mismatch') {
       const now = current_revision == null ? '' : ` It is at revision ${current_revision} now.`;
-      this.say(`The board changed while you were editing.${now} Try again.`);
-    } else if (code === 'save_conflict' || code === 'lossy_save') {
-      this.say(message, true);
-    } else {
-      this.say(message);
+      return { text: `The board changed while you were editing.${now} Try again.`, sticky: false };
     }
+    return { text: message, sticky: code === 'save_conflict' || code === 'lossy_save' };
   }
 }
