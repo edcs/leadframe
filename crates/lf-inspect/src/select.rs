@@ -219,6 +219,38 @@ impl Inspector {
         !self.is_locked(board, id) && !self.owner(id).is_some_and(|fp| self.is_locked(board, fp))
     }
 
+    /// `FilterCollectorForLockedItems` for a selection a move takes: whether the item is
+    /// locked ([`BOARD_ITEM::IsLocked`], a child of a locked footprint too), or is a group or
+    /// generator holding a locked item at any depth (`HasLockedDescendant`, which leaves a
+    /// footprint's children out).
+    pub fn holds_locked(&self, board: &Board, id: &ItemId) -> bool {
+        if self.is_locked(board, id) || self.owner(id).is_some_and(|fp| self.is_locked(board, fp)) {
+            return true;
+        }
+        let mut seen = BTreeSet::from([*id]);
+        let mut stack = match board.item(id) {
+            Some(item @ (BoardItem::Group(_) | BoardItem::Generator(_))) => {
+                Board::member_uuids(item)
+            }
+            _ => return false,
+        };
+        while let Some(member) = stack.pop() {
+            if !seen.insert(member) {
+                continue;
+            }
+            let Some(item) = board.item(&member) else {
+                continue;
+            };
+            if item.own_lock() == Some(true) {
+                return true;
+            }
+            if matches!(item, BoardItem::Group(_) | BoardItem::Generator(_)) {
+                stack.extend(Board::member_uuids(item));
+            }
+        }
+        false
+    }
+
     /// `BOARD_ITEM::IsLocked`: the item's own lock, or a group's or generator's that holds it
     /// at any depth.
     fn is_locked(&self, board: &Board, id: &ItemId) -> bool {

@@ -111,7 +111,7 @@ describe('the revision commands expect', () => {
   it('follows a snapshot lower than an announced revision (a server restart)', async () => {
     store.handleFrame(snap('x.kicad_pcb', 7));
     link.reply = async () => ({ revision: 8, changed: [{}] });
-    await store.move('a', 1, 2, 7);
+    await store.moveSelection(1, 2, 7, ['a']);
     expect(store.expectedRevision()).toBe(8);
     // The server restarted: its snapshot starts again at revision 0.
     store.handleFrame(snap('x.kicad_pcb', 0));
@@ -123,7 +123,7 @@ describe('the revision commands expect', () => {
     store.handleFrame(snap('a.kicad_pcb', 0));
     let finish: (v: unknown) => void = () => {};
     link.reply = () => new Promise((r) => (finish = r));
-    const sent = store.move('a', 1, 2, 0);
+    const sent = store.moveSelection(1, 2, 0, ['a']);
     store.openBoard('b.kicad_pcb');
     store.handleFrame(snap('b.kicad_pcb', 0));
     finish({ revision: 9, changed: [{}] });
@@ -137,8 +137,8 @@ describe('the revision commands expect', () => {
     let finish: (v: unknown) => void = () => {};
     link.reply = () => new Promise((r) => (finish = r));
     // The first command holds the queue; the second waits behind it.
-    const first = store.move('a', 1, 2);
-    const second = store.move('a', 3, 4);
+    const first = store.moveSelection(1, 2, undefined, ['a']);
+    const second = store.moveSelection(3, 4, undefined, ['a']);
     await settle();
     const refused = expect(second).rejects.toThrow('board changed');
     // `fail` shows the message alone, with no "Error:" prefix.
@@ -159,7 +159,7 @@ describe('the revision commands expect', () => {
   it('starts again for another board', async () => {
     store.handleFrame(snap('x.kicad_pcb', 7));
     link.reply = async () => ({ revision: 8, changed: [{}] });
-    await store.move('a', 1, 2, 7);
+    await store.moveSelection(1, 2, 7, ['a']);
     store.openBoard('y.kicad_pcb');
     expect(store.expectedRevision()).toBe(0);
     store.handleFrame(snap('y.kicad_pcb', 2));
@@ -178,7 +178,7 @@ describe('the revisions this client made', () => {
   it('keeps none that no drag can still ask about', async () => {
     store.handleFrame(snap('x.kicad_pcb', 7));
     server(7);
-    for (let r = 7; r < 17; r++) await store.move('a', 1, 2, r);
+    for (let r = 7; r < 17; r++) await store.moveSelection(1, 2, r, ['a']);
     expect(store.expectedRevision()).toBe(17);
     expect(own().size).toBe(0);
   });
@@ -187,10 +187,10 @@ describe('the revisions this client made', () => {
     store.handleFrame(snap('x.kicad_pcb', 7));
     server(7);
     const pressed = store.pressRevision();
-    for (let r = 7; r < 10; r++) await store.move('a', 1, 2, r);
+    for (let r = 7; r < 10; r++) await store.moveSelection(1, 2, r, ['a']);
     expect(await store.revisionAfterOwn(pressed)).toBe(10);
     // Once the drop has walked them, the next command drops them.
-    await store.move('a', 1, 2, 10);
+    await store.moveSelection(1, 2, 10, ['a']);
     expect(own().size).toBe(0);
   });
 });

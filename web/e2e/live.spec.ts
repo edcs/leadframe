@@ -98,24 +98,24 @@ test('esc_abandons_a_drag', async ({ browser, served, agent }) => {
   expect(board.revision).toBe(0);
 });
 
-test('r_during_a_drag_turns_then_the_drop_moves', async ({ browser, served, agent }) => {
+test('r_during_a_drag_turns_and_the_drop_is_one_revision', async ({ browser, served, agent }) => {
   const one = await (await browser.newContext()).newPage();
   await openApp(one, served);
   const before = await spot(one, REF);
   const start = await agent.footprint(REF);
 
-  // Select the footprint, then drag it and press R on the way.
+  // Select the footprint, then drag it and press R on the way: only the preview turns.
   await one.mouse.click(before.px, before.py);
   await one.mouse.move(before.px, before.py);
   await one.mouse.down();
   await one.mouse.move(before.px + 40, before.py + 30, { steps: 8 });
   await one.keyboard.press('r');
-  await expect(revText(one)).toHaveText('rev 1', { timeout: 1000 });
   await one.mouse.move(before.px + 50, before.py + 35, { steps: 2 });
+  await expect(revText(one)).toHaveText('rev 0');
   await one.mouse.up();
 
-  // The drop expected the turn's revision, so it went through.
-  await expect(revText(one)).toHaveText('rev 2', { timeout: 1000 });
+  // The turn and the move are one batch.
+  await expect(revText(one)).toHaveText('rev 1', { timeout: 1000 });
   const seen = await agent.footprint(REF);
   expect(seen.rotation_deg).not.toBeCloseTo(start.rotation_deg, 1);
   expect(seen.position_mm.x).not.toBeCloseTo(start.position_mm.x, 1);
@@ -141,8 +141,6 @@ test.describe('a grouped footprint', () => {
     await one.mouse.move(u1.px + 40, u1.py + 30, { steps: 8 });
     // Mid-drag nothing has moved on the board: the group is only drawn moved.
     expect(await one.evaluate(() => (window as any).__leadframe.viewer.revision())).toBe(0);
-    // R does nothing during a group drag: there is no turn for a group.
-    await one.keyboard.press('r');
     await one.mouse.up();
 
     // One revision moved both footprints by the same offset, and turned neither.
@@ -198,14 +196,11 @@ test('two_browsers_and_an_agent_agree', async ({ browser, served, agent }) => {
     page.evaluate(() => (window as any).__leadframe.viewer.unconnected(null) as unknown[]);
   const lineIds = (lines: any[]) => lines.map((l) => `${l.net} ${l.from.id} ${l.to.id}`);
 
-  const at = async (page: typeof one, reference: string) => {
-    const s = await spot(page, reference);
-    return { x: s.x, y: s.y };
-  };
-  const pageMove = (page: typeof one, reference: string, x: number, y: number) =>
+  const pageMove = (page: typeof one, reference: string, dx: number, dy: number) =>
     page.evaluate(
-      ([reference, x, y]) => (window as any).__leadframe.store.move(reference, x, y),
-      [reference, x, y] as const,
+      ([reference, dx, dy]) =>
+        (window as any).__leadframe.store.moveSelection(dx, dy, undefined, [reference]),
+      [reference, dx, dy] as const,
     );
   const pageUndo = (page: typeof one) =>
     page.evaluate(async () => {
@@ -219,8 +214,7 @@ test('two_browsers_and_an_agent_agree', async ({ browser, served, agent }) => {
     const ref = parts[Math.floor(step / 6) % parts.length];
     switch (step % 6) {
       case 0: {
-        const p = await at(one, ref);
-        await pageMove(one, ref, p.x + 2, p.y + 1);
+        await pageMove(one, ref, 2, 1);
         break;
       }
       case 1: {
@@ -235,8 +229,7 @@ test('two_browsers_and_an_agent_agree', async ({ browser, served, agent }) => {
         await agent.call('redo', { board: BOARD });
         break;
       case 4: {
-        const p = await at(two, ref);
-        await pageMove(two, ref, p.x - 1.5, p.y + 2.5);
+        await pageMove(two, ref, -1.5, 2.5);
         break;
       }
       case 5: {

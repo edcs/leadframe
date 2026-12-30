@@ -3,6 +3,7 @@ import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { PointerController } from './drag';
+import { handleKey } from './keys';
 import { BoardStore } from './stores';
 import { CommandError } from './ws';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
@@ -23,15 +24,15 @@ beforeEach(() => {
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe('dragging a footprint', () => {
-  it('sends one move_footprint with the current revision on release', async () => {
+  it('sends one move_items with the current revision on release', async () => {
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.move({ x: 150, y: 230 });
     pointer.move({ x: 200, y: 260 });
-    expect(viewer.previews.at(-1)).toEqual(['a', 20, 26]);
+    expect(viewer.previews.at(-1)).toEqual([['a'], 10, 6]);
     pointer.up({ x: 200, y: 260 });
     await settle();
     expect(link.commands).toEqual([
-      { board: 'b', expected_revision: 7, command: 'move_footprint', id: 'a', x: 20, y: 26 },
+      { board: 'b', expected_revision: 7, command: 'move_items', ids: ['a'], dx: 10, dy: 6 },
     ]);
   });
 
@@ -78,7 +79,7 @@ describe('dragging a footprint', () => {
     // Zoom to 20 px per mm about the origin: the pointer now means other board points.
     viewer.to_screen = (x: number, y: number) => new Float64Array([x * 20, y * 20]);
     pointer.move({ x: 240, y: 400 });
-    expect(viewer.previews.at(-1)).toEqual(['a', 12, 20]);
+    expect(viewer.previews.at(-1)).toEqual([['a'], 2, 0]);
   });
 
   it('pans on the middle button without touching the footprint', () => {
@@ -138,8 +139,8 @@ describe('dragging a footprint', () => {
       origin: { kind: 'browser', client: 'me' },
       items: [],
     });
-    expect(viewer.calls.slice(-2)).toEqual(['apply_change_set', 'preview_move']);
-    expect(viewer.previews.at(-1)).toEqual(['a', 15, 23]);
+    expect(viewer.calls.slice(-2)).toEqual(['apply_change_set', 'preview_items']);
+    expect(viewer.previews.at(-1)).toEqual([['a'], 5, 3]);
   });
 
   it('leaves the board alone after a change set once the drag is over', async () => {
@@ -165,7 +166,7 @@ describe('dragging a footprint', () => {
     expect(link.commands).toEqual([]);
   });
 
-  it('says the footprint can’t move there when the board refuses the preview', async () => {
+  it('says the items can’t move there when the board refuses the preview', async () => {
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.move({ x: 150, y: 230 });
     viewer.throwOnPreview = true;
@@ -176,7 +177,7 @@ describe('dragging a footprint', () => {
   });
 });
 
-describe('R during a drag', () => {
+describe('R before a drag', () => {
   /** The server: each command is one revision more than the last. */
   const server = (from: number) => {
     let rev = from;
@@ -190,18 +191,19 @@ describe('R during a drag', () => {
       origin: { kind, client: kind === 'agent' ? 'claude' : 'me' },
       items: [],
     });
-  /** Selects the footprint, then presses on it and drags. */
-  const dragSelected = () => {
+  /** Selects the footprint, turns it, and drags it before the turn's result is in. */
+  const turnThenDrag = () => {
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.up({ x: 100, y: 200 });
+    const turned = store.rotateSelected();
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.move({ x: 150, y: 230 });
+    return turned;
   };
 
   it('the drop expects the revision the turn made, and goes through', async () => {
     server(7);
-    dragSelected();
-    const turned = store.rotateSelected();
+    const turned = turnThenDrag();
     await settle();
     changeSet(8, 'browser');
     expect(await turned).toBe(true);
@@ -209,7 +211,7 @@ describe('R during a drag', () => {
     await settle();
     expect(link.commands.map((c) => [c.command, c.expected_revision])).toEqual([
       ['rotate_footprint', 7],
-      ['move_footprint', 8],
+      ['move_items', 8],
     ]);
     expect(viewer.calls.at(-1)).not.toBe('end_preview');
     expect(get(store.notice)).toBeNull();
@@ -217,18 +219,12 @@ describe('R during a drag', () => {
 
   it('the drop still conflicts when someone else changed the board first', async () => {
     server(8);
-    dragSelected();
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
     changeSet(8, 'agent');
-    const turned = store.rotateSelected();
-    await settle();
-    changeSet(9, 'browser');
-    expect(await turned).toBe(true);
     pointer.up({ x: 150, y: 230 });
     await settle();
-    expect(link.commands.map((c) => [c.command, c.expected_revision])).toEqual([
-      ['rotate_footprint', 8],
-      ['move_footprint', 7],
-    ]);
+    expect(link.commands.map((c) => [c.command, c.expected_revision])).toEqual([['move_items', 7]]);
   });
 });
 
@@ -242,16 +238,15 @@ describe('selecting what is under the pointer', () => {
     pointer.move({ x: 150, y: 230 });
     pointer.up({ x: 150, y: 230 });
     await settle();
-    expect(viewer.previews.at(-1)?.[0]).toBe('a');
-    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['move_footprint', 'a']]);
+    expect(viewer.previews.at(-1)?.[0]).toEqual(['a']);
+    expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['move_items', ['a']]]);
     expect(get(store.selection)).toEqual(['p']);
   });
 
-  it('selects a track on a click and never drags it', async () => {
+  it('selects a track on a click, without moving it', async () => {
     viewer.candidates = { items: [track], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
-    pointer.move({ x: 150, y: 230 });
-    pointer.up({ x: 150, y: 230 });
+    pointer.up({ x: 101, y: 200 });
     await settle();
     expect(viewer.previews).toEqual([]);
     expect(link.commands).toEqual([]);
@@ -293,7 +288,7 @@ describe('selecting what is under the pointer', () => {
     pointer.move({ x: 150, y: 230 });
     pointer.up({ x: 150, y: 230 });
     await settle();
-    expect(link.commands.map((c) => c.id)).toEqual(['a']);
+    expect(link.commands.map((c) => c.ids)).toEqual([['a']]);
     expect(get(store.pickChoices)).toBeNull();
     expect(get(store.selection)).toEqual(['p']);
   });
@@ -333,7 +328,7 @@ describe('selecting what is under the pointer', () => {
     expect(get(store.pickHasMore)).toBe(false);
   });
 
-  it('drags a grouped footprint with its group, as one move_group, and keeps the group selected', async () => {
+  it('drags a grouped footprint with its group, as one move_items, and keeps the group selected', async () => {
     // A footprint in a group: KiCad selects the group; the click was on the footprint's pad.
     viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
@@ -341,12 +336,11 @@ describe('selecting what is under the pointer', () => {
     pointer.move({ x: 200, y: 260 });
     // The preview moves the whole group (the viewer expands it to every member), by the
     // offset from the press, and never one footprint alone.
-    expect(viewer.groupPreviews.at(-1)).toEqual([['g'], 10, 6]);
-    expect(viewer.previews).toEqual([]);
+    expect(viewer.previews.at(-1)).toEqual([['g'], 10, 6]);
     pointer.up({ x: 200, y: 260 });
     await settle();
     expect(link.commands).toEqual([
-      { board: 'b', expected_revision: 7, command: 'move_group', id: 'g', dx: 10, dy: 6 },
+      { board: 'b', expected_revision: 7, command: 'move_items', ids: ['g'], dx: 10, dy: 6 },
     ]);
     expect(get(store.selection)).toEqual(['g']);
   });
@@ -359,7 +353,7 @@ describe('selecting what is under the pointer', () => {
     pointer.move({ x: 150, y: 230 });
     pointer.up({ x: 150, y: 230 });
     await settle();
-    expect(link.commands.map((c) => [c.command, c.id, c.dx, c.dy])).toEqual([['move_group', 'g', 5, 3]]);
+    expect(link.commands.map((c) => [c.command, c.ids, c.dx, c.dy])).toEqual([['move_items', ['g'], 5, 3]]);
     expect(get(store.pickChoices)).toBeNull();
     expect(get(store.selection)).toEqual(['g']);
   });
@@ -381,19 +375,7 @@ describe('selecting what is under the pointer', () => {
     pointer.move({ x: 150, y: 230 });
     store.handleFrame({ type: 'change_set', board: 'b', revision: 8, origin: { kind: 'agent', client: 'claude' }, items: [] });
     expect(viewer.calls.slice(-2)).toEqual(['apply_change_set', 'preview_items']);
-    expect(viewer.groupPreviews.at(-1)).toEqual([['g'], 5, 3]);
-  });
-
-  it('R during a group drag does nothing: there is no turn for a group', async () => {
-    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
-    expect(pointer.draggingGroup()).toBe(false);
-    pointer.down({ x: 100, y: 200, button: 0, space: false });
-    expect(pointer.draggingGroup()).toBe(false);
-    pointer.move({ x: 150, y: 230 });
-    expect(pointer.draggingGroup()).toBe(true);
-    pointer.up({ x: 150, y: 230 });
-    await settle();
-    expect(pointer.draggingGroup()).toBe(false);
+    expect(viewer.previews.at(-1)).toEqual([['g'], 5, 3]);
   });
 
   it('drops a group drag with a notice when the group goes away mid-drag', () => {
@@ -404,7 +386,7 @@ describe('selecting what is under the pointer', () => {
     delete viewer.others.g;
     pointer.move({ x: 200, y: 260 });
     expect(viewer.calls.at(-1)).toBe('end_preview');
-    expect(get(store.notice)?.text).toMatch(/group .*gone/i);
+    expect(get(store.notice)?.text).toMatch(/gone/i);
   });
 
   it('R turns the footprint a click on its group landed on', async () => {
@@ -581,5 +563,217 @@ describe('selecting with a box and with modifiers', () => {
     click('remove');
     expect(get(store.pickChoices)).toBeNull();
     expect(get(store.selection)).toEqual(['a']);
+  });
+});
+
+describe('moving any item', () => {
+  const via = { id: 'v', kind: 'via', label: 'GND' };
+  const track = { id: 't', kind: 'track', label: 'VCC' };
+  const press = (x = 100, y = 200) => pointer.down({ x, y, button: 0, space: false });
+  const key = (k: string, shiftKey = false, ctrlKey = false) =>
+    handleKey({ key: k, ctrlKey, metaKey: false, shiftKey, target: null, preventDefault() {} }, store);
+  /** The pointer over a canvas pixel, as the canvas reports it. */
+  const hover = (x: number, y: number) => {
+    pointer.move({ x, y });
+    store.pointerAt({ x, y });
+  };
+  beforeEach(() => {
+    viewer.others.v = { kind: 'via' };
+  });
+
+  it('dragging_a_track_sends_one_move_items_with_the_snapped_delta', async () => {
+    viewer.candidates = { items: [track], more: [] };
+    // The press is off the track's end, which is then what lands under the pointer.
+    viewer.anchors.t = [10.2, 20.1];
+    press();
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(link.commands).toEqual([
+      { board: 'b', expected_revision: 7, command: 'move_items', ids: ['t'], dx: 4.8, dy: 2.9 },
+    ]);
+    expect(get(store.selection)).toEqual(['t']);
+  });
+
+  it('dragging_a_selection_of_three_moves_all_three', async () => {
+    store.select(['p', 't', 'v']);
+    viewer.rawHits = [track];
+    viewer.candidates = { items: [track], more: [] };
+    press();
+    pointer.move({ x: 150, y: 230 });
+    expect(viewer.previews.at(-1)?.[0]).toEqual(['a', 't', 'v']);
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['move_items', ['a', 't', 'v']]]);
+    expect(get(store.selection)).toEqual(['p', 't', 'v']);
+  });
+
+  it('the_move_tool_follows_the_pointer_and_a_click_drops_it', async () => {
+    viewer.anchors.v = [30, 30];
+    store.select(['v']);
+    hover(310, 300);
+    key('m');
+    expect(viewer.previews.at(-1)).toEqual([['v'], 1, 0]);
+    hover(350, 320);
+    expect(viewer.previews.at(-1)).toEqual([['v'], 5, 2]);
+    press(350, 320);
+    pointer.up({ x: 350, y: 320 });
+    await settle();
+    expect(link.commands).toEqual([
+      { board: 'b', expected_revision: 7, command: 'move_items', ids: ['v'], dx: 5, dy: 2 },
+    ]);
+    expect(get(store.selection)).toEqual(['v']);
+    // The tool is over: the pointer moves nothing.
+    const drawn = viewer.previews.length;
+    hover(400, 400);
+    expect(viewer.previews.length).toBe(drawn);
+    expect(pointer.moving()).toBe(false);
+  });
+
+  it('m with nothing selected does nothing', async () => {
+    hover(100, 200);
+    key('m');
+    expect(pointer.moving()).toBe(false);
+    expect(viewer.previews).toEqual([]);
+  });
+
+  it('a middle drag pans during the move tool, and the items stay under the pointer', () => {
+    store.select(['v']);
+    hover(100, 200);
+    key('m');
+    pointer.down({ x: 100, y: 200, button: 1, space: false });
+    pointer.move({ x: 130, y: 210 });
+    pointer.up({ x: 130, y: 210 });
+    expect(viewer.calls).toContain('pan');
+    expect(pointer.moving()).toBe(true);
+    expect(link.commands).toEqual([]);
+  });
+
+  it('r_and_f_while_moving_turn_and_flip_about_the_grab_point_and_the_drop_sends_one_batch', async () => {
+    store.select(['a', 't']);
+    hover(120, 210);
+    key('m');
+    key('r');
+    key('R', true);
+    key('f');
+    expect(viewer.turned.at(-1)).toEqual([
+      ['a', 't'],
+      [{ rotate: 90 }, { rotate: -90 }, 'flip'],
+      10,
+      20,
+      2,
+      1,
+    ]);
+    press(150, 230);
+    await settle();
+    const about = { x: 10, y: 20 };
+    const ids = ['a', 't'];
+    expect(link.commands).toEqual([
+      {
+        board: 'b',
+        expected_revision: 7,
+        command: 'batch',
+        commands: [
+          { command: 'rotate_items', ids, angle: 90, about },
+          { command: 'rotate_items', ids, angle: -90, about },
+          { command: 'flip_items', ids, about },
+          { command: 'move_items', ids, dx: 5, dy: 3 },
+        ],
+      },
+    ]);
+  });
+
+  it('r during a drag turns the preview, the other way seen from the back', async () => {
+    viewer.viewState.from_back = true;
+    press();
+    pointer.move({ x: 150, y: 230 });
+    key('r');
+    expect(viewer.turned.at(-1)?.[1]).toEqual([{ rotate: -90 }]);
+    expect(link.commands).toEqual([]);
+  });
+
+  it('a lone footprint is marked where its turns and the move put it', () => {
+    store.select(['a']);
+    viewer.anchors.a = [12, 20];
+    hover(120, 200);
+    key('m');
+    key('r');
+    // 2 mm left of the anchor, turned counter-clockwise, is 2 mm below it.
+    expect(get(store.selectedAt)).toEqual({ x: 12, y: 22 });
+  });
+
+  it('escape_puts_a_moving_selection_back_and_sends_nothing', async () => {
+    store.select(['a', 't']);
+    hover(100, 200);
+    key('m');
+    hover(150, 230);
+    expect(pointer.escape()).toBe(true);
+    expect(viewer.calls.at(-1)).toBe('end_preview');
+    press(150, 230);
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(link.commands).toEqual([]);
+  });
+
+  it('Ctrl+Z during a move puts the items back and undoes nothing', async () => {
+    store.select(['t']);
+    hover(100, 200);
+    key('m');
+    key('z', false, true);
+    await settle();
+    expect(pointer.moving()).toBe(false);
+    expect(link.commands).toEqual([]);
+  });
+
+  it('a drop where the items were picked up sends nothing', async () => {
+    store.select(['t']);
+    hover(100, 200);
+    key('m');
+    press();
+    await settle();
+    expect(link.commands).toEqual([]);
+    expect(viewer.calls.at(-1)).toBe('end_preview');
+  });
+
+  it('a locked item in the selection moves nothing, by drag or with M, and says why', async () => {
+    store.select(['a', 't']);
+    viewer.locked = ['t'];
+    viewer.rawHits = [track];
+    press();
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    expect(get(store.notice)?.text).toMatch(/locked/i);
+    store.dismiss();
+    hover(100, 200);
+    key('m');
+    expect(get(store.notice)?.text).toMatch(/locked/i);
+    await settle();
+    expect(viewer.previews).toEqual([]);
+    expect(link.commands).toEqual([]);
+    expect(get(store.selection)).toEqual(['a', 't']);
+  });
+
+  it('a drag on a pad of a locked footprint selects the pad and moves nothing', async () => {
+    viewer.candidates = { items: [{ id: 'p', kind: 'pad', label: 'U1.1' }], more: [] };
+    viewer.locked = ['a'];
+    press();
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(get(store.selection)).toEqual(['p']);
+    expect(get(store.notice)?.text).toMatch(/locked/i);
+    expect(viewer.previews).toEqual([]);
+    expect(link.commands).toEqual([]);
+  });
+
+  it('an agent deleting one of the moving items ends the move with a notice', () => {
+    store.select(['t', 'v']);
+    hover(100, 200);
+    key('m');
+    viewer.throwOnPreview = true;
+    delete viewer.others.v;
+    store.handleFrame({ type: 'change_set', board: 'b', revision: 8, origin: { kind: 'agent', client: 'claude' }, items: [] });
+    expect(pointer.moving()).toBe(false);
+    expect(get(store.notice)?.text).toMatch(/gone/i);
   });
 });

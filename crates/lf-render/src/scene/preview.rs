@@ -1,4 +1,4 @@
-// Ported from KiCad: none (Leadframe's drag preview; KiCad's move tool moves the items in its view and redraws them)
+// Ported from KiCad: none (Leadframe's drag preview; KiCad's move tool moves, turns and flips the items in its view and redraws them)
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
-use lf_board::{Board, BoardItem, ItemId};
+use lf_board::{Board, BoardItem, ItemId, ItemTransform};
 use lf_geom::Vector2I;
 
 use super::{
@@ -38,6 +38,8 @@ pub struct Preview {
     images: Vec<SceneImage>,
     /// The items asked for.
     ids: Vec<ItemId>,
+    /// The turns and flips made before the move, in order.
+    turns: Vec<ItemTransform>,
     offset: Vector2I,
     /// The offset the copies were drawn at: they draw shifted by the difference.
     drawn_offset: Vector2I,
@@ -84,6 +86,11 @@ impl Preview {
     /// The items asked for.
     pub fn ids(&self) -> &[ItemId] {
         &self.ids
+    }
+
+    /// The turns and flips made before the move, in order.
+    pub fn turns(&self) -> &[ItemTransform] {
+        &self.turns
     }
 
     /// The offset the items are moved by.
@@ -338,12 +345,26 @@ impl Scene {
     /// and calling [`Scene::update_items`]: a preview left set reads its copies again from the
     /// moved board and moves the items twice.
     pub fn set_preview(&mut self, board: &Board, ids: &[ItemId], offset: Vector2I) {
-        if offset == Vector2I::default() {
+        self.set_turned_preview(board, ids, &[], offset);
+    }
+
+    /// [`Scene::set_preview`] for items turned or flipped by `turns`, in order, before the
+    /// move ([`Board::previewed_copies`]). New turns draw the copies again; the preview is
+    /// cleared only when there is neither a turn nor an offset.
+    pub fn set_turned_preview(
+        &mut self,
+        board: &Board,
+        ids: &[ItemId],
+        turns: &[ItemTransform],
+        offset: Vector2I,
+    ) {
+        if turns.is_empty() && offset == Vector2I::default() {
             self.clear_preview();
             return;
         }
         if let Some(p) = &mut self.preview
             && p.ids == ids
+            && p.turns == turns
         {
             // Only the renderer's shift changes: not the scene's generation, which would have a
             // renderer check every mesh and the emphasis again.
@@ -357,6 +378,7 @@ impl Scene {
             hidden: Vec::new(),
             images: Vec::new(),
             ids: ids.to_vec(),
+            turns: turns.to_vec(),
             offset,
             drawn_offset: offset,
             set_at: crate::clock::now_ms(),
@@ -378,7 +400,7 @@ impl Scene {
         let Some(p) = &self.preview else {
             return false;
         };
-        let moved = match board.moved_copies(&p.ids, offset) {
+        let moved = match board.previewed_copies(&p.ids, &p.turns, offset) {
             Ok(moved) if !moved.is_empty() => moved,
             _ => return false,
         };
@@ -477,6 +499,7 @@ impl Scene {
             let _ = ctx.display_names.set(display);
         }
         let Preview {
+            turns,
             layers,
             images,
             copies,
@@ -490,6 +513,7 @@ impl Scene {
         names.clear();
         ctx.moved = Some(copies);
         ctx.moved_by = *drawn_offset;
+        ctx.turns = turns;
         for owner in owners.iter() {
             let Some(item) = copies.get(owner) else {
                 continue;

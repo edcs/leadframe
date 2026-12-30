@@ -196,6 +196,19 @@ impl LocalRatsnest {
         &self.lines
     }
 
+    /// Puts every moving end where `map` does, as a drag that turns or flips what it holds
+    /// has it before its offset.
+    pub fn map_moving(&mut self, map: &dyn Fn(Vector2I) -> Vector2I) {
+        for net in &mut self.nets {
+            for p in &mut net.moving {
+                *p = map(*p);
+            }
+        }
+        for (a, b) in &mut self.within {
+            (*a, *b) = (map(*a), map(*b));
+        }
+    }
+
     /// The items whose static lines are hidden meanwhile (`BlockRatsnestItems`).
     pub fn blocked(&self) -> &HashSet<ItemId> {
         &self.blocked

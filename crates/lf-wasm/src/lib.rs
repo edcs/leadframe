@@ -9,6 +9,7 @@
 //! the footprints). Lengths are millimetres and angles degrees; pixels are canvas pixels
 //! from the top-left corner.
 
+pub mod drag_origin;
 pub mod inspect;
 pub mod replica;
 
@@ -216,6 +217,39 @@ impl Viewer {
         self.replica
             .preview_items(ids_json, dx_mm, dy_mm)
             .map_err(js_error)
+    }
+
+    /// Draws the items turned or flipped about `(about_x_mm, about_y_mm)`, then moved by the
+    /// offset (mm), as a move shows them after R or F. `turns_json` is the turns and flips in
+    /// order, such as `[{"rotate": 90}, "flip"]`: a turn in degrees counter-clockwise, a flip
+    /// left to right. Throws as `preview_items` does.
+    pub fn preview_turned(
+        &mut self,
+        ids_json: &str,
+        turns_json: &str,
+        about_x_mm: f64,
+        about_y_mm: f64,
+        dx_mm: f64,
+        dy_mm: f64,
+    ) -> Result<(), JsValue> {
+        self.replica
+            .preview_turned(ids_json, turns_json, (about_x_mm, about_y_mm), dx_mm, dy_mm)
+            .map_err(js_error)
+    }
+
+    /// `[x, y]` in mm: the anchor of the items (a JSON array of IDs) that a move of them picks
+    /// up, KiCad's `BestDragOrigin` for the pointer at a canvas pixel; the point under the pixel
+    /// when they have no anchor.
+    pub fn drag_origin(&self, ids_json: &str, px_x: f64, px_y: f64) -> Result<Vec<f64>, JsValue> {
+        drag_origin::drag_origin(&self.replica, ids_json, px_x, px_y)
+            .map(|p| p.to_vec())
+            .map_err(js_error)
+    }
+
+    /// Whether a move of the items (a JSON array of IDs) is refused because one is locked, is in
+    /// a locked group or holds a locked item, as KiCad's move leaves a locked selection alone.
+    pub fn holds_locked(&self, ids_json: &str) -> Result<bool, JsValue> {
+        drag_origin::holds_locked(&self.replica, ids_json).map_err(js_error)
     }
 
     /// Ends the preview: the board is drawn as it is.

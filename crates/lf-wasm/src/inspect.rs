@@ -566,7 +566,7 @@ fn pad_anchors(out: &mut Vec<Vector2I>, pad: &lf_board::Pad, t: Option<&lf_geom:
 }
 
 /// A drawn shape's snap points, `handleShape`'s.
-fn shape_anchors(
+pub(crate) fn shape_anchors(
     out: &mut Vec<Vector2I>,
     shape: &lf_board::Shape,
     t: Option<&lf_geom::TransformTrs>,
@@ -686,7 +686,7 @@ pub fn snap(replica: &Replica, px: f64, py: f64, radius_px: f64) -> Result<Optio
 }
 
 /// IDs from a JSON array of UUIDs or footprint references.
-fn ids_of(board: &Board, json: &str) -> Result<Vec<ItemId>, String> {
+pub(crate) fn ids_of(board: &Board, json: &str) -> Result<Vec<ItemId>, String> {
     let names: Vec<String> =
         serde_json::from_str(json).map_err(|e| format!("the selection is an array of IDs: {e}"))?;
     names.iter().map(|n| resolve(board, n)).collect()

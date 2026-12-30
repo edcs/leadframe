@@ -1,13 +1,13 @@
-// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea) @ 97647cd
-// Deliberate differences: only footprints and groups move, one at a time even when several items are selected; a drag on any other item does nothing and the release selects it. A drag moves the selection when the press is on one of its items, not anywhere in its bounding box. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
+// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea), pcbnew/tools/edit_tool_move_fct.cpp (doMoveSelection: what a move takes, the anchor it follows the pointer by, turns and flips while moving, the click that drops it, and the locked items it leaves), pcbnew/tools/edit_tool.cpp (Rotate and Flip during a move) @ 97647cd
+// Deliberate differences: a drag moves the selection when the press is on one of its items, not anywhere in its bounding box, and a drag on an item outside the selection moves that item, where KiCad draws a box. A drag of tracks and vias moves them, where KiCad's drag starts the router. A footprint's field or drawing moves its footprint, not itself. M with nothing selected does nothing, where KiCad picks what is under the pointer. F while moving flips about the point the items were picked up by, where KiCad flips several items about the middle of their box and a lone rectangle or table about its own. There is no grid, so the pointer isn't snapped to one, and it isn't snapped to other items' anchors. There is no Override locks. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Pointer handling for the board: select any item, by click or by box, drag a footprint (a pad
-// or other child drags its footprint, as KiCad promotes it) or a group (a press on a grouped
-// item drags the whole group, as PCB_GROUP::Move moves every member), pan and zoom.
+// Pointer handling for the board: select any item, by click or by box, move any selection by
+// drag or with the move tool (a pad or other child of a footprint moves its footprint, as KiCad
+// promotes it), pan and zoom.
 import { get } from 'svelte/store';
 
-import { footprintOf, isCrossing, type Candidates, type SelectMode } from './selection';
-import type { BoardStore, ViewerLike } from './stores';
+import { footprintOf, isCrossing, type Candidates, type HitSummary, type SelectMode } from './selection';
+import type { BoardStore, Mover, Turn, ViewerLike } from './stores';
 
 /** Pixels the pointer must travel before a press becomes a drag. */
 const DRAG_THRESHOLD = 3;
@@ -21,6 +21,8 @@ export interface PressEvent {
   mode?: SelectMode;
 }
 
+type Pixel = { x: number; y: number };
+
 type Mode =
   | { kind: 'idle' }
   | { kind: 'pan'; x: number; y: number }
@@ -28,29 +30,12 @@ type Mode =
       kind: 'item';
       /** What a click here selects. */
       candidates: Candidates;
-      /** The item the press was on when it was already selected: a drag moves it. */
+      /** The item the press was on when it was already selected: a drag moves the selection. */
       onSelection: string | null;
-      startPx: { x: number; y: number };
+      startPx: Pixel;
       dragging: boolean;
-      /** The footprint a drag moves, if any. */
-      footprint: {
-        id: string;
-        /** Where the pointer is from the footprint's anchor, in mm, at the press. */
-        grab: { x: number; y: number };
-        /** The revision the user saw at the press; the move is conditional on it. */
-        revision: number;
-        last: { x: number; y: number } | null;
-      } | null;
-      /** The group a drag moves, if any: a press on a grouped item drags the group. */
-      group: {
-        id: string;
-        /** The board point under the press, in mm; the drag moves the group by the
-         * pointer's offset from it. */
-        start: { x: number; y: number };
-        /** The revision the user saw at the press; the move is conditional on it. */
-        revision: number;
-        last: { x: number; y: number } | null;
-      } | null;
+      /** The revision the user saw at the press; the move is conditional on it. */
+      revision: number;
     }
   /** A press whose drag draws a selection box. */
   | {
@@ -70,22 +55,48 @@ type Mode =
 /** Rounds to 0.001 mm (a micrometre), which is finer than any grid and drops float noise. */
 const round = (v: number) => Math.round(v * 1000) / 1000;
 
-export class PointerController {
+const LOCKED = 'Selection contains locked items.';
+
+/** Items being moved, by a drag or by the move tool. */
+interface Moving {
+  ids: string[];
+  /** The anchor they were picked up by, in page mm, where the board has them. */
+  origin: { x: number; y: number };
+  /** The revision the move is conditional on. */
+  revision: number;
+  /** The turns and flips made so far, in order, about `origin`. */
+  turns: Turn[];
+  /** How far the anchor is from `origin`, in mm: the pointer is at the anchor. */
+  delta: { x: number; y: number };
+  /** The item dragged from outside the selection, which the drop selects; a move abandoned
+   * leaves the selection as it was, as KiCad's does. */
+  select: HitSummary | null;
+  /** Where the board has the lone selected footprint, read once: the list of footprints is
+   * too big to read on every pointer move. */
+  mark?: { id: string; x: number; y: number };
+}
+
+export class PointerController implements Mover {
   private mode: Mode = { kind: 'idle' };
+  private held: Moving | null = null;
+  /** Where the pointer last was, in canvas pixels. */
+  private last: Pixel | null = null;
   private readonly unsubscribe: () => void;
 
   constructor(
     private readonly viewer: ViewerLike,
     private readonly store: BoardStore,
   ) {
-    // A change set for the dragged footprint (a rotation with R, an agent's edit) ends its
-    // preview in the viewer; the drag draws it again from the board as it now is.
+    store.mover = this;
+    // A change set for the moved items (an agent's edit) ends their preview in the viewer; the
+    // move draws it again from the board as it now is.
     this.unsubscribe = store.revision.subscribe(() => this.boardChanged());
   }
 
   /** Stops following the board. */
   dispose(): void {
     this.store.selectionBox.set(null);
+    if (this.store.mover === this) this.store.mover = null;
     this.unsubscribe();
   }
 
@@ -101,6 +112,13 @@ export class PointerController {
       return;
     }
     if (e.button !== 0) return;
+    this.last = { x: e.x, y: e.y };
+    // A click drops what the move tool holds, and does nothing else.
+    if (this.held) {
+      this.mode = { kind: 'idle' };
+      this.drop(e);
+      return;
+    }
     if (get(this.store.measure.active)) {
       // The tool takes the click, as KiCad's does: nothing is selected or dragged.
       this.store.measure.click(e.x, e.y);
@@ -128,39 +146,13 @@ export class PointerController {
       this.mode = { kind: 'box', candidates, mode, start, startPx, dragging: false };
       return;
     }
-    // What a drag moves: the selection under the press, or the one item a click here selects
-    // (for a group, the item under the press it stands for, as a grouped footprint).
-    const single = candidates.items.length === 1 ? candidates.items[0] : null;
-    const groupId =
-      onSelection !== null
-        ? this.isGroup(onSelection)
-          ? onSelection
-          : null
-        : single?.kind === 'group'
-          ? single.id
-          : null;
-    const target = onSelection ?? (single ? (single.from ?? single.id) : null);
-    const fpId = target === null || groupId !== null ? null : footprintOf(this.viewer, target);
-    const fp = fpId === null ? undefined : this.viewer.footprints().find((f) => f.id === fpId);
-    const at = this.toMm(e.x, e.y);
     this.mode = {
       kind: 'item',
       candidates,
       onSelection,
-      startPx: { x: e.x, y: e.y },
+      startPx,
       dragging: false,
-      footprint: fp
-        ? {
-            id: fp.id,
-            grab: { x: at.x - fp.x, y: at.y - fp.y },
-            revision: this.store.pressRevision(),
-            last: null,
-          }
-        : null,
-      group:
-        groupId !== null
-          ? { id: groupId, start: at, revision: this.store.pressRevision(), last: null }
-          : null,
+      revision: this.store.pressRevision(),
     };
   }
 
@@ -176,18 +168,170 @@ export class PointerController {
     return hit?.id ?? null;
   }
 
-  private isGroup(id: string): boolean {
+  private exists(id: string): boolean {
     try {
-      return this.viewer.describe(id, '').kind === 'group';
+      this.viewer.describe(id, '');
+      return true;
     } catch {
       return false;
     }
   }
 
-  /** Whether a group is being dragged: R then does nothing, as there is no turn for a group
-   * and turning one member alone would break the group apart. */
-  draggingGroup(): boolean {
-    return this.mode.kind === 'item' && this.mode.dragging && this.mode.group !== null;
+  /** Whether items are being moved, by a drag or the move tool. */
+  moving(): boolean {
+    return this.held !== null;
+  }
+
+  /** KiCad's Move: the selection follows the pointer from the anchor of it nearest the
+   * pointer, until a click drops it. Does nothing with nothing selected, or a button held. */
+  startMoveTool(): void {
+    if (this.held || (this.mode.kind !== 'idle' && this.mode.kind !== 'pan')) return;
+    const at = this.store.hoverAt ?? this.last;
+    const ids = this.store.moveTargets();
+    if (!at || ids.length === 0) return;
+    this.store.closeChoices();
+    this.store.measure.leave();
+    this.store.localRatsnest.end();
+    if (this.pickUp(ids, at, this.store.pressRevision())) this.follow(at);
+  }
+
+  /** Picks the items up by their anchor nearest a pixel. False, saying why, when a lock keeps
+   * them where they are, as KiCad's move leaves a locked selection alone. */
+  private pickUp(ids: string[], at: Pixel, revision: number, select: HitSummary | null = null): boolean {
+    const json = JSON.stringify(ids);
+    let origin: ArrayLike<number>;
+    try {
+      if (this.viewer.holds_locked(json)) {
+        // KiCad has selected what was pressed before its move refuses it.
+        if (select) this.selectDragged(select);
+        this.store.say(LOCKED);
+        return false;
+      }
+      origin = this.viewer.drag_origin(json, at.x, at.y);
+    } catch {
+      // An item went away since the press.
+      return false;
+    }
+    this.held = {
+      ids,
+      origin: { x: origin[0], y: origin[1] },
+      revision,
+      turns: [],
+      delta: { x: 0, y: 0 },
+      select,
+    };
+    return true;
+  }
+
+  private selectDragged(item: HitSummary): void {
+    if (!get(this.store.selection).includes(item.id)) {
+      this.store.select([item.id], 'replace', item.from ?? null);
+    }
+  }
+
+  /** A drag passes the threshold: it moves the selection when the press is on it, else the one
+   * item a click there selects, and nothing where a click would ask. */
+  private startDrag(m: Extract<Mode, { kind: 'item' }>): void {
+    if (m.onSelection !== null) {
+      this.pickUp(this.store.moveTargets(), m.startPx, m.revision);
+    } else if (m.candidates.items.length === 1) {
+      const [single] = m.candidates.items;
+      const id = footprintOf(this.viewer, single.id) ?? single.id;
+      this.pickUp([id], m.startPx, m.revision, single);
+    }
+  }
+
+  /** Moves what is held so that the anchor it was picked up by is under the pointer. */
+  private follow(at: Pixel): void {
+    const held = this.held;
+    if (!held) return;
+    const p = this.toMm(at.x, at.y);
+    held.delta = { x: round(p.x - held.origin.x), y: round(p.y - held.origin.y) };
+    if (!this.draw()) this.lost();
+  }
+
+  /** Draws what is held where it is now, over the board as it is. The viewer expands a group
+   * as the commands do, so the preview is what the drop commits. False when it can't. */
+  private draw(): boolean {
+    const held = this.held;
+    if (!held) return true;
+    const { origin, delta, turns } = held;
+    const ids = JSON.stringify(held.ids);
+    try {
+      if (turns.length === 0) this.viewer.preview_items(ids, delta.x, delta.y);
+      else {
+        this.viewer.preview_turned(ids, JSON.stringify(turns), origin.x, origin.y, delta.x, delta.y);
+      }
+    } catch {
+      return false;
+    }
+    this.showPosition(held);
+    this.store.invalidate();
+    return true;
+  }
+
+  /** Marks a lone selected footprint where the preview has it. */
+  private showPosition(held: Moving): void {
+    const selected = get(this.store.selection);
+    if (selected.length !== 1 || !held.ids.includes(selected[0])) return;
+    if (held.mark?.id !== selected[0]) {
+      const found = this.viewer.footprints().find((f) => f.id === selected[0]);
+      if (!found) return;
+      held.mark = { id: found.id, x: found.x, y: found.y };
+    }
+    const fp = held.mark;
+    let x = fp.x - held.origin.x;
+    let y = fp.y - held.origin.y;
+    for (const turn of held.turns) {
+      if (turn === 'flip') x = -x;
+      else {
+        // Counter-clockwise on screen, with Y down.
+        const a = (turn.rotate * Math.PI) / 180;
+        [x, y] = [x * Math.cos(a) + y * Math.sin(a), y * Math.cos(a) - x * Math.sin(a)];
+      }
+    }
+    this.store.setPreview(
+      round(x + held.origin.x + held.delta.x),
+      round(y + held.origin.y + held.delta.y),
+    );
+  }
+
+  /** What is held can't be drawn: an item was deleted under the move (by an agent, or a
+   * snapshot replaced the board), or the board refuses the move (off its range). */
+  private lost(): void {
+    const held = this.held;
+    if (!held) return;
+    const there = held.ids.every((id) => this.exists(id));
+    this.abandon();
+    this.store.say(there ? 'The items can’t move there.' : 'An item being moved is gone.');
+  }
+
+  private abandon(): void {
+    this.held = null;
+    this.mode = { kind: 'idle' };
+    this.rollBack();
+  }
+
+  /** KiCad's Rotate during a move: 90 degrees about the anchor, the other way seen from the
+   * back, so it turns that way on screen. */
+  turn(clockwise: boolean): void {
+    const back = this.viewer.view_options().from_back;
+    this.transform({ rotate: clockwise !== back ? -90 : 90 });
+  }
+
+  /** KiCad's Flip during a move, about the anchor. */
+  flip(): void {
+    this.transform('flip');
+  }
+
+  private transform(turn: Turn): void {
+    const held = this.held;
+    if (!held) return;
+    held.turns.push(turn);
+    if (this.draw()) return;
+    held.turns.pop();
+    if (!this.draw()) this.lost();
+    else this.store.say('These items can’t be turned or flipped there.');
   }
 
   /** The board point under a pixel, with the camera as it is now (it can zoom mid-drag). */
@@ -199,31 +343,22 @@ export class PointerController {
     return { x: (px - o[0]) / sx, y: (py - o[1]) / sy };
   }
 
-  move(e: { x: number; y: number }): void {
+  move(e: Pixel): void {
+    this.last = { x: e.x, y: e.y };
     const m = this.mode;
     if (m.kind === 'pan') {
       this.viewer.pan(e.x - m.x, e.y - m.y);
       m.x = e.x;
       m.y = e.y;
+      this.follow(e);
       this.store.invalidate();
     } else if (m.kind === 'item') {
-      if (!m.dragging && Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) < DRAG_THRESHOLD) return;
-      m.dragging = true;
-      const g = m.group;
-      if (g) {
-        const at = this.toMm(e.x, e.y);
-        g.last = { x: round(at.x - g.start.x), y: round(at.y - g.start.y) };
-        this.previewGroup(g.id, g.last.x, g.last.y);
-        return;
+      if (!m.dragging) {
+        if (Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) < DRAG_THRESHOLD) return;
+        m.dragging = true;
+        this.startDrag(m);
       }
-      const f = m.footprint;
-      // Only footprints move; a drag on anything else does nothing until the release.
-      if (!f) return;
-      const at = this.toMm(e.x, e.y);
-      const x = round(at.x - f.grab.x);
-      const y = round(at.y - f.grab.y);
-      f.last = { x, y };
-      this.preview(f.id, x, y);
+      this.follow(e);
     } else if (m.kind === 'box') {
       if (!m.dragging) {
         if (Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) < DRAG_THRESHOLD) return;
@@ -234,55 +369,19 @@ export class PointerController {
       this.store.selectionBox.set({ from: m.start, to: this.toMm(e.x, e.y), crossing: isCrossing(m.startPx, e) });
     } else if (m.kind === 'measure' || m.kind === 'localRatsnest') {
       if (Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) >= DRAG_THRESHOLD) m.dragging = true;
+    } else {
+      // The move tool's items follow the pointer with no button held.
+      this.follow(e);
     }
   }
 
-  /** Draws the dragged footprint with its anchor at `(x, y)` mm, over the board as it is. */
-  private preview(id: string, x: number, y: number): void {
-    try {
-      this.viewer.preview_move(id, x, y);
-    } catch {
-      // The footprint went away under the drag (an agent deleted it, or a snapshot replaced
-      // the board), or the board refuses the move (off its range): drop the drag.
-      const there = this.viewer.footprints().some((f) => f.id === id);
-      this.mode = { kind: 'idle' };
-      this.rollBack();
-      this.store.say(there ? 'The footprint can’t move there.' : 'The footprint being dragged is gone.');
-      return;
-    }
-    if (this.isOnlySelected(id)) this.store.setPreview(x, y);
-    this.store.invalidate();
-  }
-
-  /** Draws the group and every member moved by `(dx, dy)` mm over the board as it is. The
-   * viewer expands the group as `move_group` does, so the preview is what the drop commits. */
-  private previewGroup(id: string, dx: number, dy: number): void {
-    try {
-      this.viewer.preview_items(JSON.stringify([id]), dx, dy);
-    } catch {
-      const there = this.isGroup(id);
-      this.mode = { kind: 'idle' };
-      this.rollBack();
-      this.store.say(there ? 'The group can’t move there.' : 'The group being dragged is gone.');
-      return;
-    }
-    this.store.invalidate();
-  }
-
-  /** The board changed under a drag: the preview is drawn again where the pointer has it. */
+  /** The board changed under a move: the preview is drawn again where the pointer has it. */
   private boardChanged(): void {
-    const m = this.mode;
-    if (m.kind !== 'item' || !m.dragging) return;
-    if (m.group?.last) this.previewGroup(m.group.id, m.group.last.x, m.group.last.y);
-    else if (m.footprint?.last) this.preview(m.footprint.id, m.footprint.last.x, m.footprint.last.y);
+    if (this.held) delete this.held.mark;
+    if (this.held && !this.draw()) this.lost();
   }
 
-  /** Whether the item mode has a drag with somewhere to drop. */
-  private static moving(m: Mode): boolean {
-    return m.kind === 'item' && m.dragging && Boolean(m.group?.last ?? m.footprint?.last);
-  }
-
-  up(e: { x: number; y: number }): void {
+  up(e: Pixel): void {
     const m = this.mode;
     this.mode = { kind: 'idle' };
     if (m.kind === 'measure') {
@@ -300,34 +399,24 @@ export class PointerController {
       const crossing = isCrossing(m.startPx, e);
       this.store.select(this.viewer.items_in_box(m.start.x, m.start.y, to.x, to.y, crossing), m.mode);
     } else if (m.kind === 'item') {
-      const g = m.group;
-      if (m.dragging && g?.last) {
-        // The group stays selected, as the click on its member selected it.
-        if (!get(this.store.selection).includes(g.id)) {
-          this.store.select([g.id], 'replace', m.candidates.items[0]?.from ?? null);
-        }
-        void this.commitGroup(g.id, g.last.x, g.last.y, g.revision);
-        return;
+      if (this.held) this.drop(e);
+      // A drag that moved nothing: a click where it would ask, else the lock has said why.
+      else if (!m.dragging || (m.onSelection === null && m.candidates.items.length !== 1)) {
+        this.click(m.candidates, m.startPx);
       }
-      const f = m.footprint;
-      if (m.dragging && f?.last) {
-        // The item dragged stays selected: the pad, when a pad's footprint was moved.
-        const first = m.candidates.items[0];
-        const moved = m.onSelection ?? first.id;
-        if (!get(this.store.selection).includes(moved)) {
-          this.store.select([moved], 'replace', first.from ?? null);
-        }
-        if (this.isOnlySelected(f.id)) this.store.setPreview(f.last.x, f.last.y);
-        void this.commit(f.id, f.last.x, f.last.y, f.revision);
-        return;
-      }
-      this.click(m.candidates, m.startPx);
     }
   }
 
-  private isOnlySelected(id: string): boolean {
-    const selected = get(this.store.selection);
-    return selected.length === 1 && selected[0] === id;
+  /** Commits the move where the pointer is. */
+  private drop(e: Pixel): void {
+    this.follow(e);
+    const held = this.held;
+    if (!held) return;
+    this.held = null;
+    if (held.select) this.selectDragged(held.select);
+    // Put down where it was picked up: there is nothing to do.
+    if (held.turns.length === 0 && held.delta.x === 0 && held.delta.y === 0) this.rollBack();
+    else void this.commit(held);
   }
 
   /** A click selects the one item KiCad would, or opens the pick list where it would ask; the
@@ -347,40 +436,32 @@ export class PointerController {
     else if (mode === 'replace') this.store.select([]);
   }
 
-  /** Abandons a drag, as when the pointer is cancelled. */
+  /** Abandons a move or a box, as when the pointer is cancelled. */
   cancel(): void {
-    if (PointerController.moving(this.mode)) this.rollBack();
+    if (this.held) this.abandon();
     this.store.selectionBox.set(null);
     this.mode = { kind: 'idle' };
   }
 
-  /** Esc: abandons a footprint or group drag, as KiCad's move tool does, or a selection box,
-   * and gives whether there was one. Without either the key is left to the rest of the app. */
+  /** Esc: abandons a move, as KiCad's move tool does, or a selection box, and gives whether
+   * there was one. Without either the key is left to the rest of the app. */
   escape(): boolean {
     const boxing = this.mode.kind === 'box' && this.mode.dragging;
-    if (!boxing && !PointerController.moving(this.mode)) return false;
+    if (!boxing && !this.held) return false;
     this.cancel();
     return true;
   }
 
-  private async commit(id: string, x: number, y: number, revision: number): Promise<void> {
+  private async commit(held: Moving): Promise<void> {
+    const { ids, turns, origin, delta, revision } = held;
     try {
-      // An R during the drag made a revision of this client's own: the drop expects it.
+      // A turn sent before the drag made a revision of this client's own: the drop expects it.
       const expected = await this.store.revisionAfterOwn(revision);
-      const result = (await this.store.move(id, x, y, expected)) as { changed?: unknown[] } | undefined;
+      const result = (await this.store.commitMove(ids, turns, origin, delta.x, delta.y, expected)) as
+        | { revision?: number; changed?: unknown[] }
+        | undefined;
       // A move that changed nothing sends no change set to supersede the preview.
-      if (result?.changed && result.changed.length === 0) this.rollBack();
-    } catch (e) {
-      this.rollBack();
-      this.store.fail(e);
-    }
-  }
-
-  private async commitGroup(id: string, dx: number, dy: number, revision: number): Promise<void> {
-    try {
-      const expected = await this.store.revisionAfterOwn(revision);
-      const result = (await this.store.moveGroup(id, dx, dy, expected)) as { changed?: unknown[] } | undefined;
-      if (result?.changed && result.changed.length === 0) this.rollBack();
+      if (result?.revision === expected || result?.changed?.length === 0) this.rollBack();
     } catch (e) {
       this.rollBack();
       this.store.fail(e);

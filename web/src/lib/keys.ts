@@ -62,12 +62,31 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     store.cycleHighContrast();
     return true;
   }
+  // During a move Ctrl+Z puts the items back, as KiCad's move tool takes Undo, and redo does
+  // nothing.
+  const mover = store.mover;
   if (mod && key === 'z') {
     e.preventDefault();
+    if (mover?.moving()) {
+      if (!e.shiftKey) mover.escape();
+      return true;
+    }
     void (e.shiftKey ? store.redo() : store.undo());
     return true;
   }
   if (mod) return false;
+  // KiCad's Move, and its Rotate (Shift for clockwise) and Flip while something is moving.
+  if (key === 'm' && !e.shiftKey && !(e.altKey ?? false)) {
+    e.preventDefault();
+    if (!e.repeat) mover?.startMoveTool();
+    return true;
+  }
+  if (mover?.moving() && (key === 'r' || (key === 'f' && !e.shiftKey))) {
+    e.preventDefault();
+    if (key === 'r') mover.turn(e.shiftKey);
+    else mover.flip();
+    return true;
+  }
   if (key === 'r') {
     e.preventDefault();
     void store.rotateSelected();

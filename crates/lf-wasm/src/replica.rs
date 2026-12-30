@@ -10,10 +10,11 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use lf_board::net_settings::NetSettings;
 use lf_board::{
-    Board, BoardChild, BoardItem, Footprint, ItemId, Kiid, LayerSet, NetInfo, PcbLayerId,
+    Board, BoardChild, BoardItem, Footprint, ItemId, ItemTransform, Kiid, LayerSet, NetInfo,
+    PcbLayerId,
 };
 use lf_connectivity::{Connectivity, LocalRatsnest, NetCode, Unconnected};
-use lf_geom::{Vector2I, ki_round};
+use lf_geom::{EdaAngle, FlipDirection, Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
     Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, Ratsnest, RatsnestLine, RenderLayer,
@@ -185,6 +186,8 @@ pub struct UnconnectedChanges {
 /// The lines that follow a preview, and the items they were made for.
 struct Local {
     ids: Vec<ItemId>,
+    /// The preview's turns and flips the lines' moving ends were turned by.
+    turns: Vec<ItemTransform>,
     ratsnest: LocalRatsnest,
 }
 
@@ -756,9 +759,16 @@ impl Replica {
     /// lines with them.
     fn refresh_lines(&mut self) {
         let start = now_ms();
-        self.local = self.scene.preview().map(|p| Local {
-            ids: p.ids().to_vec(),
-            ratsnest: self.connectivity.local(&self.board, p.ids()),
+        self.local = self.scene.preview().map(|p| {
+            let mut ratsnest = self.connectivity.local(&self.board, p.ids());
+            for turn in p.turns() {
+                ratsnest.map_moving(&|at| turn.point(at));
+            }
+            Local {
+                ids: p.ids().to_vec(),
+                turns: p.turns().to_vec(),
+                ratsnest,
+            }
         });
         self.refresh_ratsnest();
         self.refresh_dynamic();
@@ -769,7 +779,7 @@ impl Replica {
     /// and are made again for other items.
     fn follow_preview(&mut self) {
         let same = match (self.scene.preview(), &self.local) {
-            (Some(p), Some(l)) => p.ids() == l.ids.as_slice(),
+            (Some(p), Some(l)) => p.ids() == l.ids.as_slice() && p.turns() == l.turns.as_slice(),
             (None, None) => true,
             _ => false,
         };
@@ -934,32 +944,87 @@ impl Replica {
             i32::try_from(i64::from(at.x) - i64::from(from.x)).map_err(|_| OFF_BOARD)?,
             i32::try_from(i64::from(at.y) - i64::from(from.y)).map_err(|_| OFF_BOARD)?,
         );
-        self.set_preview(&[id], offset)
+        self.set_preview(&[id], &[], offset)
     }
 
     /// Draws the items (a JSON array of UUIDs or footprint references) moved by `(dx_mm,
     /// dy_mm)`, as a group drag shows them, without touching the board or its revision. A zero
     /// offset ends the preview.
     pub fn preview_items(&mut self, ids_json: &str, dx_mm: f64, dy_mm: f64) -> Result<(), String> {
+        let ids = self.ids_from(ids_json)?;
+        let offset = Vector2I::new(to_iu(dx_mm)?, to_iu(dy_mm)?);
+        self.set_preview(&ids, &[], offset)
+    }
+
+    /// Draws the items turned or flipped about `(about_x_mm, about_y_mm)`, then moved by
+    /// `(dx_mm, dy_mm)`, as a move shows them after R or F, without touching the board or its
+    /// revision: what `rotate_items` or `flip_items` about that point, then `move_items`,
+    /// would do. `turns_json` is the turns and flips in order, such as `[{"rotate": 90},
+    /// "flip"]`: a turn in degrees counter-clockwise, a flip left to right.
+    pub fn preview_turned(
+        &mut self,
+        ids_json: &str,
+        turns_json: &str,
+        (about_x_mm, about_y_mm): (f64, f64),
+        dx_mm: f64,
+        dy_mm: f64,
+    ) -> Result<(), String> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Turn {
+            Rotate(f64),
+            Flip,
+        }
+        let ids = self.ids_from(ids_json)?;
+        // As the commands take the items: a named group's members come with it.
+        let ids = lf_board::selection::selection(&self.board, &ids);
+        let centre = Vector2I::new(to_iu(about_x_mm)?, to_iu(about_y_mm)?);
+        let turns = serde_json::from_str::<Vec<Turn>>(turns_json)
+            .map_err(|e| format!("the turns are an array: {e}"))?
+            .into_iter()
+            .map(|turn| match turn {
+                Turn::Rotate(degrees) => {
+                    finite(&[degrees])?;
+                    Ok(ItemTransform::Rotate {
+                        centre,
+                        angle: EdaAngle::from_degrees(degrees),
+                    })
+                }
+                Turn::Flip => Ok(ItemTransform::Flip {
+                    centre,
+                    direction: FlipDirection::LeftRight,
+                }),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let offset = Vector2I::new(to_iu(dx_mm)?, to_iu(dy_mm)?);
+        self.set_preview(&ids, &turns, offset)
+    }
+
+    /// IDs from a JSON array of UUIDs or footprint references.
+    fn ids_from(&self, ids_json: &str) -> Result<Vec<ItemId>, String> {
         let names: Vec<String> = serde_json::from_str(ids_json)
             .map_err(|e| format!("the items are an array of IDs: {e}"))?;
-        let ids = names
+        names
             .iter()
             .map(|n| crate::inspect::resolve(&self.board, n))
-            .collect::<Result<Vec<ItemId>, String>>()?;
-        let offset = Vector2I::new(to_iu(dx_mm)?, to_iu(dy_mm)?);
-        self.set_preview(&ids, offset)
+            .collect()
     }
 
     /// Sets the scene's preview, and says so when the board refuses the move.
-    fn set_preview(&mut self, ids: &[ItemId], offset: Vector2I) -> Result<(), String> {
-        self.scene.set_preview(&self.board, ids, offset);
+    fn set_preview(
+        &mut self,
+        ids: &[ItemId],
+        turns: &[ItemTransform],
+        offset: Vector2I,
+    ) -> Result<(), String> {
+        self.scene
+            .set_turned_preview(&self.board, ids, turns, offset);
         self.follow_preview();
-        if offset == Vector2I::default() {
+        if turns.is_empty() && offset == Vector2I::default() {
             return Ok(());
         }
         match self.scene.preview() {
-            Some(p) if ids.iter().all(|id| p.moves(id)) => Ok(()),
+            Some(p) if p.turns() == turns && ids.iter().all(|id| p.moves(id)) => Ok(()),
             _ => Err("the board can't move these items there".into()),
         }
     }

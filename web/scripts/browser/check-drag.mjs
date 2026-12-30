@@ -198,8 +198,8 @@ async function checkLines(page) {
       window.__updated = false;
       return out;
     };
-    const preview = viewer.preview_move.bind(viewer);
-    viewer.preview_move = (...args) => {
+    const preview = viewer.preview_items.bind(viewer);
+    viewer.preview_items = (...args) => {
       const t = performance.now();
       const out = preview(...args);
       window.__previewCalls.push(performance.now() - t);
@@ -223,7 +223,7 @@ async function checkLines(page) {
   await page.evaluate(() => {
     const viewer = window.__leadframe.viewer;
     delete viewer.render;
-    delete viewer.preview_move;
+    delete viewer.preview_items;
   });
   await page.keyboard.press('f');
   await page.waitForTimeout(300);
@@ -238,7 +238,7 @@ async function checkLines(page) {
       groundPads: target.groundPads,
       linesMs: lines,
       frameAfterUpdateMs: stat(out.frames.map((x) => x.frame)),
-      previewMoveMs: stat(out.moves),
+      previewItemsMs: stat(out.moves),
     }),
   );
   check('the drag was timed', lines.samples > 0, `${lines.samples} frames`);

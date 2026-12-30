@@ -11,8 +11,9 @@ use std::sync::{Arc, OnceLock};
 
 use lf_board::padstack::{PadShape, is_back_layer, is_front_layer};
 use lf_board::{
-    Board, BoardChild, BoardItem, FillMode, Flashing, Footprint, ItemId, LayerSet, Pad, PadAttrib,
-    PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone, ZoneBorderDisplayStyle,
+    Board, BoardChild, BoardItem, FillMode, Flashing, Footprint, ItemId, ItemTransform, LayerSet,
+    Pad, PadAttrib, PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone,
+    ZoneBorderDisplayStyle,
 };
 mod barcode;
 mod dashes;
@@ -1210,6 +1211,8 @@ struct Context<'a> {
     /// The offset the moved copies are drawn at, which their holes' drill marks, resolved on
     /// the board where it stands, are moved by.
     moved_by: Vector2I,
+    /// The turns and flips the moved copies were made with, before that offset.
+    turns: &'a [ItemTransform],
 }
 
 impl<'a> Context<'a> {
@@ -1234,6 +1237,7 @@ impl<'a> Context<'a> {
             options,
             moved: None,
             moved_by: Vector2I::default(),
+            turns: &[],
         }
     }
 

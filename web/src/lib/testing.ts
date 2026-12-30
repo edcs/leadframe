@@ -50,7 +50,6 @@ export class FakeViewer {
   /** The ids last given to `set_selection`, and every `set_highlight` argument. */
   selected: string[] = [];
   highlights: string[] = [];
-  previews: [string, number, number][] = [];
   loaded: { text: string; revision: number; netSettings: string; nets: string }[] = [];
   rev = 0;
   /** The nets `nets` lists, and what each item of `others` or each footprint is on. */
@@ -63,7 +62,7 @@ export class FakeViewer {
   texts: Record<string, string> = { x1: 'Hello board' };
   /** Every query `find` was given. */
   queries: Record<string, unknown>[] = [];
-  /** Makes `apply_change_set` and `preview_move` throw, as the wasm viewer does on bad input. */
+  /** Makes `apply_change_set` and the previews throw, as the wasm viewer does on bad input. */
   throwOnApply = false;
   throwOnPreview = false;
   /** Makes `set_highlight` throw, as the wasm viewer does for an id it lacks. */
@@ -252,17 +251,32 @@ export class FakeViewer {
     const anchors = { dx, dy, distance: Math.hypot(dx, dy), angle_deg: 0 };
     return { revision: this.rev, frame: JSON.parse(frame || '{}'), anchors, bbox_centers: anchors };
   }
-  preview_move(id: string, x: number, y: number) {
-    if (this.throwOnPreview) throw new Error(`no footprint ${id}`);
-    this.previews.push([id, x, y]);
-    this.calls.push('preview_move');
-  }
   /** Every `preview_items` call: the ids and the offset. */
-  groupPreviews: [string[], number, number][] = [];
+  previews: [string[], number, number][] = [];
   preview_items(idsJson: string, dx: number, dy: number) {
     if (this.throwOnPreview) throw new Error('no such items');
-    this.groupPreviews.push([JSON.parse(idsJson) as string[], dx, dy]);
+    this.previews.push([JSON.parse(idsJson) as string[], dx, dy]);
     this.calls.push('preview_items');
+  }
+  /** Every `preview_turned` call: the ids, the turns, the point and the offset. */
+  turned: [string[], unknown[], number, number, number, number][] = [];
+  preview_turned(ids: string, turns: string, x: number, y: number, dx: number, dy: number) {
+    if (this.throwOnPreview) throw new Error('no such items');
+    this.turned.push([JSON.parse(ids) as string[], JSON.parse(turns) as unknown[], x, y, dx, dy]);
+    this.calls.push('preview_turned');
+  }
+  /** The anchors `drag_origin` picks items up by, by their first id; a footprint is picked up
+   * by its own, and anything else by (10, 20). */
+  anchors: Record<string, [number, number]> = {};
+  drag_origin(idsJson: string, _px: number, _py: number): [number, number] {
+    const [id] = JSON.parse(idsJson) as string[];
+    const fp = this.footprintList.find((f) => f.id === id);
+    return this.anchors[id] ?? (fp ? [fp.x, fp.y] : [10, 20]);
+  }
+  /** The ids `holds_locked` answers for. */
+  locked: string[] = [];
+  holds_locked(idsJson: string) {
+    return (JSON.parse(idsJson) as string[]).some((id) => this.locked.includes(id));
   }
   end_preview() {
     this.calls.push('end_preview');

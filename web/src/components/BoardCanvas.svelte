@@ -92,12 +92,6 @@
       e.preventDefault();
       return;
     }
-    // R during a group drag does nothing: there is no turn for a group, and turning one
-    // member alone would break the group apart.
-    if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && pointer?.draggingGroup()) {
-      e.preventDefault();
-      return;
-    }
     if (e.code === 'Space' && !(e.target as HTMLElement)?.matches?.('input, textarea, select, button')) {
       space = true;
       e.preventDefault();
@@ -187,7 +181,7 @@
   <div
     class="surface"
     role="img"
-    aria-label="Board view. Click an item to select it, with Shift to add, Ctrl to toggle or Ctrl+Shift to remove; drag from empty board to select with a box; drag a footprint or one of its pads to move the footprint, or a grouped item to move its whole group. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
+    aria-label="Board view. Click an item to select it, with Shift to add, Ctrl to toggle or Ctrl+Shift to remove; drag from empty board to select with a box; drag an item or the selection to move it, or press M and click where it goes; R turns and F flips what is being moved. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
   >
     <canvas
       bind:this={canvas}

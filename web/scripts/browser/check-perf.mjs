@@ -132,7 +132,7 @@ try {
 
   // Footprint drags at the fitted view. A frame with nothing changed comes first, as the
   // baseline: the store is invalidated and the frame drawn, DRAG_UPDATES times. Then two drags,
-  // each of DRAG_UPDATES pointer moves that each call `preview_move` and draw a frame: one of
+  // each of DRAG_UPDATES pointer moves that each call `preview_items` and draw a frame: one of
   // a footprint with the board's median pad count near the middle, and one of the footprint
   // with the most pads (VCU118's FPGA). A drag only previews: the board stays put until the
   // drop, so the frame after an update shifts the dragged copies on the GPU. Each drag ends
@@ -161,8 +161,8 @@ try {
       window.__updated = false;
       return out;
     };
-    const preview = viewer.preview_move.bind(viewer);
-    viewer.preview_move = (...args) => {
+    const preview = viewer.preview_items.bind(viewer);
+    viewer.preview_items = (...args) => {
       const t = performance.now();
       const out = preview(...args);
       window.__previewCalls.push(performance.now() - t);
@@ -250,14 +250,14 @@ try {
     await page.keyboard.press('Escape');
     await page.mouse.up();
     await nextFrame();
-    if (out.moves.length === 0) throw new Error(`the drag of ${target.reference} made no preview_move calls`);
-    if (out.ids.length !== 1 || out.ids[0] !== target.id) {
+    if (out.moves.length === 0) throw new Error(`the drag of ${target.reference} made no preview_items calls`);
+    if (out.ids.length !== 1 || out.ids[0] !== JSON.stringify([target.id])) {
       throw new Error(`the drag of ${target.reference} previewed ${out.ids.join(', ')}`);
     }
     return {
       footprint: target.reference,
       pads: target.pads,
-      previewMoveMs: stat(out.moves),
+      previewItemsMs: stat(out.moves),
       frameAfterUpdateMs: stat(out.frames),
     };
   };

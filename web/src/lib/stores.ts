@@ -137,9 +137,23 @@ export interface ViewerLike {
   /** The server's `measure`: each end a JSON point in the frame or an item ID. */
   measure(fromJson: string, toJson: string, frameJson: string): Measured;
   /** Draws a footprint with its anchor at a point (mm) over the board, which stays put. */
-  preview_move(id: string, x: number, y: number): void;
   /** Draws items (a JSON array of IDs) moved by an offset (mm) over the board. */
   preview_items(idsJson: string, dx: number, dy: number): void;
+  /** Draws items turned or flipped about a point (page mm), then moved by an offset (mm);
+   * `turnsJson` is a JSON array of `Turn`s, in order. */
+  preview_turned(
+    idsJson: string,
+    turnsJson: string,
+    aboutX: number,
+    aboutY: number,
+    dx: number,
+    dy: number,
+  ): void;
+  /** `[x, y]` in page mm: the anchor of the items that a move picks up with the pointer at a
+   * canvas pixel. */
+  drag_origin(idsJson: string, px: number, py: number): ArrayLike<number>;
+  /** Whether a move of the items is refused because of a lock. */
+  holds_locked(idsJson: string): boolean;
   end_preview(): void;
   pan(dx: number, dy: number): void;
   zoom_at(px: number, py: number, factor: number): void;
@@ -148,6 +162,23 @@ export interface ViewerLike {
   /** Canvas pixels per CSS pixel, so the hit test reaches 5 CSS pixels. */
   set_pixel_ratio(ratio: number): void;
   render(): void;
+}
+
+/** A turn (degrees counter-clockwise) or a flip left to right made during a move. */
+export type Turn = { rotate: number } | 'flip';
+
+/** What the pointer offers the keys: KiCad's move tool. */
+export interface Mover {
+  /** KiCad's Move (`M`): the selection follows the pointer until a click drops it. */
+  startMoveTool(): void;
+  /** Whether items are being moved, by a drag or the move tool. */
+  moving(): boolean;
+  /** Turns what is being moved 90 degrees about the point it was picked up by. */
+  turn(clockwise: boolean): void;
+  /** Flips what is being moved about that point. */
+  flip(): void;
+  /** Puts what is being moved back; false when there is nothing to abandon. */
+  escape(): boolean;
 }
 
 /** Items selected together, and the summed length of their tracks and arcs, in mm. */
@@ -278,6 +309,8 @@ export class BoardStore {
   readonly localRatsnest: LocalRatsnestTool;
   /** Device pixels per CSS pixel: canvas pixels are device pixels. */
   pixelRatio = 1;
+  /** The board's pointer handling, while there is one. */
+  mover: Mover | null = null;
   /** The net highlighted: its copper is brightened and the rest dimmed. The store owns it,
    * and draws it on every change; the pick list's brightening of the entry pointed at is
    * drawn on top and taken off again, leaving it as it was. */
@@ -1248,13 +1281,41 @@ export class BoardStore {
     }
   }
 
-  move(id: string, x: number, y: number, expected?: number): Promise<unknown> {
-    return this.send({ command: 'move_footprint', id, x, y }, true, expected);
+  /** What a move of the selection moves: a pad, field or drawing of a footprint stands for
+   * its footprint, and each item comes once. */
+  moveTargets(): string[] {
+    const ids = get(this.selection).map((id) => footprintOf(this.viewer, id) ?? id);
+    return [...new Set(ids)];
   }
 
-  /** Moves a group and every member by `(dx, dy)` mm, as one undo step. */
-  moveGroup(id: string, dx: number, dy: number, expected?: number): Promise<unknown> {
-    return this.send({ command: 'move_group', id, dx, dy }, true, expected);
+  /** Moves the selected items, or those given, by `(dx, dy)` mm, as one undo step. */
+  moveSelection(
+    dx: number,
+    dy: number,
+    expected?: number,
+    ids: string[] = this.moveTargets(),
+  ): Promise<unknown> {
+    return this.send({ command: 'move_items', ids, dx, dy }, true, expected);
+  }
+
+  /** The drop of a move: the turns and flips made during it, in order, about the point the
+   * items were picked up by, then the move, as one undo step. */
+  commitMove(
+    ids: string[],
+    turns: Turn[],
+    about: Point,
+    dx: number,
+    dy: number,
+    expected: number,
+  ): Promise<unknown> {
+    if (turns.length === 0) return this.moveSelection(dx, dy, expected, ids);
+    const commands: Fields[] = turns.map((turn) =>
+      turn === 'flip'
+        ? { command: 'flip_items', ids, about }
+        : { command: 'rotate_items', ids, angle: turn.rotate, about },
+    );
+    if (dx !== 0 || dy !== 0) commands.push({ command: 'move_items', ids, dx, dy });
+    return this.send({ command: 'batch', commands }, true, expected);
   }
 
   /** Runs an action and shows its failure, so a key or button never throws. */
