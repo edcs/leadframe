@@ -4,6 +4,7 @@
 import type { FoundItem, FoundItems, Frame, ItemDetail, NetInfo, NetList, UnconnectedItem, PropertyInfo, PropertyList } from './api';
 import type { HitSummary } from './selection';
 import type { PadPreviewShapes } from './stores';
+import type { NetChange } from './trackvia';
 import type { StorageLike } from './view';
 import type { SocketLike } from './ws';
 
@@ -101,6 +102,13 @@ export class FakeViewer {
   described: Record<string, PropertyInfo[]> = {};
   describe_properties(id: string): PropertyList {
     return { kind: this.others[id]?.kind ?? 'footprint', properties: this.described[id] ?? [] };
+  }
+  /** What `net_change` answers, and each call it got. */
+  netChange: NetChange = { shorting: [], pads: [], connected: [] };
+  netChanges: { ids: string[]; net: string }[] = [];
+  net_change(ids: string, net: string): NetChange {
+    this.netChanges.push({ ids: JSON.parse(ids) as string[], net });
+    return this.netChange;
   }
   /** A dialog's preview: no shapes. */
   preview_pad(_id: string, _stack: string): PadPreviewShapes {

@@ -453,6 +453,16 @@ impl Viewer {
             .and_then(|v| to_js(&v))
     }
 
+    /// What giving the tracks and vias of a JSON array of UUIDs the net `net` would touch:
+    /// `{connected, shorting, pads}`, the tracks and vias joined to them, the other nets their
+    /// copper touches, and the pads of their old nets that it touches. Throws for an item the
+    /// board doesn't have.
+    pub fn net_change(&self, ids_json: &str, net: &str) -> Result<JsValue, JsValue> {
+        inspect::net_change(&self.replica, ids_json, net)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
     /// KiCad's Select Connection (`U`) with nothing connected selected: `{items, length_mm}`,
     /// the first copper item under a canvas pixel, zones aside, and what the press adds to it,
     /// that item first. No items when there is none.

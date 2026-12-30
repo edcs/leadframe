@@ -3,6 +3,10 @@
 
   import BoardCanvas from './components/BoardCanvas.svelte';
   import DimensionProperties from './components/dialogs/DimensionProperties.svelte';
+  import CopperZoneProperties from './components/dialogs/CopperZoneProperties.svelte';
+  import NonCopperZoneProperties from './components/dialogs/NonCopperZoneProperties.svelte';
+  import RuleAreaProperties from './components/dialogs/RuleAreaProperties.svelte';
+  import TrackViaProperties from './components/dialogs/TrackViaProperties.svelte';
   import FootprintProperties from './components/dialogs/FootprintProperties.svelte';
   import PadProperties from './components/dialogs/PadProperties.svelte';
   import TextBoxProperties from './components/dialogs/TextBoxProperties.svelte';
@@ -247,6 +251,14 @@
       <TextBoxProperties {store} id={$dialog.props.id as string} />
     {:else if $dialog.name === 'dimensionProperties'}
       <DimensionProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'trackViaProperties'}
+      <TrackViaProperties {store} ids={$dialog.props.ids as string[]} />
+    {:else if $dialog.name === 'copperZoneProperties'}
+      <CopperZoneProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'nonCopperZoneProperties'}
+      <NonCopperZoneProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'ruleAreaProperties'}
+      <RuleAreaProperties {store} id={$dialog.props.id as string} />
     {/if}
   {/key}
 {/if}

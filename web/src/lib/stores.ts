@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The app's state, and what the server's frames and the user's actions do to it.
+import type { NetChange } from './trackvia';
 import { derived, get, writable, type Readable, type Writable } from 'svelte/store';
 
 import type {
@@ -125,6 +126,8 @@ export interface ViewerLike {
   /** `describe_properties` for an item: each property's type, choices, and whether it shows
    * and can be written. Throws for an item the board doesn't have. */
   describe_properties(id: string, frameJson: string): PropertyList;
+  /** What giving the tracks and vias `idsJson` the net `net` would touch. */
+  net_change(idsJson: string, net: string): NetChange;
   /** A pad's copper shapes as a `PadStack` (JSON) would give them, for the pad dialog's
    * preview. Throws for a padstack `set_padstack` can't read. */
   preview_pad(id: string, stackJson: string): PadPreviewShapes;

@@ -13,6 +13,7 @@ pub mod nets;
 pub mod padstack;
 pub mod track_changes;
 pub mod unused_pads;
+pub mod zone_settings;
 
 pub use cleanup::{StagedCleanup, stage_cleanup_tracks_and_vias};
 pub use global_edit::{
@@ -23,3 +24,4 @@ pub use nets::{StagedNetEdit, is_net_command, stage_net_command};
 pub use padstack::{pad_stack, preview_pad, stage_set_padstack, via_stack};
 pub use track_changes::{StagedTrackChange, stage_change_track_layer, stage_change_track_width};
 pub use unused_pads::{StagedUnusedPads, stage_remove_unused_pads};
+pub use zone_settings::{stage_set_zone_settings, zone_settings};

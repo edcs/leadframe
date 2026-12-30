@@ -90,13 +90,12 @@ pub const GROUPS: &[ToolGroup] = &[
     ToolGroup {
         name: "board_tools",
         description: "`action`: `edit_tracks_and_vias`, `edit_text_and_graphics` (`filter`; `set`: \
-            values or \"net_class\" and \"layer_defaults\" in turn); `cleanup_tracks_and_vias` \
+            values, \"net_class\" or \"layer_defaults\"); `cleanup_tracks_and_vias` \
             (delete_*, merge_segments, `dry_run`; refuses stale fills); `remove_unused_pads` (`mode`); \
             `change_track_width`, `change_track_layer` (`ids`, `direction`); `rename_net` \
-            (`net`, `name`), `delete_net` (`net`); `set_padstack` (`id`, `padstack`). \
-            Locked: renames take, cleanup keeps, deletes, track/pad edits refuse, others \
-            skip unless `include_locked`. Errors: `invalid_argument`, `not_found`, \
-            `ambiguous_ref`, `revision_mismatch`.",
+            (`net`, `name`), `delete_net` (`net`); `set_padstack` (`id`, `padstack`), \
+            `set_zone_settings` (`id`, `settings`). Locked: renames take, cleanup keeps, deletes \
+            and edits of one item refuse, others skip unless `include_locked`.",
         actions: &[
             "edit_tracks_and_vias",
             "edit_text_and_graphics",
@@ -107,6 +106,7 @@ pub const GROUPS: &[ToolGroup] = &[
             "rename_net",
             "delete_net",
             "set_padstack",
+            "set_zone_settings",
         ],
     },
     ToolGroup {

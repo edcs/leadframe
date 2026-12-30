@@ -1,0 +1,394 @@
+{
+  "$defs": {
+    "ZoneCornerSmoothing": {
+      "enum": [
+        "none",
+        "chamfer",
+        "fillet"
+      ],
+      "type": "string"
+    },
+    "ZoneFill": {
+      "enum": [
+        "solid",
+        "hatch"
+      ],
+      "type": "string"
+    },
+    "ZoneHatchOffset": {
+      "additionalProperties": false,
+      "properties": {
+        "layer": {
+          "type": "string"
+        },
+        "x_mm": {
+          "format": "double",
+          "type": "number"
+        },
+        "y_mm": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "layer",
+        "x_mm",
+        "y_mm"
+      ],
+      "type": "object"
+    },
+    "ZoneIslandRemoval": {
+      "description": "Which unconnected islands of a copper zone's fill are removed.",
+      "oneOf": [
+        {
+          "enum": [
+            "always",
+            "never"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "below_area_limit",
+          "description": "Those smaller than `min_island_area_mm2`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ZoneKeepOut": {
+      "additionalProperties": false,
+      "description": "What a rule area keeps out.",
+      "properties": {
+        "footprints": {
+          "type": "boolean"
+        },
+        "pads": {
+          "type": "boolean"
+        },
+        "tracks": {
+          "type": "boolean"
+        },
+        "vias": {
+          "type": "boolean"
+        },
+        "zone_fills": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tracks",
+        "vias",
+        "pads",
+        "zone_fills",
+        "footprints"
+      ],
+      "type": "object"
+    },
+    "ZoneOutlineDisplay": {
+      "description": "How a zone's outline is drawn. KiCad's dialogs offer all but `invisible`.",
+      "enum": [
+        "line",
+        "hatched",
+        "fully_hatched",
+        "invisible"
+      ],
+      "type": "string"
+    },
+    "ZonePadConnection": {
+      "description": "How a copper zone connects to the pads of its net.",
+      "oneOf": [
+        {
+          "enum": [
+            "solid",
+            "thermal_reliefs",
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "thermal_reliefs_pth",
+          "description": "Thermal reliefs for plated through-hole pads, solid for the rest.",
+          "type": "string"
+        }
+      ]
+    },
+    "ZonePlacement": {
+      "additionalProperties": false,
+      "description": "What a rule area places in itself.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "source": {
+          "description": "The sheet's, component class's, group's or design block's name.",
+          "type": "string"
+        },
+        "source_type": {
+          "$ref": "#/$defs/ZonePlacementSource"
+        }
+      },
+      "required": [
+        "enabled",
+        "source_type",
+        "source"
+      ],
+      "type": "object"
+    },
+    "ZonePlacementSource": {
+      "enum": [
+        "sheet_name",
+        "component_class",
+        "group",
+        "design_block"
+      ],
+      "type": "string"
+    },
+    "ZoneSettings": {
+      "additionalProperties": false,
+      "description": "A zone's settings, as `get_item` gives them and `set_zone_settings` takes them: what KiCad's three zone dialogs edit. `get_item` gives those of the zone's kind: every zone's `layers` to `hatch_pitch_mm`, a filled zone's `corner_smoothing` to `hatch_smoothing_amount`, a copper zone's `net` to `hatch_offsets`, and a rule area's `keep_out` and `placement`. In a command, a setting left out stays as it is.",
+      "properties": {
+        "clearance_mm": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "corner_radius_mm": {
+          "description": "The chamfer's distance or the fillet's radius.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "corner_smoothing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneCornerSmoothing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fill_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneFill"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hatch_gap_mm": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hatch_offsets": {
+          "description": "The hatch's offset on each layer that has one. Given, it replaces them all.",
+          "items": {
+            "$ref": "#/$defs/ZoneHatchOffset"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "hatch_orientation_deg": {
+          "description": "The hatch's angle, which a `frame` doesn't turn.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hatch_pitch_mm": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hatch_smoothing_amount": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hatch_smoothing_level": {
+          "description": "The hatch corners' smoothing effort, 0 to 3.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hatch_width_mm": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "island_removal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneIslandRemoval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keep_out": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneKeepOut"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layers": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "locked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "min_island_area_mm2": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min_width_mm": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "net": {
+          "description": "Empty for no net.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outline_display": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneOutlineDisplay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pad_connection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZonePadConnection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "placement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZonePlacement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spoke_width_mm": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "thermal_gap_mm": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Change what a zone's properties dialog edits, as its OK does: only the settings given change. A locked zone needs `include_locked`. Errors: `invalid_argument` (a setting the zone's kind hasn't got, a value outside KiCad's limits, a copper thieving zone), `not_found`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "set_zone_settings",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "The zone's UUID.",
+      "type": "string"
+    },
+    "include_locked": {
+      "description": "Change a locked zone. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "settings": {
+      "$ref": "#/$defs/ZoneSettings",
+      "description": "The settings to change, in the shape `get_item` gives `zone_settings`."
+    }
+  },
+  "required": [
+    "command",
+    "id",
+    "settings"
+  ],
+  "title": "set_zone_settings",
+  "type": "object"
+}

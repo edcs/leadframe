@@ -482,6 +482,153 @@ pub struct PadStack {
     pub unconnected_layers: Option<UnconnectedLayers>,
 }
 
+/// A zone's settings, as `get_item` gives them and `set_zone_settings` takes them: what
+/// KiCad's three zone dialogs edit. `get_item` gives those of the zone's kind: every zone's
+/// `layers` to `hatch_pitch_mm`, a filled zone's `corner_smoothing` to
+/// `hatch_smoothing_amount`, a copper zone's `net` to `hatch_offsets`, and a rule area's
+/// `keep_out` and `placement`. In a command, a setting left out stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_display: Option<ZoneOutlineDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_pitch_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_smoothing: Option<ZoneCornerSmoothing>,
+    /// The chamfer's distance or the fillet's radius.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_radius_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_width_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_mode: Option<ZoneFill>,
+    /// The hatch's angle, which a `frame` doesn't turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_orientation_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_width_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_gap_mm: Option<f64>,
+    /// The hatch corners' smoothing effort, 0 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_smoothing_level: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_smoothing_amount: Option<f64>,
+    /// Empty for no net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_connection: Option<ZonePadConnection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal_gap_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoke_width_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub island_removal: Option<ZoneIslandRemoval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_island_area_mm2: Option<f64>,
+    /// The hatch's offset on each layer that has one. Given, it replaces them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_offsets: Option<Vec<ZoneHatchOffset>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_out: Option<ZoneKeepOut>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<ZonePlacement>,
+}
+
+/// How a zone's outline is drawn. KiCad's dialogs offer all but `invisible`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneOutlineDisplay {
+    Line,
+    Hatched,
+    FullyHatched,
+    Invisible,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneCornerSmoothing {
+    None,
+    Chamfer,
+    Fillet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneFill {
+    Solid,
+    Hatch,
+}
+
+/// How a copper zone connects to the pads of its net.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZonePadConnection {
+    Solid,
+    ThermalReliefs,
+    /// Thermal reliefs for plated through-hole pads, solid for the rest.
+    ThermalReliefsPth,
+    None,
+}
+
+/// Which unconnected islands of a copper zone's fill are removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneIslandRemoval {
+    Always,
+    Never,
+    /// Those smaller than `min_island_area_mm2`.
+    BelowAreaLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneHatchOffset {
+    pub layer: String,
+    pub x_mm: f64,
+    pub y_mm: f64,
+}
+
+/// What a rule area keeps out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneKeepOut {
+    pub tracks: bool,
+    pub vias: bool,
+    pub pads: bool,
+    pub zone_fills: bool,
+    pub footprints: bool,
+}
+
+/// What a rule area places in itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZonePlacement {
+    pub enabled: bool,
+    pub source_type: ZonePlacementSource,
+    /// The sheet's, component class's, group's or design block's name.
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZonePlacementSource {
+    SheetName,
+    ComponentClass,
+    Group,
+    DesignBlock,
+}
+
 /// The result of `describe_properties`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PropertyList {
@@ -516,6 +663,10 @@ pub struct ItemDetail {
     /// A pad's layers and copper shapes, or a via's diameters, as `set_padstack` takes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub padstack: Option<PadStack>,
+    /// A zone's settings, as `set_zone_settings` takes them. Left out for a copper thieving
+    /// zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_settings: Option<Box<ZoneSettings>>,
     /// The item's exact shape, in the frame. Lengths are in millimetres, angles in degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Geometry>,

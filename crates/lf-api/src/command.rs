@@ -15,7 +15,7 @@ use lf_inspect::{Area, Frame};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::result::{FootprintModel, PadStack};
+use crate::result::{FootprintModel, PadStack, ZoneSettings};
 
 /// One command of the public interface, tagged by `command`.
 /// The most commands a `batch` may hold.
@@ -333,6 +333,19 @@ pub enum Command {
         /// The whole padstack, as `get_item` gives it.
         padstack: PadStack,
         /// Change a locked item. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Change what a zone's properties dialog edits, as its OK does: only the settings given
+    /// change. A locked zone needs `include_locked`. Errors: `invalid_argument` (a setting the
+    /// zone's kind hasn't got, a value outside KiCad's limits, a copper thieving zone),
+    /// `not_found`, `revision_mismatch`.
+    SetZoneSettings {
+        /// The zone's UUID.
+        id: String,
+        /// The settings to change, in the shape `get_item` gives `zone_settings`.
+        settings: Box<ZoneSettings>,
+        /// Change a locked zone. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
@@ -1444,6 +1457,7 @@ impl Command {
             Command::DeleteItems { .. } => "delete_items",
             Command::SetFootprintModels { .. } => "set_footprint_models",
             Command::SetPadstack { .. } => "set_padstack",
+            Command::SetZoneSettings { .. } => "set_zone_settings",
             Command::MoveItems { .. } => "move_items",
             Command::MoveItemsTo { .. } => "move_items_to",
             Command::RotateItems { .. } => "rotate_items",
@@ -1492,6 +1506,7 @@ impl Command {
                 | Command::DeleteItems { .. }
                 | Command::SetFootprintModels { .. }
                 | Command::SetPadstack { .. }
+                | Command::SetZoneSettings { .. }
                 | Command::MoveItems { .. }
                 | Command::MoveItemsTo { .. }
                 | Command::RotateItems { .. }
@@ -1636,6 +1651,13 @@ pub enum BatchStep {
         /// The whole padstack, as `get_item` gives it.
         padstack: PadStack,
         /// Change a locked item. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `set_zone_settings` command: a zone's settings changed.
+    SetZoneSettings {
+        id: String,
+        settings: Box<ZoneSettings>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },

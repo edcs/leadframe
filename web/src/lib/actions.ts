@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/tools/edit_tool.cpp (MoveExact, makePositioningToolsMenu), pcbnew/tools/position_relative_tool.cpp (PositionRelative: what it takes), pcbnew/tools/edit_tool.cpp (Properties) and pcbnew/edit.cpp (PCB_EDIT_FRAME::OnEditItemRequest: the dialog of each kind), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
-// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. A footprint's field or drawing named on its own is refused for Move, Rotate, Flip, Mirror and Distribute, and a pad for Distribute, where KiCad edits it inside its footprint; a pad is its footprint for the rest. There is no Override locks, so locks are treated as KiCad treats them with it off. Align refuses a group holding a locked item, as the server does, where KiCad moves the group. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. Move Exactly, Position Relative To and Properties open only while nothing is moving. Properties opens for a footprint, a footprint's pad and field, a text, a text box and a dimension: every other kind has no dialog yet. A menu has no submenus, and the menus hold only the entries that work here.
+// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. A footprint's field or drawing named on its own is refused for Move, Rotate, Flip, Mirror and Distribute, and a pad for Distribute, where KiCad edits it inside its footprint; a pad is its footprint for the rest. There is no Override locks, so locks are treated as KiCad treats them with it off. Align refuses a group holding a locked item, as the server does, where KiCad moves the group. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. Move Exactly, Position Relative To and Properties open only while nothing is moving. Properties opens for a footprint, a footprint's pad and field, a text, a text box, a dimension, a zone, and any number of tracks and vias together: every other kind has no dialog yet. A menu has no submenus, and the menus hold only the entries that work here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The edit actions the keys and menus run, each one command on the selection, and the menus'
 // entries.
@@ -7,6 +7,8 @@ import { get } from 'svelte/store';
 
 import { footprintOf, LOCKED } from './selection';
 import type { BoardStore } from './stores';
+import { isTrackOrVia } from './trackvia';
+import { THIEVING, ZONE_DIALOGS, zoneKind } from './zone';
 
 export type Action = (store: BoardStore) => Promise<boolean>;
 
@@ -232,6 +234,16 @@ const itemDialog = (store: BoardStore, id: string) => ITEM_DIALOGS[kindOf(store,
 
 /** Opens the properties dialog of an item. False for one with no dialog. */
 export function openItemDialog(store: BoardStore, id: string): boolean {
+  if (isTrackOrVia(store.viewer, [id])) {
+    store.openDialog('trackViaProperties', { ids: [id] });
+    return true;
+  }
+  if (kindOf(store, id) === 'zone') {
+    const settings = store.viewer.describe(id, '').zone_settings;
+    if (settings) store.openDialog(ZONE_DIALOGS[zoneKind(settings)], { id });
+    else store.say(THIEVING);
+    return true;
+  }
   const name = itemDialog(store, id);
   if (!name) return false;
   store.openDialog(name, { id });
@@ -240,12 +252,17 @@ export function openItemDialog(store: BoardStore, id: string): boolean {
 
 /** Whether Properties has a dialog for the selection. */
 const hasProperties = (store: BoardStore, ids: string[]) =>
-  ids.length === 1 && itemDialog(store, ids[0]) !== undefined;
+  isTrackOrVia(store.viewer, ids) ||
+  (ids.length === 1 && (kindOf(store, ids[0]) === 'zone' || itemDialog(store, ids[0]) !== undefined));
 
 /** KiCad's Properties (`E`), on the one selected item: a footprint's pad and field stay
  * themselves. */
 export const properties: Action = async (store) => {
   const ids = selected(store);
+  if (ids.length > 1 && isTrackOrVia(store.viewer, ids)) {
+    store.openDialog('trackViaProperties', { ids });
+    return true;
+  }
   return ids.length === 1 && openItemDialog(store, ids[0]);
 };
 

@@ -56,6 +56,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         | "delete_items"
         | "set_footprint_models"
         | "set_padstack"
+        | "set_zone_settings"
         | "move_items"
         | "move_items_to"
         | "rotate_items"
@@ -372,6 +373,7 @@ mod tests {
                 "delete_items",
                 "set_footprint_models",
                 "set_padstack",
+                "set_zone_settings",
                 "move_items",
                 "move_items_to",
                 "rotate_items",

@@ -3081,6 +3081,50 @@ fn the_replica_follows_a_new_field_and_a_model_change() {
     );
 }
 
+/// A zone's new settings reach the replica through the change set, and the replica gives them
+/// as the server does, so a dialog can read them locally.
+#[test]
+fn the_replica_follows_a_zones_new_settings() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let command = |value: Value| serde_json::from_value::<Envelope>(value).unwrap().command;
+    let found = lf_wasm::inspect::find(&pair.replica, r#"{"kinds": ["zone"]}"#, "").unwrap();
+    let zone = found["items"][0]["id"].as_str().unwrap().to_string();
+    let step = json!({"command": "set_zone_settings", "id": zone,
+                      "settings": {"name": "pour", "min_width_mm": 0.3}});
+    pair.edit(command(step)).expect("the server takes it");
+    let mine = lf_wasm::inspect::describe(&pair.replica, &zone, "").unwrap();
+    assert_eq!(mine["zone_settings"]["name"], "pour");
+    assert_eq!(mine["zone_settings"]["min_width_mm"], 0.3);
+}
+
+/// The track and via dialog's look before a net change: the pads and copper of the old net
+/// that a track touches come with it, and nothing else is shorted by moving them all.
+#[test]
+fn a_tracks_net_change_names_what_it_touches() {
+    let pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let found = lf_wasm::inspect::find(&pair.replica, r#"{"kinds": ["track"]}"#, "").unwrap();
+    let track = found["items"][0]["id"].as_str().unwrap();
+    let ids = json!([track]).to_string();
+    let mine = lf_wasm::inspect::describe(&pair.replica, track, "").unwrap();
+    let net = mine["net"].as_str().unwrap();
+    let same = lf_wasm::inspect::net_change(&pair.replica, &ids, net).unwrap();
+    assert_eq!(same["shorting"], json!([]));
+    assert_eq!(same["pads"], json!([]));
+    let moved = lf_wasm::inspect::net_change(&pair.replica, &ids, "").unwrap();
+    assert!(
+        !moved["connected"].as_array().unwrap().is_empty(),
+        "{moved}"
+    );
+    assert!(!moved["pads"].as_array().unwrap().is_empty(), "{moved}");
+    assert!(moved["pads"][0]["reference"].as_str().unwrap().len() > 1);
+}
+
 /// A new padstack reaches the replica through its change set, and the replica gives it as the
 /// server does, so a dialog can read it locally.
 #[test]

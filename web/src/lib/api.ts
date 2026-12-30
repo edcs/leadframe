@@ -268,6 +268,11 @@ export type BatchStep = {
    */
   padstack: PadStack;
 } | {
+  command: "set_zone_settings";
+  id: string;
+  include_locked?: boolean | null;
+  settings: ZoneSettings;
+} | {
   command: "move_items";
   /**
    * The shift along X in millimetres, in the request's frame.
@@ -1121,7 +1126,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetFootprintModelsCommand | SetLibraryTableCommand | SetPadstackCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetFootprintModelsCommand | SetLibraryTableCommand | SetPadstackCommand | SetPropertiesCommand | SetZoneSettingsCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -1836,6 +1841,20 @@ export type Envelope = ({
    * The whole padstack, as `get_item` gives it.
    */
   padstack: PadStack;
+} | {
+  command: "set_zone_settings";
+  /**
+   * The zone's UUID.
+   */
+  id: string;
+  /**
+   * Change a locked zone. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The settings to change, in the shape `get_item` gives `zone_settings`.
+   */
+  settings: ZoneSettings;
 } | {
   command: "move_items";
   /**
@@ -3284,6 +3303,10 @@ export type ItemDetail = {
    * The item as a saved file writes it, except that every item carries its id as `(uuid ...)`. An item a footprint owns is given in the footprint's frame, as the board file holds it. Null for an item KiCad writes nothing for, such as an empty group.
    */
   sexpr?: string | null;
+  /**
+   * A zone's settings, as `set_zone_settings` takes them. Left out for a copper thieving zone.
+   */
+  zone_settings?: ZoneSettings | null;
 };
 
 /**
@@ -5067,6 +5090,33 @@ export type SetPropertiesResult = {
 };
 
 /**
+ * Change what a zone's properties dialog edits, as its OK does: only the settings given change. A locked zone needs `include_locked`. Errors: `invalid_argument` (a setting the zone's kind hasn't got, a value outside KiCad's limits, a copper thieving zone), `not_found`, `revision_mismatch`.
+ */
+export type SetZoneSettingsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_zone_settings";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The zone's UUID.
+   */
+  id: string;
+  /**
+   * Change a locked zone. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The settings to change, in the shape `get_item` gives `zone_settings`.
+   */
+  settings: ZoneSettings;
+};
+
+/**
  * What a change set says of a change to Board Setup: each part it changed, as it is now.
  */
 export type SetupChanged = {
@@ -5395,7 +5445,102 @@ export type UngroupCommand = {
   include_locked?: boolean | null;
 };
 
+export type ZoneCornerSmoothing = "none" | "chamfer" | "fillet";
+
 /**
  * How `render_png` draws zone fills.
  */
 export type ZoneDisplay = "filled" | "outline" | "hidden";
+
+export type ZoneFill = "solid" | "hatch";
+
+export type ZoneHatchOffset = {
+  layer: string;
+  x_mm: number;
+  y_mm: number;
+};
+
+/**
+ * Which unconnected islands of a copper zone's fill are removed.
+ */
+export type ZoneIslandRemoval = "always" | "never" | "below_area_limit";
+
+/**
+ * What a rule area keeps out.
+ */
+export type ZoneKeepOut = {
+  footprints: boolean;
+  pads: boolean;
+  tracks: boolean;
+  vias: boolean;
+  zone_fills: boolean;
+};
+
+/**
+ * How a zone's outline is drawn. KiCad's dialogs offer all but `invisible`.
+ */
+export type ZoneOutlineDisplay = "line" | "hatched" | "fully_hatched" | "invisible";
+
+/**
+ * How a copper zone connects to the pads of its net.
+ */
+export type ZonePadConnection = "solid" | "thermal_reliefs" | "none" | "thermal_reliefs_pth";
+
+/**
+ * What a rule area places in itself.
+ */
+export type ZonePlacement = {
+  enabled: boolean;
+  /**
+   * The sheet's, component class's, group's or design block's name.
+   */
+  source: string;
+  source_type: ZonePlacementSource;
+};
+
+export type ZonePlacementSource = "sheet_name" | "component_class" | "group" | "design_block";
+
+/**
+ * A zone's settings, as `get_item` gives them and `set_zone_settings` takes them: what KiCad's three zone dialogs edit. `get_item` gives those of the zone's kind: every zone's `layers` to `hatch_pitch_mm`, a filled zone's `corner_smoothing` to `hatch_smoothing_amount`, a copper zone's `net` to `hatch_offsets`, and a rule area's `keep_out` and `placement`. In a command, a setting left out stays as it is.
+ */
+export type ZoneSettings = {
+  clearance_mm?: number | null;
+  /**
+   * The chamfer's distance or the fillet's radius.
+   */
+  corner_radius_mm?: number | null;
+  corner_smoothing?: ZoneCornerSmoothing | null;
+  fill_mode?: ZoneFill | null;
+  hatch_gap_mm?: number | null;
+  /**
+   * The hatch's offset on each layer that has one. Given, it replaces them all.
+   */
+  hatch_offsets?: ZoneHatchOffset[] | null;
+  /**
+   * The hatch's angle, which a `frame` doesn't turn.
+   */
+  hatch_orientation_deg?: number | null;
+  hatch_pitch_mm?: number | null;
+  hatch_smoothing_amount?: number | null;
+  /**
+   * The hatch corners' smoothing effort, 0 to 3.
+   */
+  hatch_smoothing_level?: number | null;
+  hatch_width_mm?: number | null;
+  island_removal?: ZoneIslandRemoval | null;
+  keep_out?: ZoneKeepOut | null;
+  layers?: string[] | null;
+  locked?: boolean | null;
+  min_island_area_mm2?: number | null;
+  min_width_mm?: number | null;
+  name?: string | null;
+  /**
+   * Empty for no net.
+   */
+  net?: string | null;
+  outline_display?: ZoneOutlineDisplay | null;
+  pad_connection?: ZonePadConnection | null;
+  placement?: ZonePlacement | null;
+  spoke_width_mm?: number | null;
+  thermal_gap_mm?: number | null;
+};

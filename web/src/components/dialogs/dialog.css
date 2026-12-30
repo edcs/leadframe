@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* The columns of the item dialogs' pages. */
+.sections {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-5);
+  width: min(760px, 85vw);
+  max-height: 66vh;
+  overflow: auto;
+}
+.sections fieldset {
+  flex: 1 1 320px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-content: start;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+}
+.sections .box {
+  grid-column: 1 / -1;
+}
+.sections .warning {
+  margin: 0;
+  color: var(--text-dim);
+}
+.confirm {
+  max-width: 440px;
+}
+.confirm button {
+  margin-right: var(--sp-3);
+}

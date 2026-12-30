@@ -152,6 +152,12 @@
       "schema": "commands/set_padstack.json"
     },
     {
+      "description": "Change what a zone's properties dialog edits, as its OK does: only the settings given change. A locked zone needs `include_locked`. Errors: `invalid_argument` (a setting the zone's kind hasn't got, a value outside KiCad's limits, a copper thieving zone), `not_found`, `revision_mismatch`.",
+      "name": "set_zone_settings",
+      "result": "results/mutation.json",
+      "schema": "commands/set_zone_settings.json"
+    },
+    {
       "description": "Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it, each item once. Errors: `invalid_argument` (a locked item, a footprint's child), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
       "name": "move_items",
       "result": "results/mutation.json",

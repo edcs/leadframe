@@ -55,6 +55,7 @@ use crate::result::{
 use crate::setup;
 use crate::tools::models::stage_set_footprint_models;
 use crate::tools::padstack::{pad_stack, stage_set_padstack, via_stack};
+use crate::tools::zone_settings::{stage_set_zone_settings, zone_settings};
 use crate::tools::{
     StagedCleanup, StagedGraphicEdit, StagedNetEdit, StagedTrackChange, StagedTrackEdit,
     StagedUnusedPads, is_net_command, stage_change_track_layer, stage_change_track_width,
@@ -631,6 +632,12 @@ impl Document {
                 let changes = stage_set_footprint_models(&self.board, &command)?;
                 let (mutation, set) =
                     self.commit("set_footprint_models", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::SetZoneSettings { .. } => {
+                let changes = stage_set_zone_settings(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("set_zone_settings", changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
             command @ Command::SetPadstack { .. } => {
@@ -1742,6 +1749,10 @@ impl Document {
             },
             Command::SetFootprintModels { .. } => stage_set_footprint_models(&self.board, command)
                 .map(|changes| (changes, Vec::new())),
+            Command::SetZoneSettings { .. } => {
+                stage_set_zone_settings(&self.board, command, &at.resolved)
+                    .map(|changes| (changes, Vec::new()))
+            }
             Command::SetPadstack { .. } => stage_set_padstack(&self.board, command, &at.resolved)
                 .map(|changes| (changes, Vec::new())),
             Command::DuplicateItems { .. } => {
@@ -2104,6 +2115,7 @@ impl Document {
             footprint: None,
             pad: None,
             padstack: None,
+            zone_settings: None,
             geometry: self.inspector().geometry(
                 &self.board,
                 &key,
@@ -2130,6 +2142,7 @@ impl Document {
         };
         match item {
             BoardItem::Via(via) => detail.padstack = Some(via_stack(via)),
+            BoardItem::Zone(zone) => detail.zone_settings = zone_settings(zone).map(Box::new),
             BoardItem::Footprint(fp) => {
                 detail.footprint =
                     Some(view::footprint_detail(&self.board, &key, fp, &at.resolved));
