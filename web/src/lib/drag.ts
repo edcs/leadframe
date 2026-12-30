@@ -6,7 +6,7 @@
 // promotes it), pan and zoom.
 import { get } from 'svelte/store';
 
-import { footprintOf, isCrossing, type Candidates, type HitSummary, type SelectMode } from './selection';
+import { footprintOf, isCrossing, LOCKED, type Candidates, type HitSummary, type SelectMode } from './selection';
 import type { BoardStore, Mover, Turn, ViewerLike } from './stores';
 
 /** Pixels the pointer must travel before a press becomes a drag. */
@@ -54,8 +54,6 @@ type Mode =
 
 /** Rounds to 0.001 mm (a micrometre), which is finer than any grid and drops float noise. */
 const round = (v: number) => Math.round(v * 1000) / 1000;
-
-const LOCKED = 'Selection contains locked items.';
 
 /** Items being moved, by a drag or by the move tool. */
 interface Moving {

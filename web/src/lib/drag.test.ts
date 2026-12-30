@@ -815,6 +815,27 @@ describe('moving any item', () => {
     expect(link.commands).toEqual([]);
   });
 
+  it('R on a pad of a locked footprint turns nothing and says why', async () => {
+    viewer.candidates = { items: [{ id: 'p', kind: 'pad', label: 'U1.1' }], more: [] };
+    viewer.locked = ['a'];
+    press();
+    pointer.up({ x: 100, y: 200 });
+    expect(get(store.selection)).toEqual(['p']);
+    key('r');
+    await settle();
+    expect(get(store.notice)?.text).toMatch(/locked/i);
+    expect(link.commands).toEqual([]);
+  });
+
+  it('R with a locked item anywhere in the selection turns nothing, as KiCad does', async () => {
+    store.select(['a', 't']);
+    viewer.locked = ['t'];
+    key('r');
+    await settle();
+    expect(get(store.notice)?.text).toMatch(/locked/i);
+    expect(link.commands).toEqual([]);
+  });
+
   it('an agent deleting one of the moving items ends the move with a notice', () => {
     store.select(['t', 'v']);
     hover(100, 200);

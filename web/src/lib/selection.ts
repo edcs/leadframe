@@ -6,6 +6,9 @@
 import type { Geometry, ItemDetail, Property } from './api';
 import type { FootprintInfo, ViewerLike } from './stores';
 
+/** Why a move or a turn of a locked item does nothing, as KiCad's info bar puts it. */
+export const LOCKED = 'Selection contains locked items.';
+
 /** An item under the pointer, as the viewer's `hits` and `selection_candidates` list it. */
 export interface HitSummary {
   id: string;

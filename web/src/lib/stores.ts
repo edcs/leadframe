@@ -26,6 +26,7 @@ import {
   type Candidates,
   type HitSummary,
   type SelectMode,
+  LOCKED,
 } from './selection';
 import {
   loadViewOptions,
@@ -1355,11 +1356,24 @@ export class BoardStore {
 
   /** Turns the selected footprint, or the footprint of the selected pad or other child, 90
    * degrees counter-clockwise, as an absolute angle. Of several selected items, the first:
-   * the command turns one footprint. */
+   * the command turns one footprint. A selection that holds a locked item turns nothing and
+   * says why, as KiCad's Rotate does (`EDIT_TOOL::Rotate` filters locked items once pads have
+   * gone to their footprints); the server's `rotate_footprint` doesn't check locks. */
   async rotateSelected(): Promise<boolean> {
     const [selected] = get(this.selection);
     const id =
       selected === undefined ? null : footprintOf(this.viewer, this.groupFrom.get(selected) ?? selected);
+    if (selected === undefined) return false;
+    try {
+      if (this.viewer.holds_locked(JSON.stringify(this.moveTargets()))) {
+        this.say(LOCKED);
+        return false;
+      }
+    } catch (e) {
+      // An item went away with the selection still naming it.
+      console.error('Rotate failed:', e);
+      return false;
+    }
     if (id === null) return false;
     const generation = this.generation;
     return this.attempt(() =>
