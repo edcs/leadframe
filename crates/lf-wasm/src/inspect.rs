@@ -880,14 +880,19 @@ pub fn net_change(replica: &Replica, ids: &str, net: &str) -> Result<Value, Stri
             Some(BoardItem::Footprint(fp)) => Some(fp),
             _ => None,
         };
-        // A shape flashed only on a condition isn't sure to be there, as the connectivity
-        // takes it.
+        // `FlashLayer`: a shape flashed only on a condition is there where the connectivity
+        // flashes it; elsewhere it is its hole.
         let conditional = match item {
             BoardItem::Pad(pad) => pad.conditionally_flashed(layer),
             BoardItem::Via(via) => via.conditionally_flashed(layer),
             _ => false,
         };
-        let flash = if conditional {
+        let flash = if conditional
+            && !connectivity
+                .flashing()
+                .copper_layers(board, id)
+                .contains(layer)
+        {
             Flash::Never
         } else {
             Flash::Always

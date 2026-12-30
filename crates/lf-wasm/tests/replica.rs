@@ -3193,6 +3193,40 @@ fn a_net_change_names_the_shorts_the_shapes_make() {
     assert_eq!(looked(5, "SIG")["shorting"], json!(["GND"]));
 }
 
+/// As KiCad's `FlashLayer`: a via that drops unconnected rings has its ring on an inner layer
+/// where its own net connects to it, and only its hole where nothing does.
+#[test]
+fn a_net_change_collides_a_vias_ring_where_it_is_flashed() {
+    let uuid = |n: u32| format!("(uuid \"acacacac-0000-4000-8000-{n:012}\")");
+    let track = |n: u32, from: &str, to: &str, layer: &str, net: u32| {
+        format!(
+            "(segment (start {from}) (end {to}) (width 0.25) (layer \"{layer}\") (net {net}) {})",
+            uuid(n),
+        )
+    };
+    // The via's ring is 0.8 mm out and its hole 0.2 mm, and each GND track passes 0.6 mm off.
+    let text = format!(
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\") (generator_version \"9.0\") \
+         (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal) \
+         (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user)) \
+         (net 0 \"\") (net 1 \"GND\") (net 2 \"VCC\") (net 3 \"SIG\") \
+         (via (at 10 10) (size 1.6) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") \
+         (remove_unused_layers yes) (keep_end_layers yes) (net 2) {}) {} {} {})",
+        uuid(1),
+        track(2, "10 10", "10 20", "In1.Cu", 2),
+        track(3, "8 9.4", "12 9.4", "In1.Cu", 1),
+        track(4, "8 9.4", "12 9.4", "In2.Cu", 1),
+    );
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 0, "{}", "{}", "").unwrap();
+    let shorted = |n: u32| {
+        let ids = json!([format!("acacacac-0000-4000-8000-{n:012}")]).to_string();
+        lf_wasm::inspect::net_change(&replica, &ids, "SIG").unwrap()["shorting"].clone()
+    };
+    assert_eq!(shorted(3), json!(["VCC"]));
+    assert_eq!(shorted(4), json!([]));
+}
+
 /// A new padstack reaches the replica through its change set, and the replica gives it as the
 /// server does, so a dialog can read it locally.
 #[test]
