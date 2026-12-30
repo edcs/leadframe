@@ -20,7 +20,7 @@ use crate::dispatch::resolve;
 use crate::edit::{is_locked, locked_refusal};
 use crate::error::ApiError;
 use crate::result::{
-    ChamferedCorners, PadStack, PadStackLayer, PadStackMode, PadStackShape, PointMm,
+    ChamferedCorners, PadStack, PadStackLayer, PadStackMode, PadStackShape, PadVectorMm,
 };
 
 /// Every copper layer, as a board file writes it.
@@ -56,8 +56,8 @@ fn shape_in(shape: PadStackShape) -> PadShape {
         .map_or(PadShape::Circle, |(s, _)| *s)
 }
 
-fn mm(v: Vector2I) -> PointMm {
-    PointMm {
+fn mm(v: Vector2I) -> PadVectorMm {
+    PadVectorMm {
         x: f64::from(v.x) / IU_PER_MM,
         y: f64::from(v.y) / IU_PER_MM,
     }
@@ -149,7 +149,7 @@ fn iu(what: &str, v: f64) -> Result<i32, ApiError> {
     Ok(ki_round(v))
 }
 
-fn point(what: &str, p: PointMm) -> Result<Vector2I, ApiError> {
+fn point(what: &str, p: PadVectorMm) -> Result<Vector2I, ApiError> {
     Ok(Vector2I::new(iu(what, p.x)?, iu(what, p.y)?))
 }
 

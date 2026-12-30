@@ -418,6 +418,14 @@ pub struct ChamferedCorners {
     pub bottom_right: bool,
 }
 
+/// A size or offset of a pad's shape, in millimetres along the pad's own axes. The request's
+/// frame doesn't turn it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PadVectorMm {
+    pub x: f64,
+    pub y: f64,
+}
+
 /// One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_pad_padstack`, a
 /// value left out stays as the layer had it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -427,7 +435,7 @@ pub struct PadStackLayer {
     pub layer: String,
     pub shape: PadStackShape,
     /// The shape's size, or the anchor's for a `custom` shape, in millimetres.
-    pub size_mm: PointMm,
+    pub size_mm: PadVectorMm,
     /// The corner radius as a fraction of the shorter side, 0 to 0.5, for `roundrect` and
     /// `chamfered_rect`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -439,10 +447,10 @@ pub struct PadStackLayer {
     pub chamfered_corners: Option<ChamferedCorners>,
     /// The shape's centre from the pad's position (its hole), in the pad's own axes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset_mm: Option<PointMm>,
+    pub offset_mm: Option<PadVectorMm>,
     /// A `trapezoid`'s difference between its sides, on one axis: the other is 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trapezoid_delta_mm: Option<PointMm>,
+    pub trapezoid_delta_mm: Option<PadVectorMm>,
     /// The anchor of a `custom` shape: `circle` or `rectangle`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_anchor_shape: Option<PadStackShape>,

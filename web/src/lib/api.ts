@@ -4237,16 +4237,16 @@ export type PadStackLayer = {
   /**
    * The shape's centre from the pad's position (its hole), in the pad's own axes.
    */
-  offset_mm?: PointMm | null;
+  offset_mm?: PadVectorMm | null;
   shape: PadStackShape;
   /**
    * The shape's size, or the anchor's for a `custom` shape, in millimetres.
    */
-  size_mm: PointMm;
+  size_mm: PadVectorMm;
   /**
    * A `trapezoid`'s difference between its sides, on one axis: the other is 0.
    */
-  trapezoid_delta_mm?: PointMm | null;
+  trapezoid_delta_mm?: PadVectorMm | null;
 };
 
 /**
@@ -4258,6 +4258,14 @@ export type PadStackMode = "normal" | "front_inner_back" | "custom";
  * A pad's shape on one copper layer: KiCad's `PadStackShape`.
  */
 export type PadStackShape = "circle" | "rectangle" | "oval" | "trapezoid" | "roundrect" | "chamfered_rect" | "custom";
+
+/**
+ * A size or offset of a pad's shape, in millimetres along the pad's own axes. The request's frame doesn't turn it.
+ */
+export type PadVectorMm = {
+  x: number;
+  y: number;
+};
 
 /**
  * Paste clipboard text as KiCad's Paste does, the copy's origin at (`x`, `y`) in the frame. Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added; zone names are made unique; footprints lose their paths. `references` is `"unique"` (default: a reference the board has takes the next free number), `"keep"` or `"remove"` (`REF**`); `clear_nets` pastes without nets, as Paste Special does. A drill map on a layer that has one is left out, and a paste left empty changes nothing. Gives the new items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard, an item on a layer the board lacks), `unsupported`, `revision_mismatch`.

@@ -2215,7 +2215,7 @@
         "offset_mm": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PointMm"
+              "$ref": "#/$defs/PadVectorMm"
             },
             {
               "type": "null"
@@ -2227,13 +2227,13 @@
           "$ref": "#/$defs/PadStackShape"
         },
         "size_mm": {
-          "$ref": "#/$defs/PointMm",
+          "$ref": "#/$defs/PadVectorMm",
           "description": "The shape's size, or the anchor's for a `custom` shape, in millimetres."
         },
         "trapezoid_delta_mm": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PointMm"
+              "$ref": "#/$defs/PadVectorMm"
             },
             {
               "type": "null"
@@ -2281,6 +2281,24 @@
         "custom"
       ],
       "type": "string"
+    },
+    "PadVectorMm": {
+      "description": "A size or offset of a pad's shape, in millimetres along the pad's own axes. The request's frame doesn't turn it.",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
     },
     "PointMm": {
       "description": "A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).",

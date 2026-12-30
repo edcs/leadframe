@@ -91,11 +91,12 @@ pub const GROUPS: &[ToolGroup] = &[
         name: "board_tools",
         description: "`action`: `edit_tracks_and_vias` (`set`: \"net_class\" or \
             values), `edit_text_and_graphics` (`set`: \"layer_defaults\" or values), with \
-            `filter`; `cleanup_tracks_and_vias` (delete_*, merge_segments, `dry_run`); `remove_unused_pads` (`mode`); \
+            `filter`; `cleanup_tracks_and_vias` (delete_*, merge_segments, `dry_run`; refuses \
+            stale fills); `remove_unused_pads` (`mode`); \
             `change_track_width`, `change_track_layer` (`ids`, `direction`); `rename_net` \
-            (`net`, `name`); `delete_net` (`net`); `set_pad_padstack` (`id`, `padstack`). \
-            Locked: renames take, cleanup keeps, deletes, track and pad edits refuse, others \
-            skip, unless `include_locked`. Errors: `invalid_argument`, `not_found`, \
+            (`net`, `name`), `delete_net`; `set_pad_padstack` (`padstack`). \
+            Locked: renames take, cleanup keeps, deletes, track/pad edits refuse, others \
+            skip unless `include_locked`. Errors: `invalid_argument`, `not_found`, \
             `ambiguous_ref`, `revision_mismatch`.",
         actions: &[
             "edit_tracks_and_vias",
@@ -117,7 +118,7 @@ pub const GROUPS: &[ToolGroup] = &[
             `get_library_footprint` (`library`, `name`), `place_footprint` (`library`, `name`, \
             `x`, `y`, `side`, `angle`, `reference`), `exchange_footprints`, \
             `set_footprint_models` (`id`, `models`) and \
-            `set_library_table` (add, change, remove; `global`). Errors: \
+            `set_library_table` (add/change/remove; `global`). Errors: \
             `invalid_argument`, \
             `not_found`, `ambiguous_ref`, `io`, `unsupported`, `revision_mismatch`.",
         actions: &[
