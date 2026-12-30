@@ -90,12 +90,12 @@ pub const GROUPS: &[ToolGroup] = &[
     ToolGroup {
         name: "board_tools",
         description: "`action`: `edit_tracks_and_vias`, `edit_text_and_graphics` (`filter`, `set`: \
-            values, \"net_class\", \"layer_defaults\"); `cleanup_tracks_and_vias` \
-            (delete_*, merge_segments, `dry_run`; no stale fills); `remove_unused_pads` (`mode`); \
-            `change_track_width`, `change_track_layer` (`ids`, `direction`); `rename_net` \
+            values, \"net_class\"/\"layer_defaults\"); `cleanup_tracks_and_vias` \
+            (delete_*, merge_segments, `dry_run`; refuses stale fills); `remove_unused_pads` (`mode`); \
+            `change_track_width`, `change_track_layer` (`ids`,`direction`); `rename_net` \
             (`net`, `name`), `delete_net` (`net`); `set_padstack`, `set_zone_settings` \
-            (`id`; `padstack`, `settings`). Locked: renames take, cleanup keeps, deletes\
-            /one-item edits refuse, others skip unless `include_locked`. Errors: \
+            (`id`, `padstack`/`settings`). Locked: renames take, cleanup keeps, deletes\
+            /one-item edits refuse, rest skip unless `include_locked`. Errors: \
             `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
         actions: &[
             "edit_tracks_and_vias",
