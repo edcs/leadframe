@@ -85,6 +85,7 @@ test('the_server_takes_every_value_the_dialog_sends', async ({ page, agent, serv
   await dialog.getByLabel('Pad shape:').selectOption({ label: 'Trapezoidal' });
   await fill('Pad size Y:', '2.8');
   await fill('Trapezoid delta:', '0.3');
+  await dialog.getByLabel('Trapezoid axis:').selectOption({ label: 'Horizontal' });
   await dialog.getByLabel('Offset shape from hole').check();
   await fill('Offset X:', '0.2');
   await dialog.getByLabel('Hole shape:').selectOption('Oblong');
@@ -111,5 +112,6 @@ test('the_server_takes_every_value_the_dialog_sends', async ({ page, agent, serv
     shape: 'trapezoid',
     size_mm: { x: 2.4, y: 2.8 },
     offset_mm: { x: 0.2, y: 0 },
+    trapezoid_delta_mm: { x: 0.3, y: 0 },
   });
 });

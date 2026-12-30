@@ -22,6 +22,7 @@
     SIM_CHOICES,
     submitPad,
     TECH_LAYERS,
+    TRAP_AXES,
     type PadType,
     type ShapeChoice,
   } from '../../lib/pad';
@@ -165,8 +166,7 @@
           <span>mm</span>
           <label for="pad-axis">Trapezoid axis:</label>
           <select id="pad-axis" bind:value={shape.trapAxis}>
-            <option value="y">Horizontal</option>
-            <option value="x">Vertical</option>
+            {#each TRAP_AXES as c (c.value)}<option value={c.value}>{c.label}</option>{/each}
           </select>
           <span></span>
         {/if}

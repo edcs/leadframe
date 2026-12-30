@@ -13,6 +13,7 @@ import {
   setShape,
   setType,
   submitPad,
+  TRAP_AXES,
   type PadForm,
 } from '../../lib/pad';
 import { BoardStore, type Described, type EditStart } from '../../lib/stores';
@@ -188,6 +189,32 @@ describe('the pad properties dialog', () => {
     expect(padCommands(read(), form)).toMatchObject([
       { padstack: { layers: ['*.Cu', 'F.SilkS', 'F.Mask', 'Dwgs.User'] } },
     ]);
+  });
+
+  it('a_trapezoid_opens_vertical_and_each_axis_sends_its_delta', () => {
+    const delta = (axis?: string) =>
+      stackOf((form) => {
+        setShape(form, 'trapezoid');
+        form.shapes['F.Cu'].trapDelta = '0.3';
+        const chosen = TRAP_AXES.find((a) => a.label === axis);
+        if (chosen) form.shapes['F.Cu'].trapAxis = chosen.value;
+      }).copper_layers[0].trapezoid_delta_mm;
+    // KiCad's choice for a pad with no delta, or a vertical one.
+    expect(read().shapes['F.Cu'].trapAxis).toBe('y');
+    expect(delta()).toEqual({ x: 0, y: 0.3 });
+    expect(delta('Horizontal')).toEqual({ x: 0.3, y: 0 });
+    expect(delta('Vertical')).toEqual({ x: 0, y: 0.3 });
+    viewer.padstack.copper_layers[0].trapezoid_delta_mm = { x: 0.2, y: 0 };
+    expect(read().shapes['F.Cu']).toMatchObject({ trapAxis: 'x', trapDelta: '0.2' });
+  });
+
+  it('a_type_without_padstack_controls_keeps_the_mode', () => {
+    const was = read();
+    const form = read();
+    setMode(form, 'front_inner_back');
+    form.editLayer = 'B.Cu';
+    setType(form, 'smd', was);
+    expect(form).toMatchObject({ mode: 'front_inner_back', editLayer: 'F.Cu' });
   });
 
   it('a_size_typed_for_a_circle_is_both_its_sizes', () => {

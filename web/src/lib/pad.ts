@@ -69,6 +69,12 @@ export const TECH_LAYERS = [
   'Eco2.User',
 ];
 
+/** The trapezoid axes, by the side of the delta each one sets. */
+export const TRAP_AXES = [
+  { value: 'x', label: 'Horizontal' },
+  { value: 'y', label: 'Vertical' },
+] as const;
+
 export const MODE_CHOICES: { value: PadStackMode; label: string }[] = [
   { value: 'normal', label: 'Normal' },
   { value: 'front_inner_back', label: 'Front/Inner/Back' },
@@ -225,8 +231,8 @@ function shapeForm(entry: PadStackLayer): ShapeForm {
     choice,
     width: shown(entry.size_mm.x),
     height: shown(entry.size_mm.y),
-    trapAxis: delta.y !== 0 ? 'y' : 'x',
-    trapDelta: shown(delta.y !== 0 ? delta.y : delta.x),
+    trapAxis: delta.x !== 0 ? 'x' : 'y',
+    trapDelta: shown(delta.x !== 0 ? delta.x : delta.y),
     corner: percent(entry.corner_rounding_ratio),
     chamfer: percent(entry.chamfer_ratio),
     corners: {
@@ -318,8 +324,8 @@ export function setType(form: PadForm, type: PadType, was: PadForm): void {
     form.number = was.number;
     form.net = was.net;
   }
-  // Only a through-hole pad has a padstack.
-  if (type !== 'pth') setMode(form, 'normal');
+  // Only a through-hole pad shows the padstack controls: the mode is kept, on the front layer.
+  if (type !== 'pth') form.editLayer = 'F.Cu';
 }
 
 /** The pad as the board has it, positions and angles in the frame. */

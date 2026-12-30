@@ -73,13 +73,13 @@ export type Described = ItemDetail & {
   models?: FootprintModel[];
 };
 
-/** The part of the wasm `Viewer` the app uses. */
 /** `preview_pad`: the pad's position and each copper layer's shape, in mm on the page. */
 export interface PadPreviewShapes {
   position: PointMm;
   layers: { layer: string; polygons: PointMm[][] }[];
 }
 
+/** The part of the wasm `Viewer` the app uses. */
 export interface ViewerLike {
   /** `netsJson` is the server's net names as a JSON array; empty keeps the text's order.
    * `projectClasses` says whether the board reads its nets' classes from the net settings. */

@@ -1,9 +1,9 @@
-import type { PadPreviewShapes } from './stores';
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Stand-ins for the tests: a viewer that records what it is asked, and a link to the server
 // that records what it is sent.
 import type { FoundItem, FoundItems, Frame, ItemDetail, NetInfo, NetList, UnconnectedItem, PropertyInfo, PropertyList } from './api';
 import type { HitSummary } from './selection';
+import type { PadPreviewShapes } from './stores';
 import type { StorageLike } from './view';
 import type { SocketLike } from './ws';
 
