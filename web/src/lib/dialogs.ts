@@ -1,11 +1,11 @@
-// Ported from KiCad: pcbnew/dialogs/dialog_move_exact.cpp (DIALOG_MOVE_EXACT: GetTranslationInIU, ToPolarDeg, OnPolarChanged, TransferDataFromWindow, OnTextChanged, buildRotationAnchorMenu), pcbnew/dialogs/dialog_position_relative.cpp (DIALOG_POSITION_RELATIVE: getTranslationInIU, OnPolarChanged, OnClear, getAnchorPos), pcbnew/pcb_origin_transforms.cpp (PCB_ORIGIN_TRANSFORMS::FromDisplay: the sense of a typed angle), common/widgets/unit_binder.cpp (UNIT_BINDER::GetDoubleValue and GetAngleValue: where an angle is flipped), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact), pcbnew/tools/position_relative_tool.cpp (POSITION_RELATIVE_TOOL::PositionRelative: the anchor) and common/dialog_shim.cpp (DIALOG_SHIM::SaveControlState: the values kept) @ 97647cd
+// Ported from KiCad: pcbnew/dialogs/dialog_move_exact.cpp (DIALOG_MOVE_EXACT: GetTranslationInIU, ToPolarDeg, OnPolarChanged, TransferDataFromWindow, OnTextChanged, buildRotationAnchorMenu), pcbnew/dialogs/dialog_position_relative.cpp (DIALOG_POSITION_RELATIVE: getTranslationInIU, OnPolarChanged, OnClear, getAnchorPos), pcbnew/pcb_origin_transforms.cpp (PCB_ORIGIN_TRANSFORMS::FromDisplay: the sense of a typed angle), common/widgets/unit_binder.cpp (UNIT_BINDER::GetDoubleValue and GetAngleValue: where an angle is flipped), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact), pcbnew/tools/position_relative_tool.cpp (POSITION_RELATIVE_TOOL::PositionRelative: the anchor) and common/dialog_shim.cpp (DIALOG_SHIM::SaveControlState: the values kept; OnCharHook: Ctrl+Enter is OK) @ 97647cd
 // Deliberate differences: a polar switch is refused while a field's value is, where KiCad reads such a field as a number. An expression typed in a field is kept for the next opening as its result, where KiCad keeps the expression. The status bar's Y up stands for KiCad's inverted Y axis. Move Exactly's check of the board's area reads where the items are, not the box around them, and runs on the delta, where KiCad reads the two fields even in polar mode. A turn is applied by `rotate_items`, about the middle the server finds. The picked reference item is kept by its ID, so its position is read when OK is pressed. Reset does nothing when an item has no position, as a group has none.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the dialogs hold, and the commands their OK sends.
 import { get } from 'svelte/store';
 
 import { toNm, type Point } from './frame';
-import type { BoardStore, Fields, ViewerLike } from './stores';
+import type { BoardStore, EditStart, Fields, ViewerLike } from './stores';
 import { formatNumber, parseValue, UNIT_OF } from './units';
 
 /** Two fields that are X and Y, or distance and angle, as typed. */
@@ -292,12 +292,33 @@ export function resetOffset(
   return { ...form, [field]: text };
 }
 
+/** For an OK refused because the board moved on: the edit the next one goes on, and what to
+ * say. An item as the dialog read it moves the edit to the newest revision, in the frame the
+ * values were typed in; a changed one keeps the edit, so OK stays refused. */
+export function rebaseDialog(
+  store: BoardStore,
+  edit: EditStart,
+  unchanged: boolean,
+  noun: string,
+): { edit: EditStart; message: string } {
+  if (!unchanged) {
+    const message = `The ${noun} changed while you were editing. Cancel and open it again.`;
+    return { edit, message };
+  }
+  const next = { ...store.startEdit(), frame: edit.frame };
+  store.endEdit(edit);
+  const message =
+    'The board changed elsewhere while you were editing. Your values are kept: press OK again to apply them.';
+  return { edit: next, message };
+}
+
 export interface FrameKeys {
   onok: () => void;
   oncancel: () => void;
 }
 
-/** The dialog frame's keys: Esc is Cancel and Enter is OK. Every key stays in the dialog. */
+/** The dialog frame's keys: Esc is Cancel and Enter is OK. In a box of several lines Enter and
+ * Shift+Enter break the line, and Ctrl or Cmd with Enter is OK. Every key stays in the dialog. */
 export function dialogKey(
   e: {
     key: string;
@@ -319,9 +340,10 @@ export function dialogKey(
   }
   // The browser's Save page dialog never helps.
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') e.preventDefault();
+  if (e.key !== 'Enter') return;
+  const tag = (e.target as { tagName?: string } | null)?.tagName;
   // A button takes its own Enter.
-  if (e.key === 'Enter' && (e.target as { tagName?: string } | null)?.tagName !== 'BUTTON') {
-    e.preventDefault();
-    onok();
-  }
+  if (tag === 'BUTTON' || (tag === 'TEXTAREA' && !e.ctrlKey && !e.metaKey)) return;
+  e.preventDefault();
+  onok();
 }

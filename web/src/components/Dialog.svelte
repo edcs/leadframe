@@ -1,4 +1,4 @@
-<!-- Ported from KiCad: common/dialog_shim.cpp (DIALOG_SHIM: the modal dialog, Esc for Cancel and Enter for OK) @ 97647cd -->
+<!-- Ported from KiCad: common/dialog_shim.cpp (DIALOG_SHIM: the modal dialog, Esc for Cancel and Enter for OK; OnCharHook: a box of several lines takes Enter, and Ctrl+Enter is OK) @ 97647cd -->
 <!-- Deliberate differences: the look is Leadframe's own. The dialog can't be moved or resized. A refused OK says why above the buttons. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">

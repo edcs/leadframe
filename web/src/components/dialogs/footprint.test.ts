@@ -54,6 +54,7 @@ class FootprintViewer extends FakeViewer {
         fields: FIELDS.map((name) => ({ id: `f-${name}`, name, mandatory: name !== 'MPN' })),
       };
     }
+    if (!id.startsWith('f-')) return super.describe(id, frame);
     const name = id.slice(2);
     return {
       id,

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the footprint properties dialog holds, and the commands its OK sends.
 import type { FootprintModel } from './api';
+import { rebaseDialog } from './dialogs';
 import type { BoardStore, Described, EditStart, Fields, ViewerLike } from './stores';
 import { formatNumber, parseValue, UNIT_OF, type ValueKind } from './units';
 
@@ -335,7 +336,7 @@ export function modelsOf(form: FootprintForm): FootprintModel[] | Problem {
 // OK.
 
 /** Whether two texts of a field say different things. */
-function differs(a: string, b: string, kind: ValueKind = 'length'): boolean {
+export function differs(a: string, b: string, kind: ValueKind = 'length'): boolean {
   if (a === b) return false;
   if (a.trim() === '' || b.trim() === '') return true;
   const value = number(a, kind);
@@ -345,11 +346,21 @@ function differs(a: string, b: string, kind: ValueKind = 'length'): boolean {
 /** KiCad's `Validate` of one row: why it can't be, with the value it offers in its place. */
 function checkField(field: FieldRow): string {
   if (field.id === null && field.name.trim() === '') return 'Fields must have a name.';
+  // A new field's blank sizes are the board's defaults.
+  return checkTextSize(field, field.id === null);
+}
+
+/** KiCad's limits on a text's size and pen: why they can't be, with the value offered in place
+ * of the one refused. */
+export function checkTextSize(
+  field: { width: string; height: string; thickness: string },
+  blankSizes = false,
+): string {
   for (const [key, what] of [
     ['width', 'width'],
     ['height', 'height'],
   ] as const) {
-    if (field[key] === '' && field.id === null) continue;
+    if (field[key] === '' && blankSizes) continue;
     const value = number(field[key]);
     if (value === null) return notANumber(field[key]).error;
     if (value < TEXT_MIN_MM) {
@@ -497,23 +508,13 @@ function unchanged(viewer: ViewerLike, was: FootprintForm, frame: EditStart['fra
   }
 }
 
-/** For an OK refused because the board moved on: the edit the next one goes on, and what to
- * say. A footprint as the dialog read it moves the edit to the newest revision, in the frame
- * the values were typed in; a changed one keeps the edit, so OK stays refused. */
+/** For an OK refused because the board moved on: see `rebaseDialog`. */
 export function rebaseFootprint(
   store: BoardStore,
   was: FootprintForm,
   edit: EditStart,
 ): { edit: EditStart; message: string } {
-  if (!unchanged(store.viewer, was, edit.frame)) {
-    const message = 'The footprint changed while you were editing. Cancel and open it again.';
-    return { edit, message };
-  }
-  const next = { ...store.startEdit(), frame: edit.frame };
-  store.endEdit(edit);
-  const message =
-    'The board changed elsewhere while you were editing. Your values are kept: press OK again to apply them.';
-  return { edit: next, message };
+  return rebaseDialog(store, edit, unchanged(store.viewer, was, edit.frame), 'footprint');
 }
 
 /** The dialog's OK. Nothing changed closes it; anything else is one batch on the revision

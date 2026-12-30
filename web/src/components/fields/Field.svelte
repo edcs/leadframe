@@ -75,6 +75,8 @@
       return;
     }
     const typed = text.trim() === '' ? '0' : text;
+    // The placeholder for mixed values, put back by an undo, is no value to read or send.
+    if (typed === MIXED) return;
     const done = commitText(typed, kind);
     if (done.value === null) {
       onrefuse?.(typed);

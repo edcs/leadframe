@@ -33,6 +33,7 @@
   function commit() {
     if (!dirty) return;
     dirty = false;
+    if (text === MIXED) return;
     if (unchanged ? unchanged(text) : text === kept) return;
     kept = text;
     oncommit(text);

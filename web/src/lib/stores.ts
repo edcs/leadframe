@@ -1262,7 +1262,9 @@ export class BoardStore {
         : this.send(fields, true));
     } catch (e) {
       const behind = edit && stale && still() ? await this.outdated(e, edit) : null;
-      const error = behind === 'caught up' ? stale!() : (behind ?? this.refusal(e, ids).text);
+      // Cancelled while the page caught up, there is no dialog to move to the newer board.
+      const error =
+        behind === 'caught up' && still() ? stale!() : (behind ?? this.refusal(e, ids).text);
       if (still()) this.dialog.update((d) => d && { ...d, error, busy: false });
       // Cancelled meanwhile: the refusal is still worth saying.
       else this.fail(e, ids);

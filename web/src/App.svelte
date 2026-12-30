@@ -2,7 +2,10 @@
   import { onMount } from 'svelte';
 
   import BoardCanvas from './components/BoardCanvas.svelte';
+  import DimensionProperties from './components/dialogs/DimensionProperties.svelte';
   import FootprintProperties from './components/dialogs/FootprintProperties.svelte';
+  import TextBoxProperties from './components/dialogs/TextBoxProperties.svelte';
+  import TextProperties from './components/dialogs/TextProperties.svelte';
   import MoveExact from './components/dialogs/MoveExact.svelte';
   import PositionRelative from './components/dialogs/PositionRelative.svelte';
   import ItemBrowser from './components/ItemBrowser.svelte';
@@ -235,6 +238,12 @@
       <PositionRelative {store} ids={$dialog.props.ids as string[]} />
     {:else if $dialog.name === 'footprintProperties'}
       <FootprintProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'textProperties'}
+      <TextProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'textBoxProperties'}
+      <TextBoxProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'dimensionProperties'}
+      <DimensionProperties {store} id={$dialog.props.id as string} />
     {/if}
   {/key}
 {/if}

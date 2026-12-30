@@ -5,7 +5,7 @@
   // One row's value: its editor, and what is typed into it until the board has it.
   import { onDestroy } from 'svelte';
 
-  import { MIXED, sameAsShown, shownValue, type PanelRow } from '../lib/panel';
+  import { MIXED, nothingToSend, shownValue, type PanelRow } from '../lib/panel';
   import type { BoardStore, EditStart } from '../lib/stores';
   import type { ValueKind } from '../lib/units';
   import Angle from './fields/Angle.svelte';
@@ -62,9 +62,7 @@
   /** The question whether to add a net is open. */
   let asking = false;
 
-  /** Whether a committed text is the board's value, which needn't be sent. While an earlier
-   * value is on its way the board's is about to change, so nothing is taken as the same. */
-  const unchanged = (text: string) => inFlight === 0 && sameAsShown(text, shown, row.type);
+  const unchanged = (text: string) => nothingToSend(text, shown, row.type, inFlight > 0);
 
   function setText(text: string) {
     draft = live ? { ...live, text } : { text, base: shown, ids, typed: false };

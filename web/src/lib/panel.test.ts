@@ -2,7 +2,7 @@ import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { PropertyInfo, PropertyList } from './api';
-import { MIXED, panelRows, positionCommands, sameAsShown, type PanelItem, type Placed } from './panel';
+import { MIXED, nothingToSend, panelRows, positionCommands, sameAsShown, type PanelItem, type Placed } from './panel';
 import { BoardStore, type Described } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 import { CommandError } from './ws';
@@ -212,6 +212,22 @@ describe('sameAsShown', () => {
     expect(sameAsShown('0.5', MIXED, 'length')).toBe(false);
     expect(sameAsShown('GND', 'GND', 'net')).toBe(true);
     expect(sameAsShown('1', '1.0', 'text')).toBe(false);
+  });
+});
+
+describe('nothingToSend', () => {
+  // Typing in a mixed field and undoing it puts the placeholder back, with the field dirty.
+  it('never_sends_the_mixed_placeholder', () => {
+    for (const type of ['text', 'net', 'length', 'int']) {
+      for (const pending of [false, true]) {
+        expect(nothingToSend(MIXED, MIXED, type, pending)).toBe(true);
+      }
+    }
+  });
+
+  it('takes_no_value_as_the_boards_while_one_is_on_its_way', () => {
+    expect(nothingToSend('a', 'a', 'text', false)).toBe(true);
+    expect(nothingToSend('a', 'a', 'text', true)).toBe(false);
   });
 });
 

@@ -129,6 +129,13 @@ export function sameAsShown(text: string, shown: string, type: string): boolean 
   return parseValue(text, kind, UNIT_OF[kind]) === parseValue(shown, kind, UNIT_OF[kind]);
 }
 
+/** Whether a committed text needn't be sent: the placeholder for mixed values, which says
+ * nothing, or the board's value. While an earlier value is on its way the board's is about to
+ * change, so no value is taken as the same. */
+export function nothingToSend(text: string, shown: string, type: string, pending: boolean): boolean {
+  return text === MIXED || (!pending && sameAsShown(text, shown, type));
+}
+
 /** A selected item as a change of position needs it: where it is, and its footprint when it is
  * a part of one. */
 export interface Placed {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 import * as actions from '../../lib/actions';
@@ -114,6 +114,43 @@ describe('the dialog frame', () => {
     dialogKey(button.event, frame);
     expect(oks).toBe(1);
     expect(button.done).toEqual({ prevented: false, stopped: true });
+  });
+
+  it('takes_enter_in_a_box_of_several_lines_and_ok_on_ctrl_enter', () => {
+    let oks = 0;
+    const frame = { onok: () => void oks++, oncancel: () => {} };
+    const target = { tagName: 'TEXTAREA' };
+    for (const shiftKey of [false, true]) {
+      const { event, done } = key('Enter', { target, shiftKey });
+      dialogKey(event, frame);
+      expect(done).toEqual({ prevented: false, stopped: true });
+    }
+    expect(oks).toBe(0);
+    dialogKey(key('Enter', { target, ctrlKey: true }).event, frame);
+    dialogKey(key('Enter', { target, metaKey: true }).event, frame);
+    expect(oks).toBe(2);
+  });
+
+  it('does_not_rebase_a_dialog_cancelled_while_the_page_caught_up', async () => {
+    store.openDialog('moveExact', { ids: ['a'] });
+    const edit = store.startEdit();
+    let refused = () => {};
+    link.reply = () =>
+      new Promise((_, reject) => {
+        refused = () =>
+          reject(new CommandError({ code: 'revision_mismatch', message: 'x', current_revision: 5 }));
+      });
+    const stale = vi.fn(() => '');
+    const command = { command: 'move_items', ids: ['a'], dx: 1, dy: 0 } as const;
+    const sending = store.submitDialog(command, ['a'], edit, stale);
+    await vi.waitFor(() => expect(link.commands).toHaveLength(1));
+    refused();
+    await new Promise((r) => setTimeout(r, 0));
+    store.closeDialog();
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 5, text: '', text_variables: {} });
+    expect(await sending).toBe(false);
+    expect(stale).not.toHaveBeenCalled();
+    expect(get(store.notice)?.text).toMatch(/board changed.*revision 5/);
   });
 
   it('keeps the board keys off while a dialog is open', () => {
