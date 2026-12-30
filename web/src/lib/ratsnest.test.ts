@@ -100,14 +100,14 @@ describe('the local ratsnest tool', () => {
     pointer.up({ x: 101, y: 200 });
     await settle();
     expect(viewer.localRatsnest).toEqual(['p']);
-    expect(get(store.selection)).toBe(null);
+    expect(get(store.selection)).toEqual([]);
     expect(link.commands).toEqual([]);
     // With no pad, the footprint.
     viewer.rawHits = [{ id: 'a', kind: 'footprint', label: 'U1' }];
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.up({ x: 100, y: 200 });
     expect(viewer.localRatsnest).toEqual(['p', 'a']);
-    expect(get(store.selection)).toBe(null);
+    expect(get(store.selection)).toEqual([]);
     // A track is neither: the click is on empty board for the tool.
     viewer.rawHits = [{ id: 't', kind: 'track', label: 'VCC' }];
     store.localRatsnest.click(5, 5);
@@ -128,12 +128,12 @@ describe('the local ratsnest tool', () => {
     expect(get(store.localRatsnest.active)).toBe(false);
     expect(viewer.localRatsnest).toEqual([null]);
     store.localRatsnest.toggle();
-    store.select('t');
+    store.select(['t']);
     // Esc ends the tool first, and leaves the selection for the next press.
     expect(handleKey(key('Escape'), store)).toBe(true);
     expect(get(store.localRatsnest.active)).toBe(false);
     expect(viewer.localRatsnest).toEqual([null, null]);
-    expect(get(store.selection)).toBe('t');
+    expect(get(store.selection)).toEqual(['t']);
     // Off, the tool leaves Esc alone.
     expect(store.localRatsnest.escape()).toBe(false);
   });
@@ -299,7 +299,7 @@ describe('the missing connections', () => {
   });
 
   it('goToUnconnected fits the view to both ends and highlights the net', () => {
-    store.select('t');
+    store.select(['t']);
     store.goToUnconnected(missing('GND', [10, 20], [30, 25]));
     const [x1, y1, x2, y2] = viewer.boxes.at(-1)!;
     expect(x1).toBeLessThanOrEqual(10);
@@ -308,7 +308,7 @@ describe('the missing connections', () => {
     expect(y2).toBeGreaterThanOrEqual(25);
     expect(get(store.highlight)).toEqual({ net: 'GND' });
     // It selects nothing.
-    expect(get(store.selection)).toBe('t');
+    expect(get(store.selection)).toEqual(['t']);
   });
 
   it('goToUnconnected with both ends on one spot', () => {

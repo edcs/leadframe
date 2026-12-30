@@ -26,6 +26,7 @@
   let netsPanel = $state<HTMLElement>();
   const LIMIT = 300;
 
+  const selected = $derived(new Set($selection));
   const sorted = $derived(
     [...$footprints].sort((a, b) => a.reference.localeCompare(b.reference, undefined, { numeric: true })),
   );
@@ -172,9 +173,9 @@
         {#each results.items as item (item.id)}
           <li>
             <button
-              class:selected={$selection === item.id}
-              aria-current={$selection === item.id ? 'true' : undefined}
-              onclick={() => store.select(item.id)}>
+              class:selected={selected.has(item.id)}
+              aria-current={selected.has(item.id) ? 'true' : undefined}
+              onclick={() => store.select([item.id])}>
               <span class="ref mono">{item.title}</span>
               <span class="value">{item.note}</span>
             </button>
@@ -211,9 +212,9 @@
           {#each sorted.slice(0, LIMIT) as fp (fp.id)}
             <li>
               <button
-                class:selected={$selection === fp.id}
-                aria-current={$selection === fp.id ? 'true' : undefined}
-                onclick={() => store.select(fp.id)}>
+                class:selected={selected.has(fp.id)}
+                aria-current={selected.has(fp.id) ? 'true' : undefined}
+                onclick={() => store.select([fp.id])}>
                 <span class="ref mono">{fp.reference || '(none)'}</span>
                 <span class="value">{fp.value}</span>
               </button>

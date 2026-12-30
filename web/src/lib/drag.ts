@@ -1,10 +1,12 @@
+// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea) @ 97647cd
+// Deliberate differences: only footprints and groups move, one at a time even when several items are selected; a drag on any other item does nothing and the release selects it. A drag moves the selection when the press is on one of its items, not anywhere in its bounding box. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Pointer handling for the board: select any item, drag a footprint (a pad or other child
-// drags its footprint, as KiCad promotes it) or a group (a press on a grouped item drags the
-// whole group, as PCB_GROUP::Move moves every member), pan and zoom.
+// Pointer handling for the board: select any item, by click or by box, drag a footprint (a pad
+// or other child drags its footprint, as KiCad promotes it) or a group (a press on a grouped
+// item drags the whole group, as PCB_GROUP::Move moves every member), pan and zoom.
 import { get } from 'svelte/store';
 
-import { footprintOf, type Candidates } from './selection';
+import { footprintOf, isCrossing, type Candidates, type SelectMode } from './selection';
 import type { BoardStore, ViewerLike } from './stores';
 
 /** Pixels the pointer must travel before a press becomes a drag. */
@@ -15,6 +17,8 @@ export interface PressEvent {
   y: number;
   button: number;
   space: boolean;
+  /** What the modifiers held do to the selection; `replace` when left out. */
+  mode?: SelectMode;
 }
 
 type Mode =
@@ -48,7 +52,16 @@ type Mode =
         last: { x: number; y: number } | null;
       } | null;
     }
-  | { kind: 'background'; startPx: { x: number; y: number }; dragging: boolean }
+  /** A press whose drag draws a selection box. */
+  | {
+      kind: 'box';
+      candidates: Candidates;
+      mode: SelectMode;
+      /** The board point under the press, in mm. */
+      start: { x: number; y: number };
+      startPx: { x: number; y: number };
+      dragging: boolean;
+    }
   /** A press with the measure tool on: a drag from it ends the ruler where it is let go. */
   | { kind: 'measure'; startPx: { x: number; y: number }; dragging: boolean }
   /** A press with the local ratsnest tool on: a release without a drag is its click. */
@@ -72,6 +85,7 @@ export class PointerController {
 
   /** Stops following the board. */
   dispose(): void {
+    this.store.selectionBox.set(null);
     this.unsubscribe();
   }
 
@@ -102,19 +116,16 @@ export class PointerController {
       this.mode = { kind: 'idle' };
       return;
     }
+    const mode = e.mode ?? 'replace';
     const candidates = this.viewer.selection_candidates(e.x, e.y);
-    // A drag that starts on the selection moves it, without choosing again.
-    const selected = get(this.store.selection);
-    // A group is never a hit itself, only the promotion of one: the press is on a selected
-    // group when the click here would pick it again.
-    const onSelection =
-      selected !== null &&
-      (this.viewer.hits(e.x, e.y).some((h) => h.id === selected) ||
-        candidates.items.some((c) => c.id === selected && c.kind === 'group'))
-        ? selected
-        : null;
-    if (candidates.items.length === 0 && onSelection === null) {
-      this.mode = { kind: 'background', startPx: { x: e.x, y: e.y }, dragging: false };
+    const startPx = { x: e.x, y: e.y };
+    // A drag that starts on the selection moves it, without choosing again. With a modifier,
+    // every drag draws a box, as KiCad's does.
+    const onSelection = mode === 'replace' ? this.selectedUnder(e, candidates) : null;
+    const empty = candidates.items.every((c) => c.fill);
+    if (mode !== 'replace' || (onSelection === null && empty)) {
+      const start = this.toMm(e.x, e.y);
+      this.mode = { kind: 'box', candidates, mode, start, startPx, dragging: false };
       return;
     }
     // What a drag moves: the selection under the press, or the one item a click here selects
@@ -153,6 +164,18 @@ export class PointerController {
     };
   }
 
+  /** The selected item the press is on, if any. */
+  private selectedUnder(e: { x: number; y: number }, candidates: Candidates): string | null {
+    const selected = new Set(get(this.store.selection));
+    if (selected.size === 0) return null;
+    // A group is never a hit itself, only the promotion of one: the press is on a selected
+    // group when the click here would pick it again.
+    const hit =
+      this.viewer.hits(e.x, e.y).find((h) => selected.has(h.id)) ??
+      candidates.items.find((c) => c.kind === 'group' && selected.has(c.id));
+    return hit?.id ?? null;
+  }
+
   private isGroup(id: string): boolean {
     try {
       return this.viewer.describe(id, '').kind === 'group';
@@ -170,8 +193,10 @@ export class PointerController {
   /** The board point under a pixel, with the camera as it is now (it can zoom mid-drag). */
   private toMm(px: number, py: number): { x: number; y: number } {
     const o = this.viewer.to_screen(0, 0);
-    const scale = this.viewer.to_screen(1, 0)[0] - o[0] || 1;
-    return { x: (px - o[0]) / scale, y: (py - o[1]) / scale };
+    // Seen from the back, x runs the other way.
+    const sx = this.viewer.to_screen(1, 0)[0] - o[0] || 1;
+    const sy = this.viewer.to_screen(0, 1)[1] - o[1] || 1;
+    return { x: (px - o[0]) / sx, y: (py - o[1]) / sy };
   }
 
   move(e: { x: number; y: number }): void {
@@ -199,7 +224,15 @@ export class PointerController {
       const y = round(at.y - f.grab.y);
       f.last = { x, y };
       this.preview(f.id, x, y);
-    } else if (m.kind === 'background' || m.kind === 'measure' || m.kind === 'localRatsnest') {
+    } else if (m.kind === 'box') {
+      if (!m.dragging) {
+        if (Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) < DRAG_THRESHOLD) return;
+        m.dragging = true;
+        // Without a modifier the box starts from nothing, as KiCad's does.
+        if (m.mode === 'replace') this.store.select([]);
+      }
+      this.store.selectionBox.set({ from: m.start, to: this.toMm(e.x, e.y), crossing: isCrossing(m.startPx, e) });
+    } else if (m.kind === 'measure' || m.kind === 'localRatsnest') {
       if (Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) >= DRAG_THRESHOLD) m.dragging = true;
     }
   }
@@ -217,7 +250,7 @@ export class PointerController {
       this.store.say(there ? 'The footprint can’t move there.' : 'The footprint being dragged is gone.');
       return;
     }
-    if (get(this.store.selection) === id) this.store.setPreview(x, y);
+    if (this.isOnlySelected(id)) this.store.setPreview(x, y);
     this.store.invalidate();
   }
 
@@ -257,13 +290,22 @@ export class PointerController {
       if (m.dragging && get(this.store.measure.ruler)?.fixed === false) this.store.measure.click(e.x, e.y);
     } else if (m.kind === 'localRatsnest') {
       if (!m.dragging) this.store.localRatsnest.click(m.startPx.x, m.startPx.y);
-    } else if (m.kind === 'background') {
-      if (!m.dragging) this.store.select(null);
+    } else if (m.kind === 'box') {
+      if (!m.dragging) {
+        this.click(m.candidates, m.startPx, m.mode);
+        return;
+      }
+      this.store.selectionBox.set(null);
+      const to = this.toMm(e.x, e.y);
+      const crossing = isCrossing(m.startPx, e);
+      this.store.select(this.viewer.items_in_box(m.start.x, m.start.y, to.x, to.y, crossing), m.mode);
     } else if (m.kind === 'item') {
       const g = m.group;
       if (m.dragging && g?.last) {
         // The group stays selected, as the click on its member selected it.
-        if (g.id !== get(this.store.selection)) this.store.select(g.id, m.candidates.items[0]?.from ?? null);
+        if (!get(this.store.selection).includes(g.id)) {
+          this.store.select([g.id], 'replace', m.candidates.items[0]?.from ?? null);
+        }
         void this.commitGroup(g.id, g.last.x, g.last.y, g.revision);
         return;
       }
@@ -272,8 +314,10 @@ export class PointerController {
         // The item dragged stays selected: the pad, when a pad's footprint was moved.
         const first = m.candidates.items[0];
         const moved = m.onSelection ?? first.id;
-        if (moved !== get(this.store.selection)) this.store.select(moved, first.from ?? null);
-        if (moved === f.id) this.store.setPreview(f.last.x, f.last.y);
+        if (!get(this.store.selection).includes(moved)) {
+          this.store.select([moved], 'replace', first.from ?? null);
+        }
+        if (this.isOnlySelected(f.id)) this.store.setPreview(f.last.x, f.last.y);
         void this.commit(f.id, f.last.x, f.last.y, f.revision);
         return;
       }
@@ -281,22 +325,40 @@ export class PointerController {
     }
   }
 
-  /** A click selects the one item KiCad would, or opens the pick list where it would ask. */
-  private click(candidates: Candidates, at: { x: number; y: number }): void {
-    if (candidates.items.length > 1) this.store.offerChoices(candidates, at);
-    else this.store.select(candidates.items[0]?.id ?? null, candidates.items[0]?.from ?? null);
+  private isOnlySelected(id: string): boolean {
+    const selected = get(this.store.selection);
+    return selected.length === 1 && selected[0] === id;
+  }
+
+  /** A click selects the one item KiCad would, or opens the pick list where it would ask; the
+   * modifiers say what that does to the selection. */
+  private click(candidates: Candidates, at: { x: number; y: number }, mode: SelectMode = 'replace'): void {
+    let { items, more } = candidates;
+    if (mode === 'remove') {
+      // Only what is selected can go.
+      const selected = new Set(get(this.store.selection));
+      const chosen = items.filter((c) => selected.has(c.id));
+      items = chosen.length > 0 ? chosen : more.filter((c) => selected.has(c.id));
+      more = [];
+    }
+    if (items.length > 1) this.store.offerChoices({ items, more }, at, mode);
+    else if (items.length === 1) this.store.select([items[0].id], mode, items[0].from ?? null);
+    // A click on nothing with a modifier leaves the selection.
+    else if (mode === 'replace') this.store.select([]);
   }
 
   /** Abandons a drag, as when the pointer is cancelled. */
   cancel(): void {
     if (PointerController.moving(this.mode)) this.rollBack();
+    this.store.selectionBox.set(null);
     this.mode = { kind: 'idle' };
   }
 
-  /** Esc: abandons a footprint or group drag, as KiCad's move tool does, and gives whether there was
-   * one. Without a drag the key is left to the rest of the app. */
+  /** Esc: abandons a footprint or group drag, as KiCad's move tool does, or a selection box,
+   * and gives whether there was one. Without either the key is left to the rest of the app. */
   escape(): boolean {
-    if (!PointerController.moving(this.mode)) return false;
+    const boxing = this.mode.kind === 'box' && this.mode.dragging;
+    if (!boxing && !PointerController.moving(this.mode)) return false;
     this.cancel();
     return true;
   }

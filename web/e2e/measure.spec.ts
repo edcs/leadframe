@@ -36,7 +36,7 @@ test('status_bar_frame_switch', async ({ page, served }) => {
   // Properties follow the same frame.
   await page.evaluate((ref) => {
     const { store, viewer } = (window as any).__leadframe;
-    store.select(viewer.footprints().find((f: any) => f.reference === ref).id);
+    store.select([viewer.footprints().find((f: any) => f.reference === ref).id]);
   }, REF);
   const posX = page.getByRole('region', { name: 'Properties' }).locator('dd[data-property="Position X"]');
   await expect(posX).toBeVisible();

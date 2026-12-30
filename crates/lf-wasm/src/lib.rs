@@ -249,6 +249,23 @@ impl Viewer {
             .and_then(|v| to_js(&v))
     }
 
+    /// The ids of the items a box selection takes, as a JSON array, the box between two
+    /// corners in page mm: KiCad's window selection, or with `crossing` its crossing one.
+    /// Items on hidden layers are left; a group stands for its members and a footprint for
+    /// its pads and texts. Throws for a corner that isn't finite.
+    pub fn items_in_box(
+        &self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        crossing: bool,
+    ) -> Result<JsValue, JsValue> {
+        inspect::items_in_box(&self.replica, x1, y1, x2, y2, crossing)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
     /// What the server's `get_item` carries for an item (a UUID, or a footprint's reference):
     /// `{id, kind, owner, net, net_classes, properties, geometry, approximate}`, with
     /// coordinates in the frame (`""` for the page frame, else the interface's frame JSON

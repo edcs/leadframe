@@ -108,7 +108,7 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     if (get(store.pickChoices) !== null) store.closeChoices();
     else if (store.measure.escape()) return true;
     else if (store.localRatsnest.escape()) return true;
-    else if (get(store.selection) !== null) store.select(null);
+    else if (get(store.selection).length > 0) store.select([]);
     else store.clearHighlight();
     return true;
   }

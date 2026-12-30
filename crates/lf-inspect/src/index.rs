@@ -1321,6 +1321,26 @@ impl Inspector {
         self.grid.remove(id);
     }
 
+    /// A footprint's children, as the index has them.
+    pub(crate) fn children_of(&self, id: &ItemId) -> &[ItemId] {
+        self.children.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// A group's or a generator's members, as the index has them.
+    pub(crate) fn members_of(&self, id: &ItemId) -> &[ItemId] {
+        self.group_members.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every group and generator with its members, in no order.
+    pub(crate) fn all_members(&self) -> impl Iterator<Item = (&ItemId, &Vec<ItemId>)> {
+        self.group_members.iter()
+    }
+
+    /// An item's place in the order KiCad visits the board.
+    pub(crate) fn rank_of(&self, id: &ItemId) -> u64 {
+        self.rank.get(id).copied().unwrap_or(u64::MAX)
+    }
+
     /// The group or generator an item is a member of.
     pub(crate) fn group_of(&self, id: &ItemId) -> Option<&ItemId> {
         self.group_parent.get(id)

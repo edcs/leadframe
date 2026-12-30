@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; GetArcAnchors; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), libs/kimath/src/geometry/oval.cpp (KIGEOM::GetOvalKeyPoints), libs/kimath/src/geometry/shape_utils.cpp (KIGEOM::GetCircleKeyPoints), libs/kimath/src/geometry/shape_segment.cpp (SHAPE_SEGMENT::BySizeAndCenter), pcbnew/pcb_selection_tool.cpp (selectPoint, and selectCursor for Select Connection: the items under the cursor, through lf_inspect's hit test, and the narrowing collectAtPoint does, through lf_inspect's port of GuessSelectionCandidates), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance) @ 97647cd
+// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; GetArcAnchors; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), libs/kimath/src/geometry/oval.cpp (KIGEOM::GetOvalKeyPoints), libs/kimath/src/geometry/shape_utils.cpp (KIGEOM::GetCircleKeyPoints), libs/kimath/src/geometry/shape_segment.cpp (SHAPE_SEGMENT::BySizeAndCenter), pcbnew/pcb_selection_tool.cpp (selectPoint, and selectCursor for Select Connection: the items under the cursor, through lf_inspect's hit test, and the narrowing collectAtPoint does, through lf_inspect's port of GuessSelectionCandidates), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance), pcbnew/pcb_selection_tool.cpp (CollectMultiple, through lf_inspect's port; Main: a drag of a zone starts on its outline only) @ 97647cd
 // Deliberate differences: a pad's outline anchors come from its F.Cu shape only, not from each of its padstack's layers; a custom pad's outline points and a pad's hole points aren't ported. A footprint snaps by its origin only, not by the centre of its box. A table, a drill map, a text box, a dimension and a zone don't snap. KiCad's magnetic settings, selection filter, high-contrast filter and grid and construction-geometry snaps aren't ported; an item snaps when one of its layers is shown. A polygon's nearest point on its outline isn't an anchor. A hit's label is Leadframe's own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -215,7 +215,50 @@ pub fn selection_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value
             })
             .collect()
     };
-    Ok(json!({"items": list(&found.items), "more": list(&found.more)}))
+    let mut out = json!({"items": list(&found.items), "more": list(&found.more)});
+    // A zone hit on its fill alone, not its outline: a drag from there draws a box.
+    let inspector = replica.scene().inspector(board);
+    for entry in out["items"].as_array_mut().into_iter().flatten() {
+        if let Some(id) = entry["id"].as_str().and_then(Kiid::parse)
+            && matches!(board.item(&id), Some(BoardItem::Zone(_)))
+            && !inspector.on_zone_outline(&id, at, opts.hit.tolerance_iu)
+        {
+            entry["fill"] = json!(true);
+        }
+    }
+    Ok(out)
+}
+
+/// The IDs a box selection takes, the box between two corners in page millimetres: what lies
+/// wholly inside it, or with `crossing` what it crosses, on the layers shown.
+pub fn items_in_box(
+    replica: &Replica,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    crossing: bool,
+) -> Result<Value, String> {
+    if ![x1, y1, x2, y2].iter().all(|v| v.is_finite()) {
+        return Err("a corner was not finite".into());
+    }
+    let iu = |mm: f64| (mm * lf_geom::IU_PER_MM).round();
+    let area = [
+        iu(x1.min(x2)),
+        iu(y1.min(y2)),
+        iu(x1.max(x2)),
+        iu(y1.max(y2)),
+    ];
+    let board = replica.board();
+    let visible = replica.mask().layers.seq().into_iter().collect();
+    let ids: Vec<String> = replica
+        .scene()
+        .inspector(board)
+        .box_candidates(board, area, !crossing, &visible)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    to_value(&ids)
 }
 
 /// What the server's `get_item` carries, less the file text and the footprint and pad

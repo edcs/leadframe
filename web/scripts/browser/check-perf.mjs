@@ -234,7 +234,7 @@ try {
       window.__previewCalls.length = 0;
       window.__previewIds.clear();
     });
-    if (target.select) await page.evaluate((id) => window.__leadframe.store.select(id), target.id);
+    if (target.select) await page.evaluate((id) => window.__leadframe.store.select([id]), target.id);
     await page.mouse.move(target.px, target.py);
     await page.mouse.down();
     for (let i = 1; i <= DRAG_UPDATES; i++) {

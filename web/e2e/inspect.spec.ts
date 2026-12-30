@@ -117,11 +117,11 @@ function trackJoint(page: Page): Promise<Spot> {
   });
 }
 
-/** The selected item's ID, from the store. */
+/** The first selected item's ID, from the store; null with nothing selected. */
 function selected(page: Page): Promise<string | null> {
   return page.evaluate(() => {
     let id: string | null = null;
-    (window as any).__leadframe.store.selection.subscribe((v: string | null) => (id = v))();
+    (window as any).__leadframe.store.selection.subscribe((v: string[]) => (id = v[0] ?? null))();
     return id;
   });
 }

@@ -2,6 +2,7 @@
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { handleKey } from './keys';
 import { BoardStore } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 
@@ -241,7 +242,7 @@ describe('a stale viewer', () => {
 describe('conditional commands', () => {
   it('wait for the change a result announced, so two rotations both apply', async () => {
     store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 2, text: '', text_variables: {} });
-    store.select('a');
+    store.select(['a']);
     link.reply = async (envelope) => ({ revision: envelope.expected_revision === 2 ? 3 : 4, changed: [{}] });
     const first = store.rotateSelected();
     const second = store.rotateSelected();
@@ -268,7 +269,7 @@ describe('conditional commands', () => {
 
     it('turns twice for two quick presses', async () => {
       store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 2, text: '', text_variables: {} });
-      store.select('a');
+      store.select(['a']);
       slow();
       const first = store.rotateSelected();
       const second = store.rotateSelected();
@@ -282,7 +283,7 @@ describe('conditional commands', () => {
 
     it('builds on the angle shown once the change set has come', async () => {
       store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 2, text: '', text_variables: {} });
-      store.select('a');
+      store.select(['a']);
       slow();
       const first = store.rotateSelected();
       await vi.advanceTimersByTimeAsync(1000);
@@ -299,7 +300,7 @@ describe('conditional commands', () => {
 
   it('gives up waiting after a short time and uses the announced revision', async () => {
     store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 2, text: '', text_variables: {} });
-    store.select('a');
+    store.select(['a']);
     link.reply = async () => ({ revision: 3, changed: [{}] });
     await store.rotateSelected();
     await store.rotateSelected();
@@ -328,5 +329,36 @@ describe('search', () => {
 
   it('lists the board\'s nets once the snapshot is in', () => {
     expect(get(store.nets).map((n) => n.name)).toEqual(['GND', 'VCC']);
+  });
+});
+
+describe('a selection of many items', () => {
+  beforeEach(() => {
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 0, text: '', text_variables: {} });
+  });
+
+  it('a_change_set_drops_deleted_items_from_the_selection_and_keeps_the_rest', () => {
+    store.select(['a', 't', 'p']);
+    expect(get(store.selectionSummary)).toEqual({ count: 3, length: 1 });
+    delete viewer.others.t;
+    store.handleFrame(set(1, 'b'));
+    expect(get(store.selection)).toEqual(['a', 'p']);
+    expect(get(store.selectionSummary)).toEqual({ count: 2, length: 0 });
+    expect(viewer.selected).toEqual(['a', 'p']);
+    // Down to one, it is described as one again.
+    delete viewer.others.p;
+    store.handleFrame(set(2, 'b'));
+    expect(get(store.selection)).toEqual(['a']);
+    expect(get(store.selectionSummary)).toBeNull();
+    expect(get(store.detail)?.id).toBe('a');
+  });
+
+  it('escape_clears_the_whole_selection', () => {
+    store.select(['a', 't']);
+    const key = { key: 'Escape', ctrlKey: false, metaKey: false, shiftKey: false, target: null, preventDefault() {} };
+    expect(handleKey(key, store)).toBe(true);
+    expect(get(store.selection)).toEqual([]);
+    expect(get(store.selectionSummary)).toBeNull();
+    expect(viewer.selected).toEqual([]);
   });
 });

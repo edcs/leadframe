@@ -126,7 +126,7 @@ async function zoomTo(page, reference) {
         if (id === f.id || viewer.describe(id, '').owner === f.id) return true;
       }
       if (k >= 6 && viewer.hits(s[0], s[1]).some((h) => h.id === f.id)) {
-        store.select(f.id);
+        store.select([f.id]);
         return true;
       }
       viewer.zoom_at(s[0], s[1], 1.5);

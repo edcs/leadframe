@@ -41,7 +41,7 @@ describe('keys', () => {
 
   it('R rotates the selection by +90 as an absolute angle', async () => {
     viewer.footprintList[0].angle = 180;
-    store.select('a');
+    store.select(['a']);
     handleKey(key('r'), store);
     await settle();
     expect(link.commands).toEqual([
@@ -61,7 +61,7 @@ describe('keys', () => {
   });
 
   it('ignores keys while focus is in an input', async () => {
-    store.select('a');
+    store.select(['a']);
     for (const tagName of ['INPUT', 'TEXTAREA', 'SELECT']) {
       handleKey(key('z', { ctrlKey: true, target: { tagName } }), store);
       handleKey(key('r', { target: { tagName } }), store);
@@ -75,20 +75,18 @@ describe('keys', () => {
 
   it('u expands the selection', () => {
     viewer.expandWith = (ids) => (ids.includes('p') ? ids : [...ids, 'p']);
-    store.select('t');
+    store.select(['t']);
     expect(handleKey(key('u'), store)).toBe(true);
     expect(viewer.expansions).toEqual([['t']]);
-    expect(get(store.selection)).toBe('t');
-    expect(get(store.connection)).toEqual(['p']);
+    expect(get(store.selection)).toEqual(['t', 'p']);
     // Drawn as one selection.
     expect(viewer.selected).toEqual(['t', 'p']);
     // The next press starts from all of it; with nothing to add, it stays.
     handleKey(key('U'), store);
     expect(viewer.expansions[1]).toEqual(['t', 'p']);
-    expect(get(store.connection)).toEqual(['p']);
-    // Any other change of the selection empties it.
-    store.select('a');
-    expect(get(store.connection)).toEqual([]);
+    expect(get(store.selection)).toEqual(['t', 'p']);
+    // Another selection replaces it all.
+    store.select(['a']);
     expect(viewer.selected).toEqual(['a']);
   });
 
@@ -97,41 +95,39 @@ describe('keys', () => {
     viewer.underPointer = ['t', 'p'];
     handleKey(key('u'), store);
     expect(viewer.pointerConnections).toEqual([[30, 40]]);
-    expect(get(store.selection)).toBe('t');
-    expect(get(store.connection)).toEqual(['p']);
+    expect(get(store.selection)).toEqual(['t', 'p']);
     // A selection with nothing connected in it gives way to the pointer's, or to nothing.
-    store.select('g');
+    store.select(['g']);
     viewer.expandWith = () => [];
     viewer.underPointer = [];
     handleKey(key('u'), store);
-    expect(get(store.selection)).toBeNull();
+    expect(get(store.selection)).toEqual([]);
   });
 
   it('u works with the measure tool on, as KiCad passes it on, but not over the pick list', () => {
     viewer.expandWith = (ids) => [...ids, 'p'];
-    store.select('t');
+    store.select(['t']);
     store.measure.toggle();
     handleKey(key('u'), store);
-    expect(get(store.connection)).toEqual(['p']);
+    expect(get(store.selection)).toEqual(['t', 'p']);
     store.measure.leave();
-    store.select('t');
+    store.select(['t']);
     store.offerChoices({ items: [{ id: 'a', kind: 'footprint', label: 'U1' }], more: [] }, { x: 0, y: 0 });
     handleKey(key('u'), store);
-    expect(get(store.connection)).toEqual([]);
+    expect(get(store.selection)).toEqual(['t']);
   });
 
   it('u on a selection it can only give back, as a graphic shape off copper, leaves it', () => {
-    store.select('t');
+    store.select(['t']);
     store.pointerAt({ x: 30, y: 40 });
     viewer.underPointer = ['p'];
     handleKey(key('u'), store);
-    expect(get(store.selection)).toBe('t');
-    expect(get(store.connection)).toEqual([]);
+    expect(get(store.selection)).toEqual(['t']);
     expect(viewer.pointerConnections).toEqual([]);
   });
 
   it('u in a text field types a u', () => {
-    store.select('t');
+    store.select(['t']);
     for (const tagName of ['INPUT', 'TEXTAREA']) {
       expect(handleKey(key('u', { target: { tagName } }), store)).toBe(false);
     }
@@ -160,7 +156,7 @@ describe('keys', () => {
 
 describe('keys on a selected pad', () => {
   it('R rotates the pad’s footprint', async () => {
-    store.select('p');
+    store.select(['p']);
     handleKey(key('r'), store);
     await settle();
     expect(link.commands.map((c) => [c.command, c.id])).toEqual([['rotate_footprint', 'a']]);
@@ -169,7 +165,7 @@ describe('keys on a selected pad', () => {
 
 describe('net highlight keys', () => {
   it('backtick_highlights_selected_net', () => {
-    store.select('p');
+    store.select(['p']);
     expect(handleKey(key('`'), store)).toBe(true);
     expect(get(store.highlight)).toEqual({ net: 'GND' });
     expect(viewer.highlights.at(-1)).toBe('{"net":"GND"}');
@@ -180,7 +176,7 @@ describe('net highlight keys', () => {
   });
 
   it('backtick prefers the net under the pointer, and falls back to the selection', () => {
-    store.select('p');
+    store.select(['p']);
     store.hoverAt = { x: 5, y: 6 };
     viewer.rawHits = [
       { id: 'a', kind: 'footprint', label: 'U1' },
@@ -195,7 +191,7 @@ describe('net highlight keys', () => {
 
   it('backtick on nothing with a net clears the highlight', () => {
     store.setHighlight({ net: 'GND' });
-    store.select('a');
+    store.select(['a']);
     handleKey(key('`'), store);
     expect(get(store.highlight)).toBeNull();
   });
@@ -208,17 +204,17 @@ describe('net highlight keys', () => {
   });
 
   it('Esc clears the selection first and the highlight on the next press', () => {
-    store.select('p');
+    store.select(['p']);
     store.setHighlight({ net: 'GND' });
     handleKey(key('Escape'), store);
-    expect(get(store.selection)).toBeNull();
+    expect(get(store.selection)).toEqual([]);
     expect(get(store.highlight)).toEqual({ net: 'GND' });
     handleKey(key('Escape'), store);
     expect(get(store.highlight)).toBeNull();
   });
 
   it('Esc closes an open pick list and leaves the highlight and selection', () => {
-    store.select('a');
+    store.select(['a']);
     store.setHighlight({ net: 'GND' });
     store.offerChoices(
       { items: [{ id: 'p', kind: 'pad', label: 'U1.1' }, { id: 't', kind: 'track', label: 'x' }], more: [] },
@@ -226,7 +222,7 @@ describe('net highlight keys', () => {
     );
     handleKey(key('Escape'), store);
     expect(get(store.pickChoices)).toBeNull();
-    expect(get(store.selection)).toBe('a');
+    expect(get(store.selection)).toEqual(['a']);
     expect(get(store.highlight)).toEqual({ net: 'GND' });
   });
 
@@ -323,7 +319,7 @@ describe('the local origin and the measure tool', () => {
   });
 
   it('Ctrl+Shift+M starts the measure tool and Esc leaves it before the selection clears', () => {
-    store.select('a');
+    store.select(['a']);
     expect(handleKey(key('M', { ctrlKey: true, shiftKey: true }), store)).toBe(true);
     expect(get(store.measure.active)).toBe(true);
     // A ruler being drawn is dropped first, as KiCad's tool does.
@@ -333,9 +329,9 @@ describe('the local origin and the measure tool', () => {
     expect(get(store.measure.ruler)).toBeNull();
     handleKey(key('Escape'), store);
     expect(get(store.measure.active)).toBe(false);
-    expect(get(store.selection)).toBe('a');
+    expect(get(store.selection)).toEqual(['a']);
     handleKey(key('Escape'), store);
-    expect(get(store.selection)).toBeNull();
+    expect(get(store.selection)).toEqual([]);
     // Plain M is not the tool's key.
     handleKey(key('m'), store);
     expect(get(store.measure.active)).toBe(false);

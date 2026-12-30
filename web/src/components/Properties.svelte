@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isPage } from '../lib/frame';
-  import { connectionNote, itemTitle, propertyRows } from '../lib/selection';
+  import { selectionNote, itemTitle, propertyRows } from '../lib/selection';
   import type { BoardStore } from '../lib/stores';
 
   let { store }: { store: BoardStore } = $props();
@@ -8,7 +8,7 @@
   const footprints = store.footprints;
   const selectedAt = store.selectedAt;
   const frame = store.frame;
-  const connectionSummary = store.connectionSummary;
+  const summary = store.selectionSummary;
 
   // A dragged footprint shows where it is drawn until the move lands; the preview is in page
   // millimetres, so only in the page frame.
@@ -27,11 +27,10 @@
 
 <section aria-label="Properties">
   <h2>Properties</h2>
-  {#if $detail}
+  {#if $summary}
+    <h3 data-selection>{selectionNote($summary)}</h3>
+  {:else if $detail}
     <h3>{title}</h3>
-    {#if $connectionSummary}
-      <p class="count" data-connection>{connectionNote($connectionSummary)}</p>
-    {/if}
     <div class="scroll">
       <dl>
         {#each rows as row, i (i)}
@@ -50,7 +49,8 @@
   {:else}
     <p>
       Select an item on the board, or one in the browser. Where items overlap, choose one
-      from the list that opens. Drag a footprint, or one of its pads, to move it.
+      from the list that opens. Shift-click adds, and a drag from empty board selects with a
+      box. Drag a footprint, or one of its pads, to move it.
     </p>
   {/if}
 </section>
@@ -99,8 +99,7 @@
     padding: var(--sp-4) var(--sp-5);
     color: var(--text-faint);
   }
-  p.count {
-    padding: var(--sp-2) var(--sp-5) 0;
-    color: var(--text-dim);
+  h3[data-selection] {
+    padding-bottom: var(--sp-4);
   }
 </style>

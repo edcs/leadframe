@@ -18,12 +18,14 @@ import { frameFor, frameJson, PAGE_FRAME, choiceOf, toNm, type FrameChoice, type
 import { MeasureTool } from './measure';
 import { LocalRatsnestTool } from './ratsnest';
 import {
+  applySelection,
   choiceNote,
   footprintOf,
   itemTitle,
   PICK_LIMIT,
   type Candidates,
   type HitSummary,
+  type SelectMode,
 } from './selection';
 import {
   loadViewOptions,
@@ -129,6 +131,9 @@ export interface ViewerLike {
   to_frame(x: number, y: number, frameJson: string): { x: number; y: number };
   /** The item anchor nearest a pixel within the radius, in page mm, or undefined. */
   snap(px: number, py: number, radiusPx: number): { x: number; y: number; id: string } | undefined;
+  /** The ids a box selection takes, between two corners in page mm: what lies wholly inside,
+   * or with `crossing` what the box crosses. */
+  items_in_box(x1: number, y1: number, x2: number, y2: number, crossing: boolean): string[];
   /** The server's `measure`: each end a JSON point in the frame or an item ID. */
   measure(fromJson: string, toJson: string, frameJson: string): Measured;
   /** Draws a footprint with its anchor at a point (mm) over the board, which stays put. */
@@ -149,6 +154,14 @@ export interface ViewerLike {
 export interface Connection {
   items: string[];
   length_mm: number;
+}
+
+/** The box being dragged to select, between two corners in page mm. */
+export interface SelectionBox {
+  from: Point;
+  to: Point;
+  /** Drawn right to left: it takes what it crosses. */
+  crossing: boolean;
 }
 
 /** What is highlighted in the picture: items brightened, a net, or both. */
@@ -244,16 +257,14 @@ export class BoardStore {
   /** How the board is shown; kept per browser. The store pushes it to the viewer. */
   readonly viewOptions: Writable<ViewOptions>;
   readonly footprints = writable<FootprintInfo[]>([]);
-  /** The selected item: any item's ID. */
-  readonly selection = writable<string | null>(null);
-  /** The items selected along with `selection` by Select Connection (`U`). Any other change of
-   * the selection empties it. */
-  readonly connection: Readable<string[]>;
-  private readonly connectionItems = writable<string[]>([]);
-  /** How many items are selected and the length of their tracks and arcs, in mm, while
-   * `connection` holds some; null otherwise. */
-  readonly connectionSummary = writable<{ count: number; length: number } | null>(null);
-  /** The selected item as `get_item` describes it, in `frame`. */
+  /** The selected items' IDs, in the order they were selected. */
+  readonly selection = writable<string[]>([]);
+  /** How many items are selected and the length of their tracks and arcs, in mm, while more
+   * than one is; null otherwise. */
+  readonly selectionSummary = writable<{ count: number; length: number } | null>(null);
+  /** The box being dragged over the board, while there is one. */
+  readonly selectionBox = writable<SelectionBox | null>(null);
+  /** The one selected item as `get_item` describes it, in `frame`; null with none or several. */
   readonly detail = writable<ItemDetail | null>(null);
   /** The frame the cursor, Properties and the measure tool read positions in. */
   readonly frame = writable<Frame>(PAGE_FRAME);
@@ -300,7 +311,7 @@ export class BoardStore {
   readonly pickAt = writable<{ x: number; y: number } | null>(null);
   /** Whether the pick list can show more choices: the items the narrowing set aside. */
   readonly pickHasMore = writable(false);
-  /** The anchor the selected footprint is drawn at, in mm: its preview position while dragged. */
+  /** The anchor the one selected footprint is drawn at, in mm: its preview position while dragged. */
   readonly selectedAt = writable<{ x: number; y: number } | null>(null);
   /** The pointer over the board, in mm in `frame`. */
   readonly cursor = writable<{ x: number; y: number } | null>(null);
@@ -348,9 +359,11 @@ export class BoardStore {
   private spaceUndo: { previous: Point | null } | null = null;
   /** Shift is held. */
   private shift = false;
-  /** For a selected group, the item the click landed on, such as a grouped footprint: what
+  /** For each selected group, the item the click landed on, such as a grouped footprint: what
    * `R` turns. */
-  private selectedFrom: string | null = null;
+  private readonly groupFrom = new Map<string, string>();
+  /** What the modifiers of the click that opened the pick list do with the choice. */
+  private pickMode: SelectMode = 'replace';
 
   private readonly storage: StorageLike | null;
 
@@ -370,7 +383,6 @@ export class BoardStore {
       },
     };
     this.unconnected = { subscribe: this.unconnectedCount.subscribe };
-    this.connection = { subscribe: this.connectionItems.subscribe };
     this.frameChoices = derived(this.localOrigin, (o): FrameChoice[] =>
       o ? ['page', 'aux', 'grid', 'local'] : ['page', 'aux', 'grid'],
     );
@@ -523,35 +535,25 @@ export class BoardStore {
     this.layers.set(this.viewer.layers());
     const footprints = this.viewer.footprints();
     this.footprints.set(footprints);
-    const id = get(this.selection);
-    if (id !== null) {
-      // The selected item follows the board: described again where it is now, and dropped
-      // when the board no longer has it.
-      if (this.describeSelection()) {
-        const fp = footprints.find((f) => f.id === id);
-        this.selectedAt.set(fp ? { x: fp.x, y: fp.y } : null);
-        this.pruneConnection(id);
-      } else {
-        this.select(null);
-      }
-    }
+    // The selection follows the board: described again where it is now, less the items the
+    // board no longer has.
+    const selected = get(this.selection);
+    if (selected.length > 0) this.setSelection(selected);
     this.invalidate();
   }
 
-  /** Describes the selected item again. False when the board has no such item. */
-  private describeSelection(): boolean {
-    const id = get(this.selection);
-    if (id === null) {
-      this.detail.set(null);
-      return true;
+  /** Describes the selected item again, when there is just one. */
+  private describeSelection(): void {
+    const ids = get(this.selection);
+    let detail: ItemDetail | null = null;
+    if (ids.length === 1) {
+      try {
+        detail = this.viewer.describe(ids[0], frameJson(get(this.frame)));
+      } catch {
+        // Gone from the board: the next change set drops it.
+      }
     }
-    try {
-      this.detail.set(this.viewer.describe(id, frameJson(get(this.frame))));
-      return true;
-    } catch {
-      this.detail.set(null);
-      return false;
-    }
+    this.detail.set(detail);
   }
 
   /** Draws the selection through the renderer's emphasis. */
@@ -592,10 +594,10 @@ export class BoardStore {
     this.hiddenNets.set(new Set());
     this.openNet.set(null);
     this.onlyUnconnected.set(false);
-    this.selection.set(null);
-    this.selectedFrom = null;
-    this.connectionItems.set([]);
-    this.connectionSummary.set(null);
+    this.selection.set([]);
+    this.groupFrom.clear();
+    this.selectionSummary.set(null);
+    this.selectionBox.set(null);
     this.detail.set(null);
     this.selectedAt.set(null);
     this.showSelection([]);
@@ -612,20 +614,31 @@ export class BoardStore {
 
   // Selection and the view.
 
-  /** Selects any item by ID, or nothing; `from` is the item a group was selected through. */
-  select(id: string | null, from: string | null = null): void {
-    this.selectedFrom = id === null ? null : from;
-    this.selection.set(id);
-    if (id !== null && !this.describeSelection()) {
-      this.selection.set(null);
-      id = null;
+  /** Changes the selection by `ids`, as the mode says; items the board lacks are left out.
+   * `from` is the item a group, the one ID given, was selected through. */
+  select(ids: string[], mode: SelectMode = 'replace', from: string | null = null): void {
+    if (mode === 'replace') this.groupFrom.clear();
+    if (from !== null && ids.length === 1) this.groupFrom.set(ids[0], from);
+    this.setSelection(applySelection(get(this.selection), ids, mode));
+  }
+
+  /** Makes the selection the items of `ids` the board has, and draws them as selected. */
+  private setSelection(ids: string[]): void {
+    let got: Connection = { items: [], length_mm: 0 };
+    if (ids.length > 0) {
+      try {
+        got = this.viewer.connection_summary(JSON.stringify(ids));
+      } catch (e) {
+        console.error('The selection could not be read:', e);
+      }
     }
-    if (id === null) this.detail.set(null);
-    const fp = id === null ? undefined : this.viewer.footprints().find((f) => f.id === id);
+    const { items, length_mm } = got;
+    this.selection.set(items);
+    this.selectionSummary.set(items.length > 1 ? { count: items.length, length: length_mm } : null);
+    this.describeSelection();
+    const fp = items.length === 1 ? this.viewer.footprints().find((f) => f.id === items[0]) : undefined;
     this.selectedAt.set(fp ? { x: fp.x, y: fp.y } : null);
-    this.connectionItems.set([]);
-    this.connectionSummary.set(null);
-    this.showSelection(id === null ? [] : [id]);
+    this.showSelection(items);
     this.invalidate();
   }
 
@@ -636,10 +649,10 @@ export class BoardStore {
   expandConnection(): void {
     if (get(this.pickChoices) !== null) return;
     const selected = get(this.selection);
-    if (selected !== null) {
+    if (selected.length > 0) {
       let got: Connection;
       try {
-        got = this.viewer.expand_connection(JSON.stringify([selected, ...get(this.connectionItems)]));
+        got = this.viewer.expand_connection(JSON.stringify(selected));
       } catch (e) {
         // The selection holds only items the board has, as each change set prunes it, so this
         // is a fault: say so, and leave the selection as it is.
@@ -647,8 +660,7 @@ export class BoardStore {
         return;
       }
       if (got.items.length > 0) {
-        this.setConnection(selected, got);
-        this.invalidate();
+        this.setSelection(got.items);
         return;
       }
     }
@@ -662,39 +674,7 @@ export class BoardStore {
         return;
       }
     }
-    if (picked.items.length === 0) {
-      if (selected !== null) this.select(null);
-      return;
-    }
-    this.select(picked.items[0]);
-    this.setConnection(picked.items[0], picked);
-    this.invalidate();
-  }
-
-  /** Sets the items selected with `selection` from a connection that holds it, with what the
-   * Properties panel says of them, and draws them all as selected. */
-  private setConnection(selected: string, got: Connection): void {
-    const kept = got.items.filter((id) => id !== selected);
-    this.connectionItems.set(kept);
-    this.connectionSummary.set(kept.length > 0 ? { count: kept.length + 1, length: got.length_mm } : null);
-    this.showSelection([selected, ...kept]);
-  }
-
-  /** After a change: the connection keeps the items the board still has. */
-  private pruneConnection(selected: string): void {
-    const items = get(this.connectionItems);
-    if (items.length === 0) {
-      this.showSelection([selected]);
-      return;
-    }
-    let kept: Connection;
-    try {
-      kept = this.viewer.connection_summary(JSON.stringify([selected, ...items]));
-    } catch (e) {
-      console.error('The selected connection could not be read again:', e);
-      kept = { items: [selected], length_mm: 0 };
-    }
-    this.setConnection(selected, kept);
+    if (picked.items.length > 0 || selected.length > 0) this.select(picked.items);
   }
 
   // The pointer, frames and the local origin.
@@ -808,7 +788,8 @@ export class BoardStore {
   // The pick list.
 
   /** Opens the pick list at a canvas pixel: KiCad's menu when a click leaves several items. */
-  offerChoices(candidates: Candidates, at: { x: number; y: number }): void {
+  offerChoices(candidates: Candidates, at: { x: number; y: number }, mode: SelectMode = 'replace'): void {
+    this.pickMode = mode;
     this.setChoices(candidates.items);
     this.pickMore = candidates.more;
     this.pickHasMore.set(candidates.more.length > 0);
@@ -855,9 +836,10 @@ export class BoardStore {
     return netOf(HIGHLIGHT_KINDS) ?? netOf(['zone']);
   }
 
+  /** The net of the item selected first. */
   private selectedNet(): string | null {
-    const id = get(this.selection);
-    return id === null ? null : this.netOfItem(id);
+    const [id] = get(this.selection);
+    return id === undefined ? null : this.netOfItem(id);
   }
 
   private netOfItem(id: string): string | null {
@@ -1063,7 +1045,7 @@ export class BoardStore {
   choose(id: string): void {
     const entry = (get(this.pickChoices) ?? []).find((c) => c.id === id);
     this.closeChoices();
-    this.select(id, entry?.from ?? null);
+    this.select([id], this.pickMode, entry?.from ?? null);
   }
 
   /** Closes the pick list, leaving the selection as it was. */
@@ -1295,10 +1277,12 @@ export class BoardStore {
   }
 
   /** Turns the selected footprint, or the footprint of the selected pad or other child, 90
-   * degrees counter-clockwise, as an absolute angle. */
+   * degrees counter-clockwise, as an absolute angle. Of several selected items, the first:
+   * the command turns one footprint. */
   async rotateSelected(): Promise<boolean> {
-    const selected = get(this.selection);
-    const id = selected === null ? null : footprintOf(this.viewer, this.selectedFrom ?? selected);
+    const [selected] = get(this.selection);
+    const id =
+      selected === undefined ? null : footprintOf(this.viewer, this.groupFrom.get(selected) ?? selected);
     if (id === null) return false;
     const generation = this.generation;
     return this.attempt(() =>

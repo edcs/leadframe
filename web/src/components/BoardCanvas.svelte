@@ -5,8 +5,10 @@
   import { FrameLoop } from '../lib/frameloop';
   import { handleKey, handleKeyUp } from '../lib/keys';
   import { watchPixelRatio } from '../lib/pixelratio';
+  import { isMac, selectMode } from '../lib/selection';
   import MeasureOverlay from './MeasureOverlay.svelte';
   import PickList from './PickList.svelte';
+  import SelectionBox from './SelectionBox.svelte';
   import SelectionMarker from './SelectionMarker.svelte';
   import type { BoardStore, ViewerLike } from '../lib/stores';
 
@@ -55,7 +57,7 @@
     canvas.setPointerCapture(e.pointerId);
     store?.setShift(e.shiftKey);
     panning = e.button === 1 || (e.button === 0 && space);
-    pointer.down({ ...local(e), button: e.button, space });
+    pointer.down({ ...local(e), button: e.button, space, mode: selectMode(e, isMac()) });
     e.preventDefault();
   }
   function onpointermove(e: PointerEvent) {
@@ -185,7 +187,7 @@
   <div
     class="surface"
     role="img"
-    aria-label="Board view. Click an item to select it; drag a footprint or one of its pads to move the footprint, or a grouped item to move its whole group. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
+    aria-label="Board view. Click an item to select it, with Shift to add, Ctrl to toggle or Ctrl+Shift to remove; drag from empty board to select with a box; drag a footprint or one of its pads to move the footprint, or a grouped item to move its whole group. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
   >
     <canvas
       bind:this={canvas}
@@ -200,6 +202,7 @@
   </div>
   {#if store && viewer}
     <SelectionMarker {store} {viewer} {width} {height} {dpr} />
+    <SelectionBox {store} {viewer} {width} {height} {dpr} />
     <PickList {store} {dpr} {width} {height} />
     <MeasureOverlay {store} {viewer} {width} {height} {dpr} />
   {/if}

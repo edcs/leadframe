@@ -40,7 +40,7 @@ describe('dragging a footprint', () => {
     pointer.up({ x: 101, y: 200 });
     await settle();
     expect(link.commands).toEqual([]);
-    expect(get(store.selection)).toBe('a');
+    expect(get(store.selection)).toEqual(['a']);
     expect(viewer.previews).toEqual([]);
   });
 
@@ -244,7 +244,7 @@ describe('selecting what is under the pointer', () => {
     await settle();
     expect(viewer.previews.at(-1)?.[0]).toBe('a');
     expect(link.commands.map((c) => [c.command, c.id])).toEqual([['move_footprint', 'a']]);
-    expect(get(store.selection)).toBe('p');
+    expect(get(store.selection)).toEqual(['p']);
   });
 
   it('selects a track on a click and never drags it', async () => {
@@ -255,7 +255,7 @@ describe('selecting what is under the pointer', () => {
     await settle();
     expect(viewer.previews).toEqual([]);
     expect(link.commands).toEqual([]);
-    expect(get(store.selection)).toBe('t');
+    expect(get(store.selection)).toEqual(['t']);
     expect(viewer.selected).toEqual(['t']);
   });
 
@@ -266,12 +266,12 @@ describe('selecting what is under the pointer', () => {
     expect(get(store.pickChoices)).toEqual([pad, track]);
     expect(get(store.pickAt)).toEqual({ x: 100, y: 200 });
     expect(get(store.pickNotes)).toEqual(['', '']);
-    expect(get(store.selection)).toBeNull();
+    expect(get(store.selection)).toEqual([]);
     store.previewChoice('t');
     expect(viewer.highlights.at(-1)).toBe('{"ids":["t"]}');
     store.choose('t');
     expect(get(store.pickChoices)).toBeNull();
-    expect(get(store.selection)).toBe('t');
+    expect(get(store.selection)).toEqual(['t']);
     expect(viewer.highlights.at(-1)).toBe('null');
   });
 
@@ -286,7 +286,7 @@ describe('selecting what is under the pointer', () => {
   });
 
   it('drags the selection when the press is on it, however many items are there', async () => {
-    store.select('p');
+    store.select(['p']);
     viewer.rawHits = [pad, track];
     viewer.candidates = { items: [pad, track], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
@@ -295,7 +295,7 @@ describe('selecting what is under the pointer', () => {
     await settle();
     expect(link.commands.map((c) => c.id)).toEqual(['a']);
     expect(get(store.pickChoices)).toBeNull();
-    expect(get(store.selection)).toBe('p');
+    expect(get(store.selection)).toEqual(['p']);
   });
 
   it('a press while the pick list is open only closes it', () => {
@@ -306,7 +306,7 @@ describe('selecting what is under the pointer', () => {
     pointer.down({ x: 300, y: 300, button: 0, space: false });
     pointer.up({ x: 300, y: 300 });
     expect(get(store.pickChoices)).toBeNull();
-    expect(get(store.selection)).toBeNull();
+    expect(get(store.selection)).toEqual([]);
   });
 
   it('a pan or a zoom closes the pick list', () => {
@@ -348,11 +348,11 @@ describe('selecting what is under the pointer', () => {
     expect(link.commands).toEqual([
       { board: 'b', expected_revision: 7, command: 'move_group', id: 'g', dx: 10, dy: 6 },
     ]);
-    expect(get(store.selection)).toBe('g');
+    expect(get(store.selection)).toEqual(['g']);
   });
 
   it('drags the selected group from a press on one of its members', async () => {
-    store.select('g', 'p');
+    store.select(['g'], 'replace', 'p');
     viewer.rawHits = [pad, track];
     viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }, track], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
@@ -361,7 +361,7 @@ describe('selecting what is under the pointer', () => {
     await settle();
     expect(link.commands.map((c) => [c.command, c.id, c.dx, c.dy])).toEqual([['move_group', 'g', 5, 3]]);
     expect(get(store.pickChoices)).toBeNull();
-    expect(get(store.selection)).toBe('g');
+    expect(get(store.selection)).toEqual(['g']);
   });
 
   it('Esc abandons a group drag and sends nothing', async () => {
@@ -411,7 +411,7 @@ describe('selecting what is under the pointer', () => {
     viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.up({ x: 100, y: 200 });
-    expect(get(store.selection)).toBe('g');
+    expect(get(store.selection)).toEqual(['g']);
     expect(await store.rotateSelected()).toBe(true);
     expect(link.commands.map((c) => [c.command, c.id])).toEqual([['rotate_footprint', 'a']]);
   });
@@ -445,11 +445,11 @@ describe('selecting what is under the pointer', () => {
   });
 
   it('a click on nothing clears the selection', () => {
-    store.select('t');
+    store.select(['t']);
     viewer.candidates = { items: [], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.up({ x: 100, y: 200 });
-    expect(get(store.selection)).toBeNull();
+    expect(get(store.selection)).toEqual([]);
     expect(viewer.selected).toEqual([]);
   });
 });
@@ -462,7 +462,7 @@ describe('the pointer with the measure tool on', () => {
     store.pointerAt({ x: 300, y: 200 });
     pointer.up({ x: 300, y: 200 });
     await settle();
-    expect(get(store.selection)).toBeNull();
+    expect(get(store.selection)).toEqual([]);
     expect(link.commands).toEqual([]);
     expect(viewer.previews).toEqual([]);
     const ruler = get(store.measure.ruler)!;
@@ -481,5 +481,105 @@ describe('the pointer with the measure tool on', () => {
     store.spaceReleased();
     expect(viewer.calls).toContain('pan');
     expect(get(store.localOrigin)).toBeNull();
+  });
+});
+
+describe('selecting with a box and with modifiers', () => {
+  const nothing = { items: [], more: [] };
+  const hit = (id: string, kind = 'track') => ({ items: [{ id, kind, label: id }], more: [] });
+  const click = (mode?: 'add' | 'remove' | 'toggle') => {
+    pointer.down({ x: 100, y: 200, button: 0, space: false, mode });
+    pointer.up({ x: 100, y: 200 });
+  };
+
+  it('a drag from empty board draws a box and selects what it takes', () => {
+    store.select(['a']);
+    viewer.candidates = nothing;
+    viewer.inBox = ['t', 'p'];
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 300, y: 300 });
+    // The box starts from nothing.
+    expect(get(store.selection)).toEqual([]);
+    expect(get(store.selectionBox)).toEqual({ from: { x: 10, y: 20 }, to: { x: 30, y: 30 }, crossing: false });
+    pointer.up({ x: 300, y: 300 });
+    expect(viewer.areas).toEqual([[10, 20, 30, 30, false]]);
+    expect(viewer.calls).not.toContain('pan');
+    expect(get(store.selection)).toEqual(['t', 'p']);
+    expect(get(store.selectionBox)).toBeNull();
+  });
+
+  it('a box drawn right to left crosses, and Shift adds what it takes, from an item too', () => {
+    store.select(['a']);
+    viewer.inBox = ['a', 't'];
+    pointer.down({ x: 100, y: 200, button: 0, space: false, mode: 'add' });
+    pointer.move({ x: 50, y: 250 });
+    expect(get(store.selection)).toEqual(['a']);
+    pointer.up({ x: 50, y: 250 });
+    expect(viewer.areas).toEqual([[10, 20, 5, 25, true]]);
+    expect(viewer.previews).toEqual([]);
+    expect(get(store.selection)).toEqual(['a', 't']);
+  });
+
+  it('seen from the back, the box’s corners stay under the pointer', () => {
+    viewer.candidates = nothing;
+    viewer.to_screen = (x: number, y: number) => new Float64Array([1000 - x * 10, y * 10]);
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 300, y: 300 });
+    pointer.up({ x: 300, y: 300 });
+    expect(viewer.areas).toEqual([[90, 20, 70, 30, false]]);
+  });
+
+  it('a drag from a zone’s fill draws a box, and a click there selects the zone', () => {
+    viewer.others.z = { kind: 'zone' };
+    viewer.candidates = { items: [{ id: 'z', kind: 'zone', label: 'GND', fill: true }], more: [] };
+    click();
+    expect(get(store.selection)).toEqual(['z']);
+    store.select([]);
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 300, y: 300 });
+    pointer.up({ x: 300, y: 300 });
+    expect(viewer.areas).toHaveLength(1);
+  });
+
+  it('Esc drops the box and takes nothing', () => {
+    viewer.candidates = nothing;
+    viewer.inBox = ['t'];
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 300, y: 300 });
+    expect(pointer.escape()).toBe(true);
+    pointer.up({ x: 300, y: 300 });
+    expect(viewer.areas).toEqual([]);
+    expect(get(store.selectionBox)).toBeNull();
+    expect(get(store.selection)).toEqual([]);
+  });
+
+  it('a click adds, toggles or removes, and on nothing keeps the selection', () => {
+    viewer.candidates = hit('t');
+    store.select(['a']);
+    click('add');
+    expect(get(store.selection)).toEqual(['a', 't']);
+    click('toggle');
+    expect(get(store.selection)).toEqual(['a']);
+    click('toggle');
+    expect(get(store.selection)).toEqual(['a', 't']);
+    click('remove');
+    expect(get(store.selection)).toEqual(['a']);
+    click('remove');
+    expect(get(store.selection)).toEqual(['a']);
+    viewer.candidates = nothing;
+    click('add');
+    expect(get(store.selection)).toEqual(['a']);
+  });
+
+  it('a choice from the pick list takes the click’s modifier', () => {
+    viewer.candidates = { items: [...hit('t').items, ...hit('p', 'pad').items], more: [] };
+    store.select(['a']);
+    click('add');
+    store.choose('p');
+    expect(get(store.selection)).toEqual(['a', 'p']);
+    // Removing asks only among the selected, and there is one.
+    click('remove');
+    expect(get(store.pickChoices)).toBeNull();
+    expect(get(store.selection)).toEqual(['a']);
   });
 });

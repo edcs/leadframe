@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/collectors.cpp (GENERAL_COLLECTOR::Inspect, GENERAL_COLLECTOR::Collect), pcbnew/tools/pcb_selection_tool.cpp (getCollectorsGuide, collectAtPoint: the guide the selection tool builds), pcbnew/collectors.h (GENERAL_COLLECTORS_GUIDE), and each type's HitTest: pcbnew/pcb_track.cpp (PCB_TRACK, PCB_ARC, PCB_VIA), pcbnew/pad.cpp (PAD), common/eda_shape.cpp (EDA_SHAPE::hitTest), pcbnew/zone.cpp (HitTestForCorner, HitTestForEdge, HitTestFilledArea), pcbnew/footprint.cpp (FOOTPRINT::HitTest, HitTestAccurate), common/eda_text.cpp (EDA_TEXT::TextHitTest), pcbnew/pcb_textbox.cpp, pcbnew/pcb_table.cpp, pcbnew/pcb_drill_map.cpp, pcbnew/pcb_dimension.cpp, pcbnew/pcb_target.cpp, pcbnew/pcb_point.cpp, pcbnew/pcb_barcode.cpp, pcbnew/pcb_reference_image.cpp, pcbnew/pcb_group.cpp @ 97647cd
-// Deliberate differences: the guide is the selection tool's with every element (footprints on both sides, pads, vias, tracks, text, values, references) shown and zone fills shown, so fills are hit. `HitOptions` carries only board layers, so they stand in for KiCad's separate pad, via and footprint switches: a pad or via is hit only when one of its layers is shown, leaving out the copper layers a plated pad or a via has no copper on (`FlashLayer`, the connectivity engine's answer, which `GetEffectiveShape` asks of those alone), where KiCad's `IsOnLayer` takes the whole span; a zone only when one of its layers is shown; and a footprint only when one of its children's layers is (or it has none). The collector's preferred-layer split stays: items on the active layer come first, then the rest, each in `BOARD::Visit` order. Shapes are tested on `crate::geometry`'s flattened shapes: a rectangle's rounded corners are square, an ellipse is its polygon, a hatched fill counts as filled, and line endings (arrows) aren't tested. A dimension is tested on its text and on the shapes `lf_board::pcb_dimension_update` works out. A pad's bounding-radius shortcut is left out. A drill map is hit on its marks (`lf_board`'s `DrillMap::hit_test_marks`) and on the edges of the board outline it draws. Groups and generators are never hit, as in KiCad.
+// Ported from KiCad: pcbnew/collectors.cpp (GENERAL_COLLECTOR::Inspect, GENERAL_COLLECTOR::Collect), pcbnew/tools/pcb_selection_tool.cpp (getCollectorsGuide, collectAtPoint: the guide the selection tool builds), pcbnew/collectors.h (GENERAL_COLLECTORS_GUIDE), pcbnew/tools/pcb_selection_tool.cpp (Selectable), and each type's HitTest, of a point and of a box: pcbnew/pcb_track.cpp (PCB_TRACK, PCB_ARC, PCB_VIA), pcbnew/pad.cpp (PAD), common/eda_shape.cpp (EDA_SHAPE::hitTest), pcbnew/zone.cpp (HitTestForCorner, HitTestForEdge, HitTestFilledArea), pcbnew/footprint.cpp (FOOTPRINT::HitTest, HitTestAccurate), common/eda_text.cpp (EDA_TEXT::TextHitTest), pcbnew/pcb_textbox.cpp, pcbnew/pcb_table.cpp, pcbnew/pcb_drill_map.cpp, pcbnew/pcb_dimension.cpp, pcbnew/pcb_target.cpp, pcbnew/pcb_point.cpp, pcbnew/pcb_barcode.cpp, pcbnew/pcb_reference_image.cpp, pcbnew/pcb_group.cpp @ 97647cd
+// Deliberate differences: the guide is the selection tool's with every element (footprints on both sides, pads, vias, tracks, text, values, references) shown and zone fills shown, so fills are hit. `HitOptions` carries only board layers, so they stand in for KiCad's separate pad, via and footprint switches: a pad or via is hit only when one of its layers is shown, leaving out the copper layers a plated pad or a via has no copper on (`FlashLayer`, the connectivity engine's answer, which `GetEffectiveShape` asks of those alone), where KiCad's `IsOnLayer` takes the whole span; a zone only when one of its layers is shown; and a footprint only when one of its children's layers is (or it has none). The collector's preferred-layer split stays: items on the active layer come first, then the rest, each in `BOARD::Visit` order. Shapes are tested on `crate::geometry`'s flattened shapes: a rectangle's rounded corners are square, an ellipse is its polygon, a hatched fill counts as filled, and line endings (arrows) aren't tested. A dimension is tested on its text and on the shapes `lf_board::pcb_dimension_update` works out. A pad's bounding-radius shortcut is left out. A drill map is hit on its marks (`lf_board`'s `DrillMap::hit_test_marks`) and on the edges of the board outline it draws. Groups and generators are never hit, as in KiCad. A box is tested on the same shapes, so it crosses a drawn line within half its width of the shape rather than of a grown box, and line endings aren't tested; a teardrop zone, which KiCad never selects, is left out of a box but not yet of a click.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Hit testing: every item under a point, in KiCad's collector order, and the shapes it is
@@ -9,14 +9,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lf_board::pad_shape::effective_hole_shape;
 use lf_board::pcb_dimension_update::{DimShape, dimension_drawing};
-use lf_board::{Board, BoardItem, ItemId, PcbLayerId};
+use lf_board::{Board, BoardItem, ItemId, PcbLayerId, ShapeKind};
 use lf_geom::flatten::arc_points;
 use lf_geom::{IU_PER_MM, Vector2I, ki_round};
 
 use crate::distance::point_to_arc;
 use crate::frame::{PointMm, ResolvedFrame};
 use crate::geometry::{Geometry, geometry_for_prims, text_box};
-use crate::index::{Bbox, Inspector, bbox_around, bbox_contains, bbox_inflate, bbox_union};
+use crate::index::{
+    Bbox, Inspector, bbox_around, bbox_contains, bbox_inflate, bbox_intersects, bbox_union,
+    max_error,
+};
 
 /// A point in board units.
 pub(crate) type P = (f64, f64);
@@ -89,6 +92,189 @@ impl Inspector {
         }
         first.extend(second);
         first
+    }
+
+    /// Whether a click at `at` is on a zone's outline, a corner or an edge of it
+    /// (`HitTestForCorner`, `HitTestForEdge`), rather than only on its fill. KiCad starts a
+    /// drag of an unselected zone only there: a drag from its fill draws a selection box.
+    pub fn on_zone_outline(&self, id: &ItemId, at: Vector2I, tolerance_iu: i32) -> bool {
+        let p = (f64::from(at.x), f64::from(at.y));
+        let accuracy = f64::from(tolerance_iu.max(0));
+        self.zone_cache(id).is_some_and(|cache| {
+            cache
+                .outline
+                .iter()
+                .any(|prim| prim.near_corner(p, 2.0 * accuracy) || prim.near_edge(p, accuracy))
+        })
+    }
+
+    /// `PCB_SELECTION_TOOL::Selectable` for a box selection: whether the layers shown let the
+    /// item be taken. A group is selectable when any of its members is.
+    pub(crate) fn selectable(
+        &self,
+        board: &Board,
+        id: &ItemId,
+        visible: &BTreeSet<PcbLayerId>,
+        depth: usize,
+    ) -> bool {
+        let Some(item) = board.item(id) else {
+            return false;
+        };
+        let Some(entry) = self.entry(id) else {
+            return false;
+        };
+        let any_shown = |layers: &lf_board::LayerSet| {
+            layers
+                .seq()
+                .into_iter()
+                .any(|layer| visible.contains(&layer))
+        };
+        match item {
+            BoardItem::Group(_) | BoardItem::Generator(_) => {
+                depth < 64
+                    && self
+                        .members_of(id)
+                        .iter()
+                        .any(|m| self.selectable(board, m, visible, depth + 1))
+            }
+            BoardItem::Constraint(_) => false,
+            BoardItem::Footprint(_) => self
+                .footprint_cache(id)
+                .is_some_and(|c| c.layers.0 == 0 || any_shown(&c.layers)),
+            // A teardrop is a property of its pad or via, not an item to select.
+            BoardItem::Zone(zone) => {
+                (!zone.is_teardrop_area() || board.legacy_teardrops) && any_shown(&entry.layers)
+            }
+            BoardItem::Pad(_) | BoardItem::Via(_) => {
+                any_shown(&self.with_copper(board, id, entry.layers))
+            }
+            BoardItem::Field(field) if !field.text.text.visible => false,
+            _ => visible.contains(&item_layer(item)),
+        }
+    }
+
+    /// Each type's `HitTest( BOX2I, aContained )`: whether the box `r` takes the item, wholly
+    /// inside it when `contained`, else crossed by it.
+    pub(crate) fn hit_box(&self, board: &Board, id: &ItemId, r: &Bbox, contained: bool) -> bool {
+        let (Some(item), Some(entry)) = (board.item(id), self.entry(id)) else {
+            return false;
+        };
+        let inside = |p: P| bbox_contains(r, p);
+        let holds = |b: &Bbox| inside((b[0], b[1])) && inside((b[2], b[3]));
+        let by_box = |b: Option<Bbox>| {
+            b.is_some_and(|b| {
+                if contained {
+                    holds(&b)
+                } else {
+                    bbox_intersects(&b, r)
+                }
+            })
+        };
+        let max_error = max_error(board);
+        match item {
+            BoardItem::Group(_) | BoardItem::Generator(_) | BoardItem::Constraint(_) => false,
+            BoardItem::Footprint(_) => {
+                let Some(cache) = self.footprint_cache(id) else {
+                    return false;
+                };
+                if contained {
+                    return holds(&cache.bbox_no_text);
+                }
+                if !bbox_intersects(&cache.bbox_no_text, r) {
+                    return false;
+                }
+                // Fields and texts are selectable on their own, so they aren't tested.
+                let mut parts = self
+                    .children_of(id)
+                    .iter()
+                    .filter(|c| {
+                        !matches!(
+                            board.item(c),
+                            None | Some(BoardItem::Field(_) | BoardItem::Text(_))
+                        )
+                    })
+                    .peekable();
+                if parts.peek().is_none() {
+                    return by_box(entry.bbox);
+                }
+                parts.any(|c| self.hit_box(board, c, r, false))
+            }
+            BoardItem::Track(t) => {
+                let (a, b) = (f(t.start), f(t.end));
+                if contained {
+                    inside(a) && inside(b)
+                } else {
+                    segment_box_distance(a, b, r) <= 0.0
+                }
+            }
+            BoardItem::Arc(a) => {
+                let half = f64::from(a.track.width) / 2.0;
+                by_box(
+                    [a.track.start, a.mid, a.track.end]
+                        .into_iter()
+                        .fold(None, |b, p| bbox_union(b, Some(bbox_around(f(p), half)))),
+                )
+            }
+            BoardItem::Via(_) => self.prims(board, id).iter().any(|prim| match prim {
+                Prim::Disc { center, radius } => {
+                    if contained {
+                        holds(&bbox_around(*center, *radius))
+                    } else {
+                        point_box_distance(*center, r) <= *radius
+                    }
+                }
+                _ => false,
+            }),
+            BoardItem::Pad(_) => {
+                if contained {
+                    by_box(entry.bbox)
+                } else {
+                    self.prims(board, id)
+                        .iter()
+                        .any(|prim| prim.outline_touches(r, max_error))
+                }
+            }
+            BoardItem::Zone(_) => {
+                if contained {
+                    by_box(entry.bbox)
+                } else {
+                    // The outline only: a box inside the zone's area takes nothing.
+                    self.zone_cache(id).is_some_and(|c| {
+                        c.outline
+                            .iter()
+                            .any(|prim| prim.outline_touches(r, max_error))
+                    })
+                }
+            }
+            BoardItem::Shape(shape) => {
+                if !contained {
+                    self.prims(board, id)
+                        .iter()
+                        .any(|prim| prim.outline_touches(r, max_error))
+                } else if shape.kind == ShapeKind::Segment {
+                    // A segment is inside when its ends are, whatever its width.
+                    self.prims(board, id).iter().all(|prim| match prim {
+                        Prim::Stroke { points, .. } => points.iter().all(|p| inside(*p)),
+                        _ => true,
+                    })
+                } else {
+                    by_box(entry.bbox)
+                }
+            }
+            BoardItem::Text(_) | BoardItem::Field(_) => {
+                let prims = self.prims(board, id);
+                if contained {
+                    by_box(
+                        prims
+                            .iter()
+                            .fold(None, |b, p| bbox_union(b, p.bbox(max_error))),
+                    )
+                } else {
+                    prims.iter().any(|prim| prim.touches_box(r, max_error))
+                }
+            }
+            _ => by_box(entry.bbox),
+        }
     }
 
     /// `GENERAL_COLLECTOR::Inspect` for one item: `None` when it isn't hit, otherwise whether
@@ -377,6 +563,24 @@ impl Prim {
                 box_corners(r).iter().any(|c| inside_rings(&rings, *c))
                     || stroke_box_distance(corners, true, r) <= 0.0
             }
+        }
+    }
+
+    /// Whether the box `r` crosses the shape's edge: a box wholly inside a filled shape
+    /// doesn't, as the box tests of a pad, a zone and a drawn shape read it. A text's box is
+    /// hit anywhere.
+    fn outline_touches(&self, r: &Bbox, max_error: i32) -> bool {
+        match self {
+            Prim::Fill { rings, half } => rings
+                .iter()
+                .any(|ring| stroke_box_distance(ring, true, r) <= *half),
+            Prim::Disc { center, radius } => Prim::Ring {
+                center: *center,
+                radius: *radius,
+                half: 0.0,
+            }
+            .touches_box(r, max_error),
+            _ => self.touches_box(r, max_error),
         }
     }
 

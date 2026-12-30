@@ -209,7 +209,16 @@ export class FakeViewer {
   }
   connection_summary(idsJson: string) {
     const ids = JSON.parse(idsJson) as string[];
-    return this.connection(ids.filter((id) => id in this.others || this.footprintList.some((f) => f.id === id)));
+    const has = (id: string) =>
+      id in this.others || id in this.texts || this.footprintList.some((f) => f.id === id);
+    return this.connection(ids.filter(has));
+  }
+  /** What `items_in_box` answers, and every box it was given. */
+  inBox: string[] = [];
+  areas: [number, number, number, number, boolean][] = [];
+  items_in_box(x1: number, y1: number, x2: number, y2: number, crossing: boolean) {
+    this.areas.push([x1, y1, x2, y2, crossing]);
+    return this.inBox;
   }
   set_highlight(json: string) {
     if (this.throwOnHighlight && json !== 'null') throw new Error('no such item');

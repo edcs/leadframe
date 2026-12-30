@@ -64,7 +64,7 @@ describe('frames', () => {
     const store = new BoardStore({ viewer: viewer as unknown as ViewerLike, link: new FakeLink(), storage: new MemoryStorage() });
     store.handleFrame({ type: 'snapshot', board: 'b', revision: 0, text, text_variables: {} });
     const u3 = viewer.footprints().find((f: { reference: string }) => f.reference === 'U3');
-    store.select(u3.id);
+    store.select([u3.id]);
     const x = () => get(store.detail)!.properties!.find((p) => p.name === 'Position X')!.value;
     expect(Number(x())).toBeCloseTo(u3.x, 4);
     store.setFrameChoice('aux');

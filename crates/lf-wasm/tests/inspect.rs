@@ -1,0 +1,218 @@
+// Ported from KiCad: none (Leadframe's check of the browser's box selection on the host)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::path::Path;
+
+use lf_wasm::inspect;
+use lf_wasm::replica::Replica;
+use serde_json::Value;
+
+fn loaded() -> Replica {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
+    let mut replica = Replica::new((800.0, 600.0));
+    replica
+        .load_snapshot(&std::fs::read_to_string(path).unwrap(), 3, "{}", "{}", "")
+        .unwrap();
+    replica
+}
+
+/// `find` in the page frame, the items of one kind.
+fn found(replica: &Replica, query: &str) -> Vec<Value> {
+    inspect::find(replica, query, "").unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn boxed(replica: &Replica, [x1, y1, x2, y2]: [f64; 4], crossing: bool) -> Vec<String> {
+    let got = inspect::items_in_box(replica, x1, y1, x2, y2, crossing).unwrap();
+    serde_json::from_value(got).unwrap()
+}
+
+/// A footprint's ID and box in page mm.
+fn footprint(replica: &Replica, reference: &str) -> (String, [f64; 4]) {
+    for item in found(replica, r#"{"kinds":["footprint"],"limit":500}"#) {
+        let id = item["id"].as_str().unwrap();
+        let d = inspect::describe(replica, id, "").unwrap();
+        let named = d["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "Reference" && p["value"] == reference);
+        if named {
+            let at = |k: &str| item["bbox_mm"][k].as_f64().unwrap();
+            let b = [at("x_min"), at("y_min"), at("x_max"), at("y_max")];
+            return (id.to_string(), b);
+        }
+    }
+    panic!("the demo has no {reference}");
+}
+
+#[test]
+fn items_in_box_takes_what_kicads_window_and_crossing_selection_take() {
+    let replica = loaded();
+    let (id, [x1, y1, x2, y2]) = footprint(&replica, "U1");
+    let around = [x1 - 0.1, y1 - 0.1, x2 + 0.1, y2 + 0.1];
+
+    let window = boxed(&replica, around, false);
+    assert!(window.contains(&id), "the window takes U1: {window:?}");
+    // A footprint's children come with it, so none of U1's is listed beside it.
+    let mut pads = 0;
+    for pad in found(&replica, r#"{"kinds":["pad","field","text"],"limit":2000}"#) {
+        if pad["owner"].as_str() == Some(id.as_str()) {
+            pads += 1;
+            assert!(!window.iter().any(|w| pad["id"] == w.as_str()), "{pad}");
+        }
+    }
+    assert!(pads > 0);
+    // Corners given in either order name the same box.
+    assert_eq!(
+        boxed(
+            &replica,
+            [around[2], around[3], around[0], around[1]],
+            false
+        ),
+        window
+    );
+    // A window over part of U1 takes U1 no more; a crossing box over the same part does.
+    let part = [
+        around[0],
+        around[1],
+        (around[0] + around[2]) / 2.0,
+        around[3],
+    ];
+    assert!(!boxed(&replica, part, false).contains(&id));
+    assert!(boxed(&replica, part, true).contains(&id));
+
+    // A crossing box over the middle of a track takes the track; the window doesn't.
+    let (track, mid) = found(&replica, r#"{"kinds":["track"],"limit":2000}"#)
+        .iter()
+        .find_map(|t| {
+            let id = t["id"].as_str()?;
+            let d = inspect::describe(&replica, id, "").unwrap();
+            let g = &d["geometry"];
+            (g["type"] == "segment" && g["length_mm"].as_f64()? > 5.0).then(|| {
+                let c = |end: &str, axis: &str| g[end][axis].as_f64().unwrap();
+                let mid = [
+                    (c("start", "x") + c("end", "x")) / 2.0,
+                    (c("start", "y") + c("end", "y")) / 2.0,
+                ];
+                (id.to_string(), mid)
+            })
+        })
+        .expect("the demo has a long track");
+    let small = [mid[0] - 0.2, mid[1] - 0.2, mid[0] + 0.2, mid[1] + 0.2];
+    assert!(boxed(&replica, small, true).contains(&track));
+    assert!(!boxed(&replica, small, false).contains(&track));
+
+    // Empty board, and a corner that isn't a number.
+    assert!(boxed(&replica, [-500.0, -500.0, -490.0, -490.0], true).is_empty());
+    assert!(inspect::items_in_box(&replica, f64::NAN, 0.0, 1.0, 1.0, true).is_err());
+}
+
+/// The demo board with its footprints of these references in one group.
+fn grouped(references: &[&str]) -> (Replica, Vec<String>) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
+    let plain = loaded();
+    let ids: Vec<String> = references.iter().map(|r| footprint(&plain, r).0).collect();
+    let members: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
+    let text = std::fs::read_to_string(path).unwrap();
+    let end = text.rfind(')').unwrap();
+    let group = format!(
+        "\t(group \"\"\n\t\t(uuid \"{GROUP}\")\n\t\t(members {})\n\t)\n",
+        members.join(" ")
+    );
+    let mut replica = Replica::new((800.0, 600.0));
+    replica
+        .load_snapshot(
+            &format!("{}{group}{}", &text[..end], &text[end..]),
+            3,
+            "{}",
+            "{}",
+            "",
+        )
+        .unwrap();
+    (replica, ids)
+}
+
+const GROUP: &str = "6b0e2f4a-1c3d-4e5f-8a9b-0c1d2e3f4a5b";
+
+#[test]
+fn a_box_takes_a_group_for_its_members_and_a_pad_when_it_takes_nothing_else() {
+    let (replica, ids) = grouped(&["U1", "U2"]);
+    let (_, u1) = footprint(&replica, "U1");
+    let (_, u2) = footprint(&replica, "U2");
+    let around = |boxes: &[[f64; 4]]| {
+        boxes
+            .iter()
+            .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |a, b| {
+                [
+                    a[0].min(b[0] - 1.0),
+                    a[1].min(b[1] - 1.0),
+                    a[2].max(b[2] + 1.0),
+                    a[3].max(b[3] + 1.0),
+                ]
+            })
+    };
+    // A window around one member never takes it on its own, but its fields aren't members of
+    // the group, so one the window takes still stands for the group, as in KiCad.
+    let one = boxed(&replica, around(&[u1]), false);
+    assert!(one.contains(&GROUP.to_string()), "{one:?}");
+    assert!(!one.contains(&ids[0]), "{one:?}");
+    // Around both, or across one, the group stands for them.
+    for (area, crossing) in [(around(&[u1, u2]), false), (around(&[u1]), true)] {
+        let got = boxed(&replica, area, crossing);
+        assert!(got.contains(&GROUP.to_string()), "{got:?}");
+        assert!(!got.contains(&ids[0]) && !got.contains(&ids[1]), "{got:?}");
+    }
+
+    // A window around one pad and nothing else takes the pad.
+    let plain = loaded();
+    let pad = found(&plain, r#"{"kinds":["pad"],"footprint":"U1","limit":1}"#).remove(0);
+    let b = &pad["bbox_mm"];
+    let at = |k: &str| b[k].as_f64().unwrap();
+    let got = boxed(
+        &plain,
+        [at("x_min"), at("y_min"), at("x_max"), at("y_max")],
+        false,
+    );
+    assert_eq!(got, [pad["id"].as_str().unwrap()]);
+}
+
+/// A drag from a zone's fill draws a box, so the click's answer says when a zone was hit on its
+/// fill alone.
+#[test]
+fn a_zone_hit_away_from_its_outline_is_marked_as_fill() {
+    let replica = loaded();
+    let zone = found(&replica, r#"{"kinds":["zone"],"limit":1}"#).remove(0);
+    let at = |x: f64, y: f64| {
+        let p = replica.to_screen(x, y).unwrap();
+        let got = inspect::selection_candidates(&replica, p[0], p[1]).unwrap();
+        got["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["id"] == zone["id"])
+            .map(|i| i["fill"] == true)
+            .next()
+    };
+    let d = inspect::describe(&replica, zone["id"].as_str().unwrap(), "").unwrap();
+    let corner = &d["geometry"]["outline"][0]["outline"][0];
+    let corner = (corner["x"].as_f64().unwrap(), corner["y"].as_f64().unwrap());
+    assert_eq!(at(corner.0, corner.1), Some(false));
+    let b = &zone["bbox_mm"];
+    let edge = |k: &str| b[k].as_f64().unwrap();
+    let inside = (1..40)
+        .flat_map(|i| (1..40).map(move |j| (f64::from(i) / 40.0, f64::from(j) / 40.0)))
+        .find_map(|(u, v)| {
+            let x = edge("x_min") + (edge("x_max") - edge("x_min")) * u;
+            let y = edge("y_min") + (edge("y_max") - edge("y_min")) * v;
+            at(x, y).filter(|fill| *fill)
+        });
+    assert_eq!(inside, Some(true));
+}
