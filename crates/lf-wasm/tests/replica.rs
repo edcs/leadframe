@@ -3125,6 +3125,74 @@ fn a_tracks_net_change_names_what_it_touches() {
     assert!(moved["pads"][0]["reference"].as_str().unwrap().len() > 1);
 }
 
+/// A board for the net change look: a GND pad with a track on no net and a GND track on it,
+/// a VCC track and a GND track that cross mid-segment, and a free VCC via on a second GND pad.
+fn crossings() -> Replica {
+    let uuid = |n: u32| format!("(uuid \"acacacac-0000-4000-8000-{n:012}\")");
+    let pad = |n: u32, reference: &str, x: u32| {
+        format!(
+            "(footprint \"test:pad\" (layer \"F.Cu\") {} (at {x} 10) \
+             (property \"Reference\" \"{reference}\" (at 0 0) (layer \"F.SilkS\") {}) \
+             (pad \"1\" smd rect (at 0 0) (size 2 2) (layers \"F.Cu\") (net 1 \"GND\") {}))",
+            uuid(n),
+            uuid(n + 1),
+            uuid(n + 2),
+        )
+    };
+    let track = |n: u32, from: (u32, u32), to: (u32, u32), net: u32| {
+        format!(
+            "(segment (start {} {}) (end {} {}) (width 0.25) (layer \"F.Cu\") (net {net}) {})",
+            from.0,
+            from.1,
+            to.0,
+            to.1,
+            uuid(n),
+        )
+    };
+    let text = format!(
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\") (generator_version \"9.0\") \
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) \
+         (5 \"F.SilkS\" user) (25 \"Edge.Cuts\" user)) \
+         (net 0 \"\") (net 1 \"GND\") (net 2 \"VCC\") (net 3 \"SIG\") {} {} {} {} {} {} \
+         (via (at 50 10) (size 0.8) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") (free yes) \
+         (net 2) {}))",
+        pad(10, "J1", 10),
+        pad(20, "J2", 50),
+        track(1, (10, 10), (20, 10), 0),
+        track(2, (10, 10), (10, 20), 1),
+        track(3, (30, 0), (40, 10), 2),
+        track(4, (30, 10), (40, 0), 1),
+        uuid(5),
+    );
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 0, "{}", "{}", "").unwrap();
+    replica
+}
+
+/// The net change look at item `n` of [`crossings`].
+fn looked(n: u32, net: &str) -> Value {
+    let ids = json!([format!("acacacac-0000-4000-8000-{n:012}")]).to_string();
+    lf_wasm::inspect::net_change(&crossings(), &ids, net).unwrap()
+}
+
+/// As `GetConnectedItems` without `IGNORE_NETS`: nothing joins a track on no net, so the GND
+/// pad it lies on only shorts it, and no other GND copper goes with it.
+#[test]
+fn a_net_change_stays_on_the_tracks_own_net() {
+    assert_eq!(
+        looked(1, "VCC"),
+        json!({"connected": [], "shorting": ["GND"], "pads": []})
+    );
+}
+
+/// The look collides shapes, whatever the connectivity links: tracks crossing mid-segment,
+/// and a free via on a pad, which the connectivity never joins to another net.
+#[test]
+fn a_net_change_names_the_shorts_the_shapes_make() {
+    assert_eq!(looked(3, "SIG")["shorting"], json!(["GND"]));
+    assert_eq!(looked(5, "SIG")["shorting"], json!(["GND"]));
+}
+
 /// A new padstack reaches the replica through its change set, and the replica gives it as the
 /// server does, so a dialog can read it locally.
 #[test]

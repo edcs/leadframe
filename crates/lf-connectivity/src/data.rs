@@ -419,6 +419,18 @@ impl Connectivity {
         self.others(id, self.nodes_of(id).iter().flat_map(contacts))
     }
 
+    /// The items on a layer of the item's whose box meets its box, whatever the nets and
+    /// whether or not they are joined, without the item itself, in the engine's order: what
+    /// may collide with it.
+    pub fn near(&self, id: &ItemId) -> Vec<ItemId> {
+        let mut found = Vec::new();
+        for n in self.nodes_of(id) {
+            let node = &self.algo.nodes[*n as usize];
+            self.algo.tree.query(node, &mut |other| found.push(other));
+        }
+        self.others(id, found.into_iter())
+    }
+
     /// What is joined to the item through copper, whatever the nets, without the item itself,
     /// in the engine's order. With `direct`, only what touches it.
     pub fn connected(&self, id: &ItemId, opts: ConnectedOptions) -> Vec<ItemId> {

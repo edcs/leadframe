@@ -13,8 +13,7 @@ use std::collections::BTreeSet;
 use lf_api::describe::Target;
 use lf_api::result::FootprintModel;
 use lf_api::result::PadStack;
-use lf_board::{Board, BoardItem, ItemId, Kiid, PcbLayerId};
-use lf_connectivity::ConnectedOptions;
+use lf_board::{Board, BoardItem, Flash, ItemId, Kiid, LayerSet, PcbLayerId, effective_shape};
 use lf_geom::{EdaAngle, Vector2I};
 use lf_inspect::{
     Frame, Geometry, GeometryOptions, HitOptions, MeasureError, MeasureTarget, PointMm, Query,
@@ -867,41 +866,68 @@ pub fn net_change(replica: &Replica, ids: &str, net: &str) -> Result<Value, Stri
             .item(id)
             .is_some_and(|i| matches!(kind_name(i), "track" | "arc" | "via"))
     };
-    let opts = ConnectedOptions {
-        direct: false,
-        exclude_zones: true,
-    };
     let mut tracks: Vec<ItemId> = given.iter().copied().filter(is_copper).collect();
     for id in given.iter().filter(|id| is_copper(id)) {
-        for other in connectivity.connected(id, opts) {
+        for other in connectivity.connected_on_net(id) {
             if is_copper(&other) && !tracks.contains(&other) {
                 tracks.push(other);
             }
         }
     }
+    let inspector = replica.scene().inspector(board);
+    let shape = |id: &ItemId, item: &BoardItem, layer| {
+        let footprint = match inspector.owner(id).and_then(|o| board.item(o)) {
+            Some(BoardItem::Footprint(fp)) => Some(fp),
+            _ => None,
+        };
+        // A shape flashed only on a condition isn't sure to be there, as the connectivity
+        // takes it.
+        let conditional = match item {
+            BoardItem::Pad(pad) => pad.conditionally_flashed(layer),
+            BoardItem::Via(via) => via.conditionally_flashed(layer),
+            _ => false,
+        };
+        let flash = if conditional {
+            Flash::Never
+        } else {
+            Flash::Always
+        };
+        effective_shape(board, item, footprint.map(|v| &**v), layer, flash)
+    };
+    // `collide`: the shapes on a layer the two share.
+    let collide = |a: &ItemId, b: &ItemId| {
+        let (Some(x), Some(y)) = (board.item(a), board.item(b)) else {
+            return false;
+        };
+        let shared = LayerSet(board.layer_set_of(x).0 & board.layer_set_of(y).0);
+        shared
+            .seq()
+            .into_iter()
+            .any(|layer| match (shape(a, x, layer), shape(b, y, layer)) {
+                (Some(x), Some(y)) => x.collides(&y),
+                _ => false,
+            })
+    };
     let mut shorting = BTreeSet::new();
     let mut pads = BTreeSet::new();
     for track in &tracks {
         let old = net_of(track);
-        for other in connectivity.touching(track) {
+        for other in connectivity.near(track) {
             let other_net = net_of(&other);
-            if other_net == net {
+            let pad = matches!(board.item(&other), Some(BoardItem::Pad(_)));
+            if other_net == net
+                || !(pad || is_copper(&other) && other_net != old)
+                || !collide(track, &other)
+            {
                 continue;
             }
-            if is_copper(&other) {
-                if other_net != old {
-                    shorting.insert(other_net.to_string());
-                }
-            } else if matches!(board.item(&other), Some(BoardItem::Pad(_))) {
-                if other_net == old {
-                    pads.insert(other);
-                } else {
-                    shorting.insert(other_net.to_string());
-                }
+            if pad && other_net == old {
+                pads.insert(other);
+            } else {
+                shorting.insert(other_net.to_string());
             }
         }
     }
-    let inspector = replica.scene().inspector(board);
     let pads: Vec<Value> = pads
         .iter()
         .filter_map(|id| {
