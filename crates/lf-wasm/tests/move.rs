@@ -248,3 +248,32 @@ fn a_group_gives_the_members_the_board_has_and_anything_else_none() {
     assert_eq!(group_members(&replica, group).unwrap(), [fp.to_string()]);
     assert!(group_members(&replica, &fp.to_string()).unwrap().is_empty());
 }
+
+#[test]
+fn a_preview_of_a_footprint_and_its_own_field_is_what_the_drop_commits() {
+    let mut replica = loaded(&text());
+    let footprint = first(replica.board(), |i| matches!(i, BoardItem::Footprint(_)));
+    let Some(BoardItem::Footprint(fp)) = replica.board().item(&footprint) else {
+        unreachable!()
+    };
+    let field = fp.fields[0];
+    let offset = Vector2I::new(1_500_000, -2_000_000);
+    replica
+        .preview_items(&json(&[footprint, field]), 1.5, -2.0)
+        .unwrap();
+    let previewed = replica.scene().preview().unwrap().ids().to_vec();
+    let copies = replica
+        .board()
+        .previewed_copies(&previewed, &[], offset)
+        .unwrap();
+
+    // As the server moves them: the field goes with its footprint, not a second time.
+    let mut after = lf_pcb_io::read_board(&text()).unwrap();
+    let moved = lf_board::selection::selection(&after, &[footprint, field]);
+    after.move_items(&moved, offset).unwrap();
+    assert_eq!(previewed, moved);
+    assert!(copies.iter().any(|(id, _)| *id == field));
+    for (id, item) in &copies {
+        assert_eq!(after.item(id), Some(item), "{id}");
+    }
+}

@@ -979,7 +979,7 @@ impl Replica {
     /// dy_mm)`, as a group drag shows them, without touching the board or its revision. A zero
     /// offset ends the preview.
     pub fn preview_items(&mut self, ids_json: &str, dx_mm: f64, dy_mm: f64) -> Result<(), String> {
-        let ids = self.ids_from(ids_json)?;
+        let ids = self.moving_ids(ids_json)?;
         let offset = Vector2I::new(to_iu(dx_mm)?, to_iu(dy_mm)?);
         self.set_preview(&ids, &[], offset)
     }

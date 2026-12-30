@@ -270,6 +270,16 @@ describe('selecting what is under the pointer', () => {
     expect(link.commands.map((c) => [c.command, c.ids])).toEqual([['move_items', ['r']]]);
   });
 
+  it('gives up a footprint held with its own field when that can’t be drawn', () => {
+    viewer.others.r = { kind: 'field', owner: 'a' };
+    store.select(['a', 'r']);
+    viewer.candidates = { items: [{ id: 'r', kind: 'field', label: 'U1' }], more: [] };
+    viewer.throwOnPreview = true;
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    expect(get(store.notice)?.text).toBe('The items can’t move there.');
+  });
+
   it('selects a track on a click, without moving it', async () => {
     viewer.candidates = { items: [track], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });

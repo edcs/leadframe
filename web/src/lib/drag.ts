@@ -299,10 +299,13 @@ export class PointerController implements Mover {
     return true;
   }
 
-  /** Whether all the items are on the board and one is a footprint's child. */
+  /** Whether all the items are on the board and one is a footprint's child held without its
+   * footprint. A child held with it goes with it, so that move is drawn like any other. */
   private holdsChild(ids: string[]): boolean {
     try {
-      return ids.map((id) => this.viewer.describe(id, '').owner).some(Boolean);
+      return ids
+        .map((id) => this.viewer.describe(id, '').owner)
+        .some((owner) => !!owner && !ids.includes(owner));
     } catch {
       return false;
     }
