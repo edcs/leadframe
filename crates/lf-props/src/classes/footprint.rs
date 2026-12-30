@@ -1,12 +1,12 @@
 // Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT_DESC, SetLayerAndFlip, GetFootprintType, SetFootprintType, GetComponentClassAsString), pcbnew/footprint.h (SetOrientationDegrees, GetOrientationDegrees, GetScaleX, GetScaleY, SetReference, GetReferenceAsString, GetFPIDAsString, GetLibDescription, GetKeywords, SetHeight, GetHeight, SetBoardOnly, SetExcludedFromPosFiles, SetExcludedFromBOM, SetExcludedFromSim, SetDNP, SetAllowMissingCourtyard, SetLocalClearance, SetLocalSolderPasteMargin, SetLocalSolderPasteMarginRatio, SetLocalZoneConnection), pcbnew/pcb_footprint_field_property.h (PCB_FOOTPRINT_FIELD_PROPERTY), pcbnew/component_classes/component_class_manager.cpp (GetFullClassNameForConstituents) @ 97647cd
-// Deliberate differences: KiCad's `SetPosition`, `SetOrientation` and `Flip` move the footprint's children with it; here the setters of `Position X`, `Position Y`, `Orientation` and `Layer` change the footprint alone, and `footprint_children` works out the children afterwards, through lf-board's footprint transforms on a scratch board, so a command commits them with the footprint. A position out of the board's range is refused there, not by the setter. `Scale X` and `Scale Y` are read; a different scale is refused until rescaling comes with edit actions, as `OnFootprintRescaled` isn't ported. The field properties (`Reference`, `Value`, `Datasheet`, `Description`) set the field's text, which is another item, so they are set through `apply_linked`; a footprint without the field reads it as empty and refuses a change. `Component Class` is the footprint's own classes joined as KiCad names a composite class; classes that custom rules assign wait for custom rules. Dynamic properties (a footprint's user fields and custom properties, `GetDynamicProperties`) aren't in KiCad's `_DESC` tables and are left out: a user field is a field item with its own id, and the browser's properties panel brings the rest. A board here is never a footprint holder, so every property shows.
+// Deliberate differences: KiCad's `SetPosition`, `SetOrientation` and `Flip` move the footprint's children with it; here the setters of `Position X`, `Position Y`, `Orientation` and `Layer` change the footprint alone, and `footprint_children` works out the children afterwards, through lf-board's footprint transforms on a scratch board, so a command commits them with the footprint. A position out of the board's range is refused there, not by the setter. `Scale X` and `Scale Y` are read; a different scale is refused until rescaling comes with edit actions, as `OnFootprintRescaled` isn't ported. The field properties (`Reference`, `Value`, `Datasheet`, `Description`) set the field's text, which is another item, so they are set through `apply_linked`; a footprint without the field reads it as empty and refuses a change. `Component Class` is the footprint's own classes joined as KiCad names a composite class; classes that custom rules assign wait for custom rules. A footprint's user fields are its dynamic properties (`GetDynamicProperties`), not in the tables: [`user_fields`] names them and [`set_user_field`] sets one. A user field named as a property in the footprint's table isn't one, so the name always means that property, and custom properties are left out. A board here is never a footprint holder, so every property shows.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `FOOTPRINT`'s properties, the footprint table, and the children a footprint's change moves.
 
 use lf_board::footprint::{
     FP_BOARD_ONLY, FP_DNP, FP_EXCLUDE_FROM_BOM, FP_EXCLUDE_FROM_POS_FILES, FP_EXCLUDE_FROM_SIM,
-    FP_SMD, FP_THROUGH_HOLE,
+    FP_SMD, FP_THROUGH_HOLE, cmp_no_case,
 };
 use lf_board::{Board, BoardError, BoardItem, Footprint, ItemId};
 use lf_geom::{EdaAngle, FlipDirection};
@@ -251,6 +251,54 @@ fn field_text(board: &Board, item: &BoardItem, name: &str) -> PropValue {
                 .unwrap_or_default(),
         )
     })
+}
+
+/// `GetDynamicProperties`: the footprint's user fields, the dynamic properties of its `Fields`
+/// group, as each name with the field's id, sorted by name without regard to case. A name the
+/// footprint's table has is left out, and of two fields of one name the first stands, as
+/// `GetField` finds it. Empty for any other item.
+pub fn user_fields(board: &Board, item: &BoardItem) -> Vec<(String, ItemId)> {
+    let Some(fp) = footprint(item) else {
+        return Vec::new();
+    };
+    let mut fields: Vec<(String, ItemId)> = Vec::new();
+    for id in &fp.fields {
+        let Some(BoardItem::Field(field)) = board.item(id) else {
+            continue;
+        };
+        let name = field.name();
+        if !field.is_mandatory()
+            && !TABLE.iter().any(|d| d.name == name)
+            && !fields.iter().any(|(n, _)| *n == name)
+        {
+            fields.push((name, *id));
+        }
+    }
+    fields.sort_by(|a, b| cmp_no_case(&a.0, &b.0));
+    fields
+}
+
+/// The text of the field `id`, as `linked` has it or else as the board does.
+pub fn user_field_text(board: &Board, id: &ItemId, linked: &Linked) -> String {
+    match linked.get(id).or_else(|| board.item(id)) {
+        Some(BoardItem::Field(f)) => f.text.text.text.clone(),
+        _ => String::new(),
+    }
+}
+
+/// `PCB_FOOTPRINT_FIELD_PROPERTY::setter`, for a footprint that has the field.
+pub fn set_user_field(
+    board: &Board,
+    item: &BoardItem,
+    name: &str,
+    text: &str,
+    linked: &mut Linked,
+) -> Result<(), PropError> {
+    if user_fields(board, item).iter().any(|(n, _)| n == name) {
+        set_field_text(board, item, name, text, linked)
+    } else {
+        Err(PropError::NotShown)
+    }
 }
 
 /// `GetField( name )->SetText( text )`, on the field's clone in `linked`. Like

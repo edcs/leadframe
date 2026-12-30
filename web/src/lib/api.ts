@@ -18,7 +18,7 @@ export type About = AboutName | {
 export type AboutName = "centre" | "anchor";
 
 /**
- * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.
+ * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text, field with `parent`) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.
  */
 export type AddItemsCommand = {
   /**
@@ -239,6 +239,16 @@ export type BatchStep = {
    * Delete locked items. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "set_footprint_models";
+  /**
+   * The footprint: a UUID, or a reference designator such as `U3`.
+   */
+  id: string;
+  /**
+   * The whole list, in order; empty removes every model.
+   */
+  models: FootprintModel[];
 } | {
   command: "move_items";
   /**
@@ -1083,7 +1093,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetLibraryTableCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetFootprintModelsCommand | SetLibraryTableCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -1766,6 +1776,16 @@ export type Envelope = ({
    * Delete locked items, and the pads of locked footprints. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "set_footprint_models";
+  /**
+   * The footprint: a UUID, or a reference designator such as `U3`.
+   */
+  id: string;
+  /**
+   * The whole list, in order; empty removes every model.
+   */
+  models: FootprintModel[];
 } | {
   command: "move_items";
   /**
@@ -2565,6 +2585,10 @@ export type FootprintDetail = {
    */
   lib_id: string;
   locked: boolean;
+  /**
+   * The 3D models, in order.
+   */
+  models?: FootprintModel[];
   pads: PadInfo[];
   /**
    * The anchor, in millimetres.
@@ -2634,6 +2658,36 @@ export type FootprintMatch = {
    * Footprints whose value matches this pattern (`*` and `?`, case ignored).
    */
   value?: string | null;
+};
+
+/**
+ * A 3D model on a footprint, as `get_item` gives it and `set_footprint_models` takes it. Everything but the file name has KiCad's default when left out.
+ */
+export type FootprintModel = {
+  /**
+   * The model file, as the board file names it, such as `${KICAD10_3DMODEL_DIR}/x.3dshapes/y.step` or `kicad-embed://y.step`.
+   */
+  filename: string;
+  /**
+   * The offset in millimetres, x, y and z, whatever the frame.
+   */
+  offset?: number[];
+  /**
+   * From 0 (clear) to 1 (solid, the default).
+   */
+  opacity?: number;
+  /**
+   * The rotation in degrees about x, y and z, as the board file holds it: KiCad's 3D model page shows the opposite sign.
+   */
+  rotation?: number[];
+  /**
+   * The scale factors, x, y and z. Default 1, 1, 1.
+   */
+  scale?: number[];
+  /**
+   * Whether the model is shown. Default true.
+   */
+  show?: boolean;
 };
 
 /**
@@ -3888,9 +3942,13 @@ export type NewItem = {
   sexpr: string;
 } | {
   /**
-   * `track`, `arc`, `via`, `shape` (a line) or `text`.
+   * `track`, `arc`, `via`, `shape` (a line), `text`, or `field` (a footprint's user field).
    */
   kind: string;
+  /**
+   * The footprint a `field` goes in: a UUID, or a reference designator such as `U3`. Only a `field` takes it.
+   */
+  parent?: string | null;
   /**
    * Property names and values, as `set_properties` takes them.
    */
@@ -4724,6 +4782,29 @@ export type SetBoardSetupCommand = {
    * The page, such as `text_variables`.
    */
   page: string;
+};
+
+/**
+ * Replace a footprint's 3D model list, as the footprint dialog's OK does. `id` is a UUID or reference; a locked footprint changes too. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type SetFootprintModelsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_footprint_models";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The footprint: a UUID, or a reference designator such as `U3`.
+   */
+  id: string;
+  /**
+   * The whole list, in order; empty removes every model.
+   */
+  models: FootprintModel[];
 };
 
 /**

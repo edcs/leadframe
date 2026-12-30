@@ -703,6 +703,9 @@ async fn old_clients_unchanged() {
             ] {
                 value.as_object_mut().unwrap().remove(key);
             }
+            if let Some(footprint) = value.get_mut("footprint") {
+                footprint.as_object_mut().unwrap().remove("models");
+            }
             text = value.to_string();
         }
         if tool == "board_summary" && !error {

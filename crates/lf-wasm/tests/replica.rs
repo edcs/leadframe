@@ -3011,3 +3011,53 @@ fn the_replica_follows_the_stackup_finish_mask_and_drill_chart_pages() {
         agree(&pair, &format!("after redo {n}"));
     }
 }
+
+/// A new user field and a new model list reach the replica through their change sets, and it
+/// describes the footprint as the server does.
+#[test]
+fn the_replica_follows_a_new_field_and_a_model_change() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let u2 = "00000000-0000-0000-0000-00005a212ad4";
+    let command = |value: Value| serde_json::from_value::<Envelope>(value).unwrap().command;
+    for step in [
+        json!({"command": "add_items", "items": [
+            {"kind": "field", "parent": "U2", "properties": {"Name": "MPN", "Text": "a"}}
+        ]}),
+        json!({"command": "set_footprint_models", "id": "U2", "models": [
+            {"filename": "a.step", "rotation": [0.0, 0.0, 90.0]}
+        ]}),
+        json!({"command": "undo"}),
+        json!({"command": "redo"}),
+    ] {
+        pair.edit(command(step.clone()))
+            .expect("the server takes it");
+        let server = |pair: &mut Pair, value: Value| {
+            pair.ws
+                .execute(Envelope::new(command(value)), agent())
+                .unwrap()
+                .0
+        };
+        let theirs = server(&mut pair, json!({"command": "get_item", "id": u2}));
+        let mine = lf_wasm::inspect::describe(&pair.replica, u2, "").unwrap();
+        assert_eq!(mine["properties"], theirs["properties"], "{step}");
+        assert_eq!(mine["models"], theirs["footprint"]["models"], "{step}");
+        let theirs = server(
+            &mut pair,
+            json!({"command": "describe_properties", "id": u2}),
+        );
+        let mine = lf_wasm::inspect::describe_properties(&pair.replica, u2, "").unwrap();
+        assert_eq!(mine, theirs, "{step}");
+    }
+    let mine = lf_wasm::inspect::describe(&pair.replica, u2, "").unwrap();
+    assert_eq!(mine["models"][0]["filename"], "a.step");
+    assert!(
+        mine["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "MPN" && p["value"] == "a")
+    );
+}

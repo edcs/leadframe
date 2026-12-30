@@ -8,7 +8,7 @@ use lf_board::{Board, BoardItem, ItemId, LineStyle, PcbLayerId, ShapeKind, ViaTy
 use lf_props::frame::{Frame, Origin, ResolvedFrame};
 use lf_props::{
     Linked, PropError, PropType, PropValue, PropertyDesc, item_properties, parse_value,
-    properties_of, table_of,
+    properties_of, table_of, user_field_text, user_fields,
 };
 use serde_json::json;
 
@@ -290,7 +290,15 @@ fn round_trip(paths: &[&str], kinds: &[&str]) -> std::collections::BTreeMap<Stri
                 if !kinds.contains(&kind) {
                     continue;
                 }
+                let users = user_fields(&board, item);
                 for prop in item_properties(&board, id, &frame) {
+                    // A footprint's user field, a dynamic property outside the table.
+                    if let Some((_, field)) = users.iter().find(|(name, _)| *name == prop.name) {
+                        let text = user_field_text(&board, field, &Linked::new());
+                        let shown = PropValue::Text(text).display_as(PropType::Text);
+                        assert_eq!(shown, Some(prop.value), "{path} {kind} {}", prop.name);
+                        continue;
+                    }
                     let desc = item_desc(item, &prop.name);
                     let mut copy = item.clone();
                     let value = parse_value(desc, &json!(prop.value))

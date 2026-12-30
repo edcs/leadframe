@@ -63,8 +63,15 @@
           "description": "An item of a kind, made as KiCad's tools make it, then given these properties.",
           "properties": {
             "kind": {
-              "description": "`track`, `arc`, `via`, `shape` (a line) or `text`.",
+              "description": "`track`, `arc`, `via`, `shape` (a line), `text`, or `field` (a footprint's user field).",
               "type": "string"
+            },
+            "parent": {
+              "description": "The footprint a `field` goes in: a UUID, or a reference designator such as `U3`. Only a `field` takes it.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "properties": {
               "additionalProperties": true,
@@ -83,7 +90,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.",
+  "description": "Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text, field with `parent`) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",

@@ -120,6 +120,14 @@
         "locked": {
           "type": "boolean"
         },
+        "models": {
+          "default": [],
+          "description": "The 3D models, in order.",
+          "items": {
+            "$ref": "#/$defs/FootprintModel"
+          },
+          "type": "array"
+        },
         "pads": {
           "items": {
             "$ref": "#/$defs/PadInfo"
@@ -157,6 +165,76 @@
         "locked",
         "fields",
         "pads"
+      ],
+      "type": "object"
+    },
+    "FootprintModel": {
+      "additionalProperties": false,
+      "description": "A 3D model on a footprint, as `get_item` gives it and `set_footprint_models` takes it. Everything but the file name has KiCad's default when left out.",
+      "properties": {
+        "filename": {
+          "description": "The model file, as the board file names it, such as `${KICAD10_3DMODEL_DIR}/x.3dshapes/y.step` or `kicad-embed://y.step`.",
+          "type": "string"
+        },
+        "offset": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "description": "The offset in millimetres, x, y and z, whatever the frame.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "opacity": {
+          "default": 1.0,
+          "description": "From 0 (clear) to 1 (solid, the default).",
+          "format": "double",
+          "type": "number"
+        },
+        "rotation": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "description": "The rotation in degrees about x, y and z, as the board file holds it: KiCad's 3D model page shows the opposite sign.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "scale": {
+          "default": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "The scale factors, x, y and z. Default 1, 1, 1.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "show": {
+          "default": true,
+          "description": "Whether the model is shown. Default true.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filename"
       ],
       "type": "object"
     },

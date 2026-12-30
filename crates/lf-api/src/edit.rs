@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked) @ 97647cd
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is laid out by the commit (`crate::text_layout`), and is `unsupported` where the server has no font for it; a table cell in an outline font without its cache is `unsupported`, as table cells aren't laid out again. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
+// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked), pcbnew/footprint.cpp (FOOTPRINT::GetDynamicProperties: a footprint's user fields are its properties), pcbnew/dialogs/dialog_footprint_properties.cpp (OnAddField: a new field's settings; TransferDataFromWindow: the next field id and the name check; OnGridCellChanging: a name already in use), common/template_fieldnames.cpp (FieldNamesAreDuplicates), common/gr_text.cpp (ClampTextPenSize) @ 97647cd
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is laid out by the commit (`crate::text_layout`), and is `unsupported` where the server has no font for it; a table cell in an outline font without its cache is `unsupported`, as table cells aren't laid out again. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router. `add_items` refuses a mandatory field's name in any case, whether or not the footprint has the field, and `ki_fp_filters`, which the reader drops; a thickness the dialog would clamp is refused; a `${REF:FIELD}` cross reference is kept as sent, where the dialog rewrites it to the footprint's id.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `set_properties`, `add_items` and `delete_items`: the changes that setting properties on
@@ -13,17 +13,17 @@ use lf_board::net_settings::CompiledNetSettings;
 use lf_board::outline_text::{needs_layout, text_of};
 use lf_board::padstack::is_back_layer;
 use lf_board::{
-    Arc, Board, BoardChild, BoardItem, EdaText, FontResolver, Footprint, GeneratorKind, HorizAlign,
-    ItemId, Kiid, LAYER_CLASS_COUNT, LayerClass, NetClass, PcbLayerId, ProjectSettings, Shape,
-    Text, Track, VertAlign, Via, ViaType,
+    Arc, Board, BoardChild, BoardItem, EdaText, Field, FieldId, FontResolver, Footprint,
+    GeneratorKind, HorizAlign, ItemId, Kiid, LAYER_CLASS_COUNT, LayerClass, NetClass, PcbLayerId,
+    ProjectSettings, Shape, Text, Track, VertAlign, Via, ViaType,
 };
 use lf_commit::{Change, Commit};
-use lf_geom::{Vector2I, mm_to_iu};
+use lf_geom::{Vector2I, iu_to_mm, ki_round, mm_to_iu};
 use lf_inspect::{ResolvedFrame, pad_by_ref};
 use lf_pcb_io::{ReadError, fill_footprint_embedded_data, item_from_node_in};
 use lf_props::{
     Linked, PropError, PropValue, PropertyDesc, check_pad, footprint_children, kind_name,
-    parse_value, ported, table_of,
+    parse_value, ported, set_user_field, table_of, user_field_text, user_fields,
 };
 use lf_sexpr::Node;
 use serde_json::Value;
@@ -125,16 +125,6 @@ pub fn stage_set_properties(
 }
 
 fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<Staged, ApiError> {
-    let known: HashSet<&str> = ported().map(|d| d.name).collect();
-    if let Some(name) = request
-        .properties
-        .keys()
-        .find(|name| !known.contains(name.as_str()))
-    {
-        return Err(ApiError::invalid(format!(
-            "no kind of item has a property named {name:?}; describe_properties lists them"
-        )));
-    }
     if request.ids.is_empty() {
         return Err(ApiError::invalid("give the items to set in ids"));
     }
@@ -152,6 +142,24 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
         if !targets.iter().any(|(_, t)| *t == id) {
             targets.push((given, id));
         }
+    }
+
+    // Every name is a ported property's, or a user field of one of the footprints named.
+    let known: HashSet<&str> = ported().map(|d| d.name).collect();
+    let users: HashSet<String> = targets
+        .iter()
+        .filter_map(|(_, id)| board.item(id))
+        .flat_map(|item| user_fields(board, item))
+        .map(|(name, _)| name)
+        .collect();
+    if let Some(name) = request
+        .properties
+        .keys()
+        .find(|name| !known.contains(name.as_str()) && !users.contains(name.as_str()))
+    {
+        return Err(ApiError::invalid(format!(
+            "no kind of item has a property named {name:?}; describe_properties lists them"
+        )));
     }
 
     let mut staged = Staged::default();
@@ -173,8 +181,9 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
         // have moved it already.
         let unset = item.clone();
         let table = table_of(&item);
+        let users = user_fields(cx.board, &item);
         for name in request.properties.keys() {
-            if !table.iter().any(|d| d.name == name) {
+            if !table.iter().any(|d| d.name == name) && !users.iter().any(|(n, _)| n == name) {
                 staged.skipped.push(Skipped {
                     id: id.to_string(),
                     property: name.clone(),
@@ -206,6 +215,23 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
                 .map_err(|e| refusal(given, desc.name, &item, e))?
                 .into_iter()
                 .for_each(|net| staged.nets_added.push(net));
+        }
+        for (name, field) in &users {
+            let Some(raw) = request.properties.get(name) else {
+                continue;
+            };
+            matched = true;
+            let Value::String(text) = raw else {
+                return Err(ApiError::invalid(format!("{given}: {name} takes text")));
+            };
+            if *text == user_field_text(cx.board, field, &cx.work) {
+                continue;
+            }
+            if locked && !request.include_locked {
+                return Err(locked_refusal(given, &format!("{name} can't change")));
+            }
+            set_user_field(cx.board, &item, name, text, &mut cx.work)
+                .map_err(|e| refusal(given, name, &item, e))?;
         }
         // As the pad dialog checks the pad it edits: only a pad whose own properties changed.
         if item != unset && matches!(item, BoardItem::Pad(_)) {
@@ -740,6 +766,8 @@ fn stage_add(
         return Err(ApiError::invalid("give the items to add in items"));
     }
     let mut entries = Vec::with_capacity(request.items.len());
+    // The fields to add to footprints, with their places in the call.
+    let mut fields = Vec::new();
     for (n, item) in request.items.iter().enumerate() {
         let given = format!("items[{n}]");
         let source = match item {
@@ -754,7 +782,32 @@ fn stage_add(
                 }
                 Source::Text(node)
             }
-            NewItem::Kind { kind, properties } => Source::Kind { kind, properties },
+            NewItem::Kind {
+                kind,
+                parent,
+                properties,
+            } => match (kind.as_str(), parent) {
+                ("field", Some(parent)) => {
+                    fields.push(NewField {
+                        at: n,
+                        given,
+                        parent,
+                        properties,
+                    });
+                    continue;
+                }
+                ("field", None) => {
+                    return Err(ApiError::invalid(format!(
+                        "{given}: a field needs its footprint in parent"
+                    )));
+                }
+                (_, Some(_)) => {
+                    return Err(ApiError::invalid(format!(
+                        "{given}: only a field takes a parent"
+                    )));
+                }
+                (_, None) => Source::Kind { kind, properties },
+            },
         };
         entries.push(Entry {
             given,
@@ -768,8 +821,204 @@ fn stage_add(
         fonts,
         check_text: true,
     };
-    stage_entries(board, entries, how, Some(defaults), frame)
+    let mut staged = stage_entries(board, entries, how, Some(defaults), frame)?;
+    if !fields.is_empty() {
+        let (changes, added) = stage_fields(board, &fields, defaults, frame, fonts)?;
+        staged.changes.extend(changes);
+        for (field, id) in fields.iter().zip(added) {
+            staged.added.insert(field.at, id);
+        }
+    }
+    Ok(staged)
 }
+
+/// A user field `add_items` adds to a footprint.
+struct NewField<'a> {
+    /// Its place among the call's items.
+    at: usize,
+    given: String,
+    parent: &'a str,
+    properties: &'a BTreeMap<String, Value>,
+}
+
+/// The fields added as the footprint dialog's Add Field and OK add them. Gives the changes and
+/// each field's id. The board is left as it was: the fields are on it while they are staged, so
+/// the setters find their footprints and a later field sees an earlier one's name.
+fn stage_fields(
+    board: &mut Board,
+    fields: &[NewField],
+    defaults: &NewItemDefaults,
+    frame: &ResolvedFrame,
+    fonts: Option<&dyn FontResolver>,
+) -> Result<(Vec<Change>, Vec<ItemId>), ApiError> {
+    // Each footprint a field went in, as it was, and the fields put on the board.
+    let mut parents: Vec<(ItemId, BoardItem)> = Vec::new();
+    let mut added: Vec<ItemId> = Vec::new();
+    let result = fields.iter().try_for_each(|field| {
+        let given = &field.given;
+        let parent = resolve(board, field.parent)?;
+        let Some(before @ BoardItem::Footprint(_)) = board.item(&parent) else {
+            return Err(ApiError::invalid(format!(
+                "{given}: {} isn't a footprint",
+                field.parent
+            )));
+        };
+        if !parents.iter().any(|(id, _)| *id == parent) {
+            parents.push((parent, before.clone()));
+        }
+        add_field(board, &parent, field, &mut added, defaults, frame, fonts)
+    });
+    let changes = result.map(|()| {
+        let new = added.iter().map(|id| Change {
+            id: *id,
+            before: None,
+            after: board.item(id).cloned(),
+        });
+        let changed = parents.iter().map(|(id, before)| Change {
+            id: *id,
+            before: Some(before.clone()),
+            after: board.item(id).cloned(),
+        });
+        new.chain(changed).collect()
+    });
+    for (id, before) in parents {
+        board.replace_item(&id, before);
+    }
+    for id in &added {
+        board.remove_owned_item(id);
+    }
+    Ok((changes?, added))
+}
+
+/// Puts one new field on the board, in the footprint `parent`: `OnAddField`'s field (hidden, on
+/// the fabrication layer of the footprint's side, at its anchor, with the board's text styles
+/// for that layer), then given its properties, and checked as the dialog's OK checks it.
+fn add_field(
+    board: &mut Board,
+    parent: &ItemId,
+    field: &NewField,
+    added: &mut Vec<ItemId>,
+    defaults: &NewItemDefaults,
+    frame: &ResolvedFrame,
+    fonts: Option<&dyn FontResolver>,
+) -> Result<(), ApiError> {
+    let given = &field.given;
+    let Some(BoardItem::Footprint(fp)) = board.item(parent) else {
+        return Err(ApiError::internal(format!("{given}: no footprint")));
+    };
+    let name = match field.properties.get("Name") {
+        Some(Value::String(name)) if !name.is_empty() => name.clone(),
+        None | Some(Value::String(_)) => {
+            return Err(ApiError::invalid(format!(
+                "{given}: Fields must have a name."
+            )));
+        }
+        Some(_) => return Err(ApiError::invalid(format!("{given}: Name takes text"))),
+    };
+    let mut ordinal = 42;
+    let mut taken = RESERVED_FIELD_NAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(&name));
+    for id in &fp.fields {
+        if let Some(BoardItem::Field(other)) = board.item(id) {
+            ordinal = ordinal.max(other.ordinal + 1);
+            taken |= other.name() == name;
+        }
+    }
+    if taken || name == "ki_fp_filters" {
+        return Err(ApiError::invalid(format!(
+            "{given}: Field name '{name}' already in use."
+        )));
+    }
+    let back = fp.layer == PcbLayerId::B_CU;
+    let layer = if back {
+        PcbLayerId::B_FAB
+    } else {
+        PcbLayerId::F_FAB
+    };
+    let class = LayerClass::of(layer) as usize;
+    let mut text = Text::new_in_footprint(back);
+    text.layer = layer;
+    text.text.visible = false;
+    let (w, h) = defaults.text_size[class];
+    let attributes = &mut text.text.attributes;
+    attributes.size = Vector2I::new(w, h);
+    attributes.stroke_width = defaults.text_thickness[class];
+    attributes.italic = defaults.text_italic[class];
+    attributes.keep_upright = defaults.text_upright[class];
+    attributes.mirrored = is_back_layer(layer);
+
+    let id = fresh_kiid()?;
+    text.uuid = Some(id);
+    let mut item = BoardItem::Field(Box::new(Field {
+        text,
+        id: FieldId::User,
+        name,
+        ordinal,
+    }));
+    let mut after = fp.clone();
+    after.fields.push(id);
+    board
+        .add_owned_item(id, item.clone())
+        .map_err(|e| board_error(&e))?;
+    // Listed at once, so the caller takes it off again whatever fails below.
+    added.push(id);
+    board.replace_item(parent, BoardItem::Footprint(after));
+
+    let table = table_of(&item);
+    if let Some(unknown) = field
+        .properties
+        .keys()
+        .find(|n| *n != "Name" && !table.iter().any(|d| d.name == n.as_str()))
+    {
+        return Err(ApiError::invalid(format!(
+            "{given}: a field has no property {unknown:?}; describe_properties lists them"
+        )));
+    }
+    let mut cx = Context {
+        board,
+        frame,
+        work: Linked::new(),
+        create_nets: false,
+    };
+    for desc in table {
+        let Some(raw) = field.properties.get(desc.name) else {
+            continue;
+        };
+        let value = parse_value(desc, raw).map_err(|e| refusal(given, desc.name, &item, e))?;
+        cx.set(&id, &mut item, desc, value)
+            .map_err(|e| refusal(given, desc.name, &item, e))?;
+        // The next property reads the field as this one left it.
+        cx.board.replace_item(&id, item.clone());
+    }
+    if let BoardItem::Field(f) = &item {
+        let attributes = &f.text.text.attributes;
+        let shortest = attributes.size.x.abs().min(attributes.size.y.abs());
+        // `ClampTextPenSize`.
+        let widest = ki_round(f64::from(shortest) * 0.25);
+        if attributes.stroke_width > widest {
+            return Err(ApiError::invalid(format!(
+                "{given}: Text thickness is too large for the text size. It will be clamped at \
+                 {} mm.",
+                iu_to_mm(widest)
+            )));
+        }
+    }
+    if let Some(reason) = layout_refusal(None, &item, fonts, &cx.board.embedded_files) {
+        return Err(ApiError::unsupported(format!("{given}: {reason}")));
+    }
+    Ok(())
+}
+
+/// The names KiCad's dialog keeps for its mandatory fields (`MANDATORY_FIELDS`), whatever their
+/// case.
+const RESERVED_FIELD_NAMES: [&str; 5] = [
+    "Reference",
+    "Value",
+    "Footprint",
+    "Datasheet",
+    "Description",
+];
 
 /// One item to add, with how errors name it.
 pub(crate) struct Entry<'a> {
@@ -1408,5 +1657,39 @@ fn keep_unchanged_cache(before: &BoardItem, after: &mut BoardItem) {
     });
     if same && let Some(new) = lf_board::outline_text::text_of_mut(after) {
         new.render_cache = cache;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A field refused after it went on the board comes off again with the others of its call.
+    #[test]
+    fn a_refused_field_leaves_the_board_as_it_was() {
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+        ));
+        let mut board = lf_pcb_io::read_board(text).unwrap();
+        let count = board.items_unordered().count();
+        let items: Vec<NewItem> = serde_json::from_value(serde_json::json!([
+            {"kind": "field", "parent": "U2", "properties": {"Name": "A"}},
+            {"kind": "field", "parent": "U2", "properties": {"Name": "B", "Nope": 1}},
+        ]))
+        .unwrap();
+        let request = AddRequest {
+            items: &items,
+            create_nets: false,
+        };
+        let defaults = NewItemDefaults::of(&board, None);
+        let frame = lf_inspect::Frame::default().resolve(&board);
+        assert!(stage_add_items(&mut board, request, &defaults, &frame, None).is_err());
+        assert_eq!(board.items_unordered().count(), count);
+        let write = lf_pcb_io::write_board(&board).unwrap();
+        assert_eq!(
+            write,
+            lf_pcb_io::write_board(&lf_pcb_io::read_board(text).unwrap()).unwrap()
+        );
     }
 }

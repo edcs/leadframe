@@ -25,7 +25,7 @@ pub struct ToolGroup {
 pub const GROUPS: &[ToolGroup] = &[
     ToolGroup {
         name: "transform_items",
-        description: "Move, turn, flip or mirror items as KiCad does. All take `ids`. \
+        description: "Move, turn, flip or mirror items. All take `ids`. \
             `action`: `move_items` (`dx`, `dy`), \
             `move_items_to` (`x`, `y`: where the centre goes), `rotate_items` (`angle`, degrees \
             counter-clockwise), `flip_items` (`direction`, optional) or `mirror_items` \
@@ -43,7 +43,7 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "arrange_items",
-        description: "Align, distribute, place, swap or justify items like KiCad. All take \
+        description: "Align, distribute, place, swap or justify items. All take \
             `ids`; `include_locked` takes locked ones. `action`: `align_items` (`to`), \
             `distribute_items` (`by`), `position_relative` (`reference`: an item, \"origin\" \
             or \"grid_origin\"; `dx`, `dy`), `swap_positions`, `swap_pad_nets` (pads) or \
@@ -60,7 +60,7 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "duplicate_items",
-        description: "Duplicate items as KiCad does. `action`: `duplicate_items`, with `ids` \
+        description: "Duplicate items. `action`: `duplicate_items`, with `ids` \
             (a pad stands for its footprint) and `dx`, `dy` (mm, default 0) to move the copies. \
             Copies get new UUIDs, keep references and join the original's group; `added` lists \
             them. Locked items need `include_locked`. Errors: \
@@ -70,7 +70,7 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "group_items",
-        description: "Group or ungroup items as KiCad does. `action`: `group_items` (`ids`, \
+        description: "Group or ungroup items. `action`: `group_items` (`ids`, \
             `name`; a grouped item stands for its top group; gives `group`) or \
             `ungroup` (`ids`: groups, by UUID or name; a locked one needs `include_locked`). \
             Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
@@ -82,7 +82,7 @@ pub const GROUPS: &[ToolGroup] = &[
             `copy_items` (`ids`; `x`, `y`: the origin, by default the selection's centre; \
             gives `text`) or `paste` (`text` from copy_items or KiCad's Copy; `x`, `y`: where \
             the origin goes; `references`: unique (default), keep or remove; `clear_nets`). \
-            Pasted items get new UUIDs and nets by name; `added` and `nets_added` list what \
+            Pasted items get new UUIDs and nets by name; `added`, `nets_added` list what \
             was new. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, \
             `revision_mismatch`.",
         actions: &["copy_items", "paste"],
@@ -114,8 +114,9 @@ pub const GROUPS: &[ToolGroup] = &[
             `fp-lib-table`; `.pretty` folders only). `action`: `list_libraries`, \
             `search_footprints` (`query`, `library`, `limit` max 1000; KiCad's order), \
             `get_library_footprint` (`library`, `name`), `place_footprint` (`library`, `name`, \
-            `x`, `y`, `side`, `angle`, `reference`), `exchange_footprints` and \
-            `set_library_table` (add, change or remove a row; `global`). Errors: \
+            `x`, `y`, `side`, `angle`, `reference`), `exchange_footprints`, \
+            `set_footprint_models` (`id`, `models`) and \
+            `set_library_table` (add, change, remove a row; `global`). Errors: \
             `invalid_argument`, \
             `not_found`, `ambiguous_ref`, `io`, `unsupported`, `revision_mismatch`.",
         actions: &[
@@ -124,6 +125,7 @@ pub const GROUPS: &[ToolGroup] = &[
             "get_library_footprint",
             "place_footprint",
             "exchange_footprints",
+            "set_footprint_models",
             "set_library_table",
         ],
     },
@@ -134,7 +136,7 @@ pub const GROUPS: &[ToolGroup] = &[
             `set_board_setup` (`page`, `fields`: those given change, a grid given replaces its \
             list; KiCad's checks apply; one undo step; gives `removed`) or `new_board` (`path` \
             of a new .kicad_pcb, `copper_layers`; writes it and its .kicad_pro as KiCad's New \
-            Project does, then opens it; refuses files already there). Rule, zone, tuning and \
+            Project does and opens it; refuses files already there). Rule, zone, tuning and \
             embedded file pages are refused. Errors: `invalid_argument`, `not_found`, `io`, \
             `revision_mismatch`.",
         actions: &["get_board_setup", "set_board_setup", "new_board"],

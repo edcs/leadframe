@@ -128,7 +128,7 @@
       "schema": "commands/set_properties.json"
     },
     {
-      "description": "Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.",
+      "description": "Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text, field with `parent`) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.",
       "name": "add_items",
       "result": "results/add_items_result.json",
       "schema": "commands/add_items.json"
@@ -138,6 +138,12 @@
       "name": "delete_items",
       "result": "results/mutation.json",
       "schema": "commands/delete_items.json"
+    },
+    {
+      "description": "Replace a footprint's 3D model list, as the footprint dialog's OK does. `id` is a UUID or reference; a locked footprint changes too. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "set_footprint_models",
+      "result": "results/mutation.json",
+      "schema": "commands/set_footprint_models.json"
     },
     {
       "description": "Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it, each item once. Errors: `invalid_argument` (a locked item, a footprint's child), `not_found`, `ambiguous_ref`, `revision_mismatch`.",

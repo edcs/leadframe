@@ -53,6 +53,7 @@ use crate::result::{
     RemoveUnusedPadsResult, Saved, SetPropertiesResult, SetupChanged, SetupMutation, Short,
 };
 use crate::setup;
+use crate::tools::models::stage_set_footprint_models;
 use crate::tools::{
     StagedCleanup, StagedGraphicEdit, StagedNetEdit, StagedTrackChange, StagedTrackEdit,
     StagedUnusedPads, is_net_command, stage_change_track_layer, stage_change_track_width,
@@ -623,6 +624,12 @@ impl Document {
                 let changes = stage_delete_items(&self.board, request, &at.resolved)?;
                 let (mutation, set) =
                     self.commit("delete_items", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::SetFootprintModels { .. } => {
+                let changes = stage_set_footprint_models(&self.board, &command)?;
+                let (mutation, set) =
+                    self.commit("set_footprint_models", changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
             command @ (Command::MoveItems { .. }
@@ -1726,6 +1733,8 @@ impl Document {
                     .map(|changes| (changes, Vec::new())),
                 None => Err(ApiError::internal("delete_items has no request")),
             },
+            Command::SetFootprintModels { .. } => stage_set_footprint_models(&self.board, command)
+                .map(|changes| (changes, Vec::new())),
             Command::DuplicateItems { .. } => {
                 let fonts = self.fonts().cloned();
                 stage_duplicate(&mut self.board, command, &at.resolved, fonts.as_deref())

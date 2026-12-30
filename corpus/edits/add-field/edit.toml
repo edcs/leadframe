@@ -1,0 +1,47 @@
+# A user field "MPN" added to U2 (turned 90 degrees) with the footprint properties dialog's Add
+# Field button, its name and value typed into the new row, and OK. KiCad's API can't make this
+# one: it answers ISC_OK to CreateItems of a field in a footprint, but the board doesn't keep it.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+select = ["00000000-0000-0000-0000-00005a212ad4"]
+
+[[kicad]]
+key = "e"
+
+[[kicad]]
+window = "Footprint Properties"
+
+# The Add Field button, a bitmap button the accessibility bus gives no name, under the grid.
+[[kicad]]
+click = "Fields"
+role = "label"
+offset = [1, 495]
+
+[[kicad]]
+type = "MPN"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+key = "Right"
+
+[[kicad]]
+type = "LM7805CT"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+click = "OK"
+
+[[kicad]]
+window_gone = "Footprint Properties"
+
+[[leadframe]]
+command = "add_items"
+items = [{ kind = "field", parent = "U2", properties = { Name = "MPN", Text = "LM7805CT" } }]

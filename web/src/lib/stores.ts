@@ -7,6 +7,7 @@ import type {
   Envelope,
   FoundItems,
   Frame,
+  FootprintModel,
   ItemDetail,
   Measured,
   NetInfo,
@@ -60,7 +61,11 @@ export interface FootprintInfo {
 
 /** What `describe` gives: `get_item`'s fields, with the item's `net` (null for none), which
  * the generated type leaves out. */
-export type Described = ItemDetail & { net?: string | null };
+export type Described = ItemDetail & {
+  net?: string | null;
+  /** A footprint's 3D models, as `get_item` gives them in `footprint.models`. */
+  models?: FootprintModel[];
+};
 
 /** The part of the wasm `Viewer` the app uses. */
 export interface ViewerLike {

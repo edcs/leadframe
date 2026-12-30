@@ -330,7 +330,8 @@ impl Viewer {
     }
 
     /// What the server's `get_item` carries for an item (a UUID, or a footprint's reference):
-    /// `{id, kind, owner, net, net_classes, properties, geometry, approximate}`, with
+    /// `{id, kind, owner, net, net_classes, properties, geometry, approximate}`, a footprint's
+    /// `models`, with
     /// coordinates in the frame (`""` for the page frame, else the interface's frame JSON
     /// `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`). Throws for an unknown
     /// item or an invalid frame.

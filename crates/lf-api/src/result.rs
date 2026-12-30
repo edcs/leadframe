@@ -284,6 +284,57 @@ pub struct FieldInfo {
     pub text: String,
 }
 
+/// A 3D model on a footprint, as `get_item` gives it and `set_footprint_models` takes it.
+/// Everything but the file name has KiCad's default when left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FootprintModel {
+    /// The model file, as the board file names it, such as
+    /// `${KICAD10_3DMODEL_DIR}/x.3dshapes/y.step` or `kicad-embed://y.step`.
+    pub filename: String,
+    /// Whether the model is shown. Default true.
+    #[serde(default = "shown")]
+    pub show: bool,
+    /// From 0 (clear) to 1 (solid, the default).
+    #[serde(default = "solid")]
+    pub opacity: f64,
+    /// The offset in millimetres, x, y and z, whatever the frame.
+    #[serde(default)]
+    pub offset: [f64; 3],
+    /// The scale factors, x, y and z. Default 1, 1, 1.
+    #[serde(default = "unscaled")]
+    pub scale: [f64; 3],
+    /// The rotation in degrees about x, y and z, as the board file holds it: KiCad's 3D model
+    /// page shows the opposite sign.
+    #[serde(default)]
+    pub rotation: [f64; 3],
+}
+
+fn shown() -> bool {
+    true
+}
+
+fn solid() -> f64 {
+    1.0
+}
+
+fn unscaled() -> [f64; 3] {
+    [1.0; 3]
+}
+
+impl From<&lf_board::Model3D> for FootprintModel {
+    fn from(model: &lf_board::Model3D) -> Self {
+        FootprintModel {
+            filename: model.filename.clone(),
+            show: model.show,
+            opacity: model.opacity,
+            offset: model.offset,
+            scale: model.scale,
+            rotation: model.rotation,
+        }
+    }
+}
+
 /// A footprint as `get_item` describes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FootprintDetail {
@@ -291,6 +342,9 @@ pub struct FootprintDetail {
     pub summary: FootprintSummary,
     pub fields: Vec<FieldInfo>,
     pub pads: Vec<PadInfo>,
+    /// The 3D models, in order.
+    #[serde(default)]
+    pub models: Vec<FootprintModel>,
 }
 
 /// One property as `describe_properties` lists it.

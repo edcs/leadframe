@@ -6,15 +6,16 @@
 
 use lf_board::{Board, BoardItem, ItemId};
 
+use crate::classes::footprint::{user_field_text, user_fields};
 use crate::classes::{
     board_connected_item, board_item, eda_shape, eda_text, footprint, pad, pcb_arc, pcb_barcode,
     pcb_constraint, pcb_dimension, pcb_drill_chart, pcb_drill_map, pcb_field, pcb_generator,
     pcb_group, pcb_point, pcb_reference_image, pcb_shape, pcb_table, pcb_target, pcb_text,
     pcb_textbox, pcb_track, pcb_via, zone,
 };
-use crate::desc::PropertyDesc;
+use crate::desc::{Linked, PropType, PropertyDesc};
 use crate::frame::ResolvedFrame;
-use crate::value::Property;
+use crate::value::{PropValue, Property};
 
 /// The kind of an item, as results name it (`footprint`, `pad`, `track`, ...).
 pub fn kind_name(item: &BoardItem) -> &'static str {
@@ -117,22 +118,47 @@ pub fn ported() -> impl Iterator<Item = &'static PropertyDesc> {
 }
 
 /// The properties shown for this item now, with values, as `get_item` lists them: those
-/// its table shows for it, less overrides that aren't set. Empty when the board has no item
-/// with that id.
+/// its table shows for it, less overrides that aren't set, and after a footprint's `Fields`
+/// group its user fields. Empty when the board has no item with that id.
 pub fn item_properties(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Vec<Property> {
     let Some(item) = board.item(id) else {
         return Vec::new();
     };
-    table_of(item)
-        .iter()
-        .filter(|d| (d.available)(board, id, item))
-        .filter_map(|d| {
-            let value = (d.get)(board, id, item, frame).display_as(d.ty)?;
-            Some(Property {
-                name: d.name.to_string(),
-                value,
-                unit: d.ty.unit().map(str::to_string),
-            })
+    let table = table_of(item);
+    let value = |d: &&PropertyDesc| {
+        if !(d.available)(board, id, item) {
+            return None;
+        }
+        let value = (d.get)(board, id, item, frame).display_as(d.ty)?;
+        Some(Property {
+            name: d.name.to_string(),
+            value,
+            unit: d.ty.unit().map(str::to_string),
         })
+    };
+    let (head, rest) = table.split_at(dynamic_at(table));
+    let users = user_fields(board, item)
+        .into_iter()
+        .filter_map(|(name, field)| {
+            let text = PropValue::Text(user_field_text(board, &field, &Linked::new()));
+            Some(Property {
+                name,
+                value: text.display_as(PropType::Text)?,
+                unit: None,
+            })
+        });
+    head.iter()
+        .filter_map(value)
+        .chain(users)
+        .chain(rest.iter().filter_map(value))
         .collect()
+}
+
+/// Where in `table` a footprint's dynamic properties go: after the last property of its
+/// `Fields` group. The end for a table without the group, whose items have none.
+pub fn dynamic_at(table: &[&PropertyDesc]) -> usize {
+    table
+        .iter()
+        .rposition(|d| d.group == "Fields")
+        .map_or(table.len(), |at| at + 1)
 }

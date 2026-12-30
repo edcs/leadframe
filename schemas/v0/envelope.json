@@ -245,6 +245,32 @@
           "type": "object"
         },
         {
+          "description": "As the `set_footprint_models` command: a footprint's 3D model list replaced.",
+          "properties": {
+            "command": {
+              "const": "set_footprint_models",
+              "type": "string"
+            },
+            "id": {
+              "description": "The footprint: a UUID, or a reference designator such as `U3`.",
+              "type": "string"
+            },
+            "models": {
+              "description": "The whole list, in order; empty removes every model.",
+              "items": {
+                "$ref": "#/$defs/FootprintModel"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "command",
+            "id",
+            "models"
+          ],
+          "type": "object"
+        },
+        {
           "description": "As the `move_items` command: items by (`dx`, `dy`) millimetres.",
           "properties": {
             "command": {
@@ -1357,6 +1383,76 @@
       },
       "type": "object"
     },
+    "FootprintModel": {
+      "additionalProperties": false,
+      "description": "A 3D model on a footprint, as `get_item` gives it and `set_footprint_models` takes it. Everything but the file name has KiCad's default when left out.",
+      "properties": {
+        "filename": {
+          "description": "The model file, as the board file names it, such as `${KICAD10_3DMODEL_DIR}/x.3dshapes/y.step` or `kicad-embed://y.step`.",
+          "type": "string"
+        },
+        "offset": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "description": "The offset in millimetres, x, y and z, whatever the frame.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "opacity": {
+          "default": 1.0,
+          "description": "From 0 (clear) to 1 (solid, the default).",
+          "format": "double",
+          "type": "number"
+        },
+        "rotation": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "description": "The rotation in degrees about x, y and z, as the board file holds it: KiCad's 3D model page shows the opposite sign.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "scale": {
+          "default": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "The scale factors, x, y and z. Default 1, 1, 1.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "show": {
+          "default": true,
+          "description": "Whether the model is shown. Default true.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filename"
+      ],
+      "type": "object"
+    },
     "Frame": {
       "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
       "properties": {
@@ -1769,8 +1865,15 @@
           "description": "An item of a kind, made as KiCad's tools make it, then given these properties.",
           "properties": {
             "kind": {
-              "description": "`track`, `arc`, `via`, `shape` (a line) or `text`.",
+              "description": "`track`, `arc`, `via`, `shape` (a line), `text`, or `field` (a footprint's user field).",
               "type": "string"
+            },
+            "parent": {
+              "description": "The footprint a `field` goes in: a UUID, or a reference designator such as `U3`. Only a `field` takes it.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "properties": {
               "additionalProperties": true,
@@ -2872,7 +2975,7 @@
       "type": "object"
     },
     {
-      "description": "Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.",
+      "description": "Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text, field with `parent`) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.",
       "properties": {
         "command": {
           "const": "add_items",
@@ -2924,6 +3027,32 @@
       "required": [
         "command",
         "ids"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Replace a footprint's 3D model list, as the footprint dialog's OK does. `id` is a UUID or reference; a locked footprint changes too. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "set_footprint_models",
+          "type": "string"
+        },
+        "id": {
+          "description": "The footprint: a UUID, or a reference designator such as `U3`.",
+          "type": "string"
+        },
+        "models": {
+          "description": "The whole list, in order; empty removes every model.",
+          "items": {
+            "$ref": "#/$defs/FootprintModel"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "id",
+        "models"
       ],
       "type": "object"
     },

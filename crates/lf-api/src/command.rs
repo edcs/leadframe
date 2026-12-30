@@ -15,6 +15,8 @@ use lf_inspect::{Area, Frame};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::result::FootprintModel;
+
 /// One command of the public interface, tagged by `command`.
 /// The most commands a `batch` may hold.
 pub const MAX_BATCH_STEPS: usize = 1000;
@@ -287,8 +289,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
-    /// Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text)
-    /// with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors:
+    /// Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text,
+    /// field with `parent`) with `properties` as `set_properties` takes them. New nets need
+    /// `create_nets`. Errors:
     /// `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.
     AddItems {
         /// The items, in order.
@@ -306,6 +309,15 @@ pub enum Command {
         /// Delete locked items, and the pads of locked footprints. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
+    },
+    /// Replace a footprint's 3D model list, as the footprint dialog's OK does. `id` is a UUID or
+    /// reference; a locked footprint changes too. Errors: `invalid_argument`, `not_found`,
+    /// `ambiguous_ref`, `revision_mismatch`.
+    SetFootprintModels {
+        /// The footprint: a UUID, or a reference designator such as `U3`.
+        id: String,
+        /// The whole list, in order; empty removes every model.
+        models: Vec<FootprintModel>,
     },
     /// Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it,
     /// each item once. Errors: `invalid_argument` (a locked item, a footprint's child),
@@ -1183,8 +1195,13 @@ pub enum NewItem {
     },
     /// An item of a kind, made as KiCad's tools make it, then given these properties.
     Kind {
-        /// `track`, `arc`, `via`, `shape` (a line) or `text`.
+        /// `track`, `arc`, `via`, `shape` (a line), `text`, or `field` (a footprint's user
+        /// field).
         kind: String,
+        /// The footprint a `field` goes in: a UUID, or a reference designator such as `U3`.
+        /// Only a `field` takes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
         /// Property names and values, as `set_properties` takes them.
         #[serde(default)]
         properties: BTreeMap<String, serde_json::Value>,
@@ -1408,6 +1425,7 @@ impl Command {
             Command::SetProperties { .. } => "set_properties",
             Command::AddItems { .. } => "add_items",
             Command::DeleteItems { .. } => "delete_items",
+            Command::SetFootprintModels { .. } => "set_footprint_models",
             Command::MoveItems { .. } => "move_items",
             Command::MoveItemsTo { .. } => "move_items_to",
             Command::RotateItems { .. } => "rotate_items",
@@ -1454,6 +1472,7 @@ impl Command {
                 | Command::SetProperties { .. }
                 | Command::AddItems { .. }
                 | Command::DeleteItems { .. }
+                | Command::SetFootprintModels { .. }
                 | Command::MoveItems { .. }
                 | Command::MoveItemsTo { .. }
                 | Command::RotateItems { .. }
@@ -1580,6 +1599,13 @@ pub enum BatchStep {
         /// Delete locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
+    },
+    /// As the `set_footprint_models` command: a footprint's 3D model list replaced.
+    SetFootprintModels {
+        /// The footprint: a UUID, or a reference designator such as `U3`.
+        id: String,
+        /// The whole list, in order; empty removes every model.
+        models: Vec<FootprintModel>,
     },
     /// As the `move_items` command: items by (`dx`, `dy`) millimetres.
     MoveItems {

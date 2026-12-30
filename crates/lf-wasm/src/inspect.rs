@@ -8,6 +8,7 @@
 //! shapes: `describe` carries what `get_item` does, less the board file text.
 
 use lf_api::describe::Target;
+use lf_api::result::FootprintModel;
 use lf_board::{Board, BoardItem, ItemId, Kiid, PcbLayerId};
 use lf_geom::{EdaAngle, Vector2I};
 use lf_inspect::{
@@ -276,7 +277,7 @@ pub fn items_in_box(
 
 /// What the server's `get_item` carries, less the file text and the footprint and pad
 /// summaries: `{id, kind, owner, net, net_classes, copper_layers, properties, geometry,
-/// approximate}` (`net` is null for an item with none; `copper_layers`, from the replica's
+/// approximate}`, a footprint's `models` as `get_item` gives them (`net` is null for an item with none; `copper_layers`, from the replica's
 /// connectivity, is there for a pad or a via only) and the `frame` when one was given.
 pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, String> {
     let (given, resolved) = frame_of(replica, frame)?;
@@ -310,6 +311,10 @@ pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, Strin
     if let Some(geometry) = inspector.geometry(board, &key, &resolved, &GeometryOptions::default())
     {
         map.insert("geometry".into(), to_value(&geometry)?);
+    }
+    if let BoardItem::Footprint(fp) = item {
+        let models: Vec<FootprintModel> = fp.models.iter().map(FootprintModel::from).collect();
+        map.insert("models".into(), to_value(&models)?);
     }
     if frame.trim() != "" && frame.trim() != "null" {
         map.insert("frame".into(), to_value(&given)?);
