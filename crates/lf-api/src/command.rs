@@ -1656,8 +1656,11 @@ pub enum BatchStep {
     },
     /// As the `set_zone_settings` command: a zone's settings changed.
     SetZoneSettings {
+        /// The zone's UUID.
         id: String,
+        /// The settings to change, in the shape `get_item` gives `zone_settings`.
         settings: Box<ZoneSettings>,
+        /// Change a locked zone. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },

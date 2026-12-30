@@ -289,16 +289,19 @@
               "type": "string"
             },
             "id": {
+              "description": "The zone's UUID.",
               "type": "string"
             },
             "include_locked": {
+              "description": "Change a locked zone. Default false.",
               "type": [
                 "boolean",
                 "null"
               ]
             },
             "settings": {
-              "$ref": "#/$defs/ZoneSettings"
+              "$ref": "#/$defs/ZoneSettings",
+              "description": "The settings to change, in the shape `get_item` gives `zone_settings`."
             }
           },
           "required": [
@@ -2271,6 +2274,7 @@
       "description": "A zone's settings, as `get_item` gives them and `set_zone_settings` takes them: what KiCad's three zone dialogs edit. `get_item` gives those of the zone's kind: every zone's `layers` to `hatch_pitch_mm`, a filled zone's `corner_smoothing` to `hatch_smoothing_amount`, a copper zone's `net` to `hatch_offsets`, and a rule area's `keep_out` and `placement`. In a command, a setting left out stays as it is.",
       "properties": {
         "clearance_mm": {
+          "description": "The fill's clearance from other copper, 0 to 100.",
           "format": "double",
           "type": [
             "number",
@@ -2293,7 +2297,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "How the outline's corners are smoothed in the fill."
         },
         "fill_mode": {
           "anyOf": [
@@ -2303,9 +2308,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Solid, or a hatch pattern."
         },
         "hatch_gap_mm": {
+          "description": "The gap between a hatch pattern's lines; at least `min_width_mm`.",
           "format": "double",
           "type": [
             "number",
@@ -2331,6 +2338,7 @@
           ]
         },
         "hatch_pitch_mm": {
+          "description": "The spacing of the outline's hatch marks, 0.1 to 2.",
           "format": "double",
           "type": [
             "number",
@@ -2338,6 +2346,7 @@
           ]
         },
         "hatch_smoothing_amount": {
+          "description": "How far the hatch corners are smoothed, 0 to 1.",
           "format": "double",
           "type": [
             "number",
@@ -2353,6 +2362,7 @@
           ]
         },
         "hatch_width_mm": {
+          "description": "The width of a hatch pattern's lines; at least `min_width_mm`.",
           "format": "double",
           "type": [
             "number",
@@ -2367,7 +2377,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Which unconnected islands of the fill are removed."
         },
         "keep_out": {
           "anyOf": [
@@ -2377,9 +2388,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "What a rule area keeps out."
         },
         "layers": {
+          "description": "The layers the zone is on: copper for a copper zone, others for a non-copper zone, any for a rule area.",
           "items": {
             "type": "string"
           },
@@ -2389,12 +2402,14 @@
           ]
         },
         "locked": {
+          "description": "Whether the zone is locked.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "min_island_area_mm2": {
+          "description": "The area under which `below_area_limit` removes an island.",
           "format": "double",
           "type": [
             "number",
@@ -2402,6 +2417,7 @@
           ]
         },
         "min_width_mm": {
+          "description": "The narrowest copper or shape the fill keeps; at least 0.025 on a copper zone.",
           "format": "double",
           "type": [
             "number",
@@ -2409,6 +2425,7 @@
           ]
         },
         "name": {
+          "description": "The zone's name, taken as given.",
           "type": [
             "string",
             "null"
@@ -2429,7 +2446,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "How the outline is drawn."
         },
         "pad_connection": {
           "anyOf": [
@@ -2439,7 +2457,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "How the fill connects to the pads of its net."
         },
         "placement": {
           "anyOf": [
@@ -2449,9 +2468,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "What a rule area places in itself."
         },
         "spoke_width_mm": {
+          "description": "The width of a thermal relief's spokes; at least `min_width_mm`.",
           "format": "double",
           "type": [
             "number",
@@ -2459,6 +2480,7 @@
           ]
         },
         "thermal_gap_mm": {
+          "description": "The gap a thermal relief leaves around a pad.",
           "format": "double",
           "type": [
             "number",

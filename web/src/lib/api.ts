@@ -269,8 +269,17 @@ export type BatchStep = {
   padstack: PadStack;
 } | {
   command: "set_zone_settings";
+  /**
+   * The zone's UUID.
+   */
   id: string;
+  /**
+   * Change a locked zone. Default false.
+   */
   include_locked?: boolean | null;
+  /**
+   * The settings to change, in the shape `get_item` gives `zone_settings`.
+   */
   settings: ZoneSettings;
 } | {
   command: "move_items";
@@ -5504,13 +5513,25 @@ export type ZonePlacementSource = "sheet_name" | "component_class" | "group" | "
  * A zone's settings, as `get_item` gives them and `set_zone_settings` takes them: what KiCad's three zone dialogs edit. `get_item` gives those of the zone's kind: every zone's `layers` to `hatch_pitch_mm`, a filled zone's `corner_smoothing` to `hatch_smoothing_amount`, a copper zone's `net` to `hatch_offsets`, and a rule area's `keep_out` and `placement`. In a command, a setting left out stays as it is.
  */
 export type ZoneSettings = {
+  /**
+   * The fill's clearance from other copper, 0 to 100.
+   */
   clearance_mm?: number | null;
   /**
    * The chamfer's distance or the fillet's radius.
    */
   corner_radius_mm?: number | null;
+  /**
+   * How the outline's corners are smoothed in the fill.
+   */
   corner_smoothing?: ZoneCornerSmoothing | null;
+  /**
+   * Solid, or a hatch pattern.
+   */
   fill_mode?: ZoneFill | null;
+  /**
+   * The gap between a hatch pattern's lines; at least `min_width_mm`.
+   */
   hatch_gap_mm?: number | null;
   /**
    * The hatch's offset on each layer that has one. Given, it replaces them all.
@@ -5520,27 +5541,72 @@ export type ZoneSettings = {
    * The hatch's angle, which a `frame` doesn't turn.
    */
   hatch_orientation_deg?: number | null;
+  /**
+   * The spacing of the outline's hatch marks, 0.1 to 2.
+   */
   hatch_pitch_mm?: number | null;
+  /**
+   * How far the hatch corners are smoothed, 0 to 1.
+   */
   hatch_smoothing_amount?: number | null;
   /**
    * The hatch corners' smoothing effort, 0 to 3.
    */
   hatch_smoothing_level?: number | null;
+  /**
+   * The width of a hatch pattern's lines; at least `min_width_mm`.
+   */
   hatch_width_mm?: number | null;
+  /**
+   * Which unconnected islands of the fill are removed.
+   */
   island_removal?: ZoneIslandRemoval | null;
+  /**
+   * What a rule area keeps out.
+   */
   keep_out?: ZoneKeepOut | null;
+  /**
+   * The layers the zone is on: copper for a copper zone, others for a non-copper zone, any for a rule area.
+   */
   layers?: string[] | null;
+  /**
+   * Whether the zone is locked.
+   */
   locked?: boolean | null;
+  /**
+   * The area under which `below_area_limit` removes an island.
+   */
   min_island_area_mm2?: number | null;
+  /**
+   * The narrowest copper or shape the fill keeps; at least 0.025 on a copper zone.
+   */
   min_width_mm?: number | null;
+  /**
+   * The zone's name, taken as given.
+   */
   name?: string | null;
   /**
    * Empty for no net.
    */
   net?: string | null;
+  /**
+   * How the outline is drawn.
+   */
   outline_display?: ZoneOutlineDisplay | null;
+  /**
+   * How the fill connects to the pads of its net.
+   */
   pad_connection?: ZonePadConnection | null;
+  /**
+   * What a rule area places in itself.
+   */
   placement?: ZonePlacement | null;
+  /**
+   * The width of a thermal relief's spokes; at least `min_width_mm`.
+   */
   spoke_width_mm?: number | null;
+  /**
+   * The gap a thermal relief leaves around a pad.
+   */
   thermal_gap_mm?: number | null;
 };

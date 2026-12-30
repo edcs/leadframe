@@ -490,57 +490,77 @@ pub struct PadStack {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneSettings {
+    /// The layers the zone is on: copper for a copper zone, others for a non-copper zone,
+    /// any for a rule area.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<Vec<String>>,
+    /// The zone's name, taken as given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Whether the zone is locked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
+    /// How the outline is drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline_display: Option<ZoneOutlineDisplay>,
+    /// The spacing of the outline's hatch marks, 0.1 to 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hatch_pitch_mm: Option<f64>,
+    /// How the outline's corners are smoothed in the fill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_smoothing: Option<ZoneCornerSmoothing>,
     /// The chamfer's distance or the fillet's radius.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_radius_mm: Option<f64>,
+    /// The narrowest copper or shape the fill keeps; at least 0.025 on a copper zone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_width_mm: Option<f64>,
+    /// Solid, or a hatch pattern.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_mode: Option<ZoneFill>,
     /// The hatch's angle, which a `frame` doesn't turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hatch_orientation_deg: Option<f64>,
+    /// The width of a hatch pattern's lines; at least `min_width_mm`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hatch_width_mm: Option<f64>,
+    /// The gap between a hatch pattern's lines; at least `min_width_mm`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hatch_gap_mm: Option<f64>,
     /// The hatch corners' smoothing effort, 0 to 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hatch_smoothing_level: Option<i32>,
+    /// How far the hatch corners are smoothed, 0 to 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hatch_smoothing_amount: Option<f64>,
     /// Empty for no net.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net: Option<String>,
+    /// The fill's clearance from other copper, 0 to 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearance_mm: Option<f64>,
+    /// How the fill connects to the pads of its net.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad_connection: Option<ZonePadConnection>,
+    /// The gap a thermal relief leaves around a pad.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal_gap_mm: Option<f64>,
+    /// The width of a thermal relief's spokes; at least `min_width_mm`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spoke_width_mm: Option<f64>,
+    /// Which unconnected islands of the fill are removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_removal: Option<ZoneIslandRemoval>,
+    /// The area under which `below_area_limit` removes an island.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_island_area_mm2: Option<f64>,
     /// The hatch's offset on each layer that has one. Given, it replaces them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hatch_offsets: Option<Vec<ZoneHatchOffset>>,
+    /// What a rule area keeps out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_out: Option<ZoneKeepOut>,
+    /// What a rule area places in itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<ZonePlacement>,
 }

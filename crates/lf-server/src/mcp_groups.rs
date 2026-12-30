@@ -25,10 +25,10 @@ pub struct ToolGroup {
 pub const GROUPS: &[ToolGroup] = &[
     ToolGroup {
         name: "transform_items",
-        description: "Move, turn, flip or mirror items. All take `ids`. \
+        description: "All take `ids`. \
             `action`: `move_items` (`dx`, `dy`), \
             `move_items_to` (`x`, `y`: where the centre goes), `rotate_items` (`angle`, degrees \
-            counter-clockwise), `flip_items` (`direction`, optional) or `mirror_items` \
+            ccw), `flip_items` (`direction`, optional) or `mirror_items` \
             (`direction`; skips footprints). The last three take `about` (\"centre\", \
             \"anchor\" or {x, y}) and `grid` (snaps the centre). Locked items need \
             `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, \
@@ -60,7 +60,7 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "duplicate_items",
-        description: "Duplicate items. `action`: `duplicate_items`, with `ids` \
+        description: "`action`: `duplicate_items`, with `ids` \
             (a pad stands for its footprint) and `dx`, `dy` (mm, default 0) to move the copies. \
             Copies get new UUIDs, keep references and join the original's group; `added` lists \
             them. Locked items need `include_locked`. Errors: \
@@ -70,7 +70,7 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "group_items",
-        description: "Group or ungroup items. `action`: `group_items` (`ids`, \
+        description: "`action`: `group_items` (`ids`, \
             `name`; a grouped item stands for its top group; gives `group`) or \
             `ungroup` (`ids`: groups, by UUID or name; a locked one needs `include_locked`). \
             Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
@@ -89,13 +89,14 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "board_tools",
-        description: "`action`: `edit_tracks_and_vias`, `edit_text_and_graphics` (`filter`; `set`: \
-            values, \"net_class\" or \"layer_defaults\"); `cleanup_tracks_and_vias` \
-            (delete_*, merge_segments, `dry_run`; refuses stale fills); `remove_unused_pads` (`mode`); \
+        description: "`action`: `edit_tracks_and_vias`, `edit_text_and_graphics` (`filter`, `set`: \
+            values, \"net_class\", \"layer_defaults\"); `cleanup_tracks_and_vias` \
+            (delete_*, merge_segments, `dry_run`; no stale fills); `remove_unused_pads` (`mode`); \
             `change_track_width`, `change_track_layer` (`ids`, `direction`); `rename_net` \
-            (`net`, `name`), `delete_net` (`net`); `set_padstack` (`id`, `padstack`), \
-            `set_zone_settings` (`id`, `settings`). Locked: renames take, cleanup keeps, deletes \
-            and edits of one item refuse, others skip unless `include_locked`.",
+            (`net`, `name`), `delete_net` (`net`); `set_padstack`, `set_zone_settings` \
+            (`id`; `padstack`, `settings`). Locked: renames take, cleanup keeps, deletes\
+            /one-item edits refuse, others skip unless `include_locked`. Errors: \
+            `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
         actions: &[
             "edit_tracks_and_vias",
             "edit_text_and_graphics",
