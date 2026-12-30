@@ -157,7 +157,11 @@ export class BoardSetupSession {
 
   /** Reads what a page's panel shows, the first time it is wanted. */
   async load(page: string): Promise<void> {
+    const unread = !get(this.state).pages.physical_stackup;
     await Promise.all(readsOf(page).map((name) => this.read(name)));
+    // The layers may have been changed before the stackup was read.
+    const layers = get(this.state).pages.board_editor_layers;
+    if (unread && layers) this.followLayers(layers.original, layers.fields);
   }
 
   private read(page: string): Promise<void> {
@@ -203,7 +207,7 @@ export class BoardSetupSession {
     if (page === 'board_editor_layers' && before) this.followLayers(before.fields, fields);
   }
 
-  /** The stackup after a change to the layers. A new copper count spreads the board's
+  /** The stackup after a change to the layers. A layer turned on gets its row. A new copper count spreads the board's
    * thickness over the dielectric layers again, from what the rows hold, at once
    * (`onCopperLayersSelCount`). The rows are compared with what the server will make of the
    * board's own stackup, so OK sends what differs from that. */
@@ -214,15 +218,22 @@ export class BoardSetupSession {
     const next = enabledLayers(after);
     const respread = before.copper_layers !== after.copper_layers;
     const asRead = after.copper_layers === layers.original.copper_layers;
-    if (same(old, next) || (!respread && asRead)) return;
+    if (same(old, next)) return;
     for (const row of stackup.fields.layers as Row[]) this.stackupRows.set(row.layer, row);
+    const rebuilt = this.store.viewer.stackup_for_layers(
+      JSON.stringify(enabledLayers(layers.original)),
+      JSON.stringify(next),
+      '[]',
+    );
+    // With the board's count the server leaves the stored stackup alone, so a row the page
+    // was read with stays as read, and only a layer turned on brings a new one.
+    const read = new Map((stackup.read.layers as Row[]).map((r) => [r.layer, r]));
     const baseline = asRead
-      ? stackup.read
-      : this.store.viewer.stackup_for_layers(
-          JSON.stringify(enabledLayers(layers.original)),
-          JSON.stringify(next),
-          '[]',
-        );
+      ? {
+          ...stackup.read,
+          layers: (rebuilt.layers as Row[]).map((r) => read.get(r.layer) ?? r),
+        }
+      : rebuilt;
     const spread = respread
       ? this.store.viewer.stackup_for_layers(
           JSON.stringify(old),

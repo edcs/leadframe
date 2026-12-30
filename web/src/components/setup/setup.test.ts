@@ -234,6 +234,33 @@ describe('Board Setup', () => {
     ]);
   });
 
+  it.each(['before', 'after'])(
+    'a_technical_layer_turned_on_%s_the_stackup_is_read_gets_its_row',
+    async (when) => {
+      const paste = { layer: 'F.Paste', type: 'Top Solder Paste' };
+      await session.show(when === 'before' ? 'board_editor_layers' : 'physical_stackup');
+      const read = fields('board_editor_layers');
+      // What the replica makes of the layers: the paste layer's row above the rest.
+      viewer.stackupFor = (_old, next) => ({
+        layers: [
+          ...(next.includes('F.Paste') ? [paste] : []),
+          { layer: 'Dielectric 1', type: 'Core', thickness: 1.4, sublayers: [] },
+        ],
+      });
+      session.change('board_editor_layers', {
+        ...read,
+        layers: [...read.layers, { layer: 'F.Paste', enabled: true }],
+      });
+      await session.show('physical_stackup');
+      const rows = fields('physical_stackup').layers as any[];
+      expect(rows.map((r) => r.layer)).toEqual(['F.Paste', 'Dielectric 1']);
+      // The other rows stay as they were read.
+      expect(rows[1].thickness).toBe(1.51);
+      await session.ok();
+      expect((batches()[0].commands as any[]).map((c) => c.page)).toEqual(['board_editor_layers']);
+    },
+  );
+
   it('a_grid_the_page_did_not_have_is_sent_whole', () => {
     expect(changedFields({}, { layers: [{ layer: 'F.Cu', name: 'top' }] })).toEqual({
       layers: [{ layer: 'F.Cu', name: 'top' }],
