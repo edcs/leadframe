@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (collectAtPoint, FilterCollectorForHierarchy, CollectMultiple for a box, GuessSelectionCandidates, hitTestDistance), pcbnew/pcb_group.cpp (getClosestGroup, getNestedGroup), and the GetCoverageArea overrides: pcbnew/board_item.cpp, pcbnew/footprint.cpp (GetCoverageArea, CoverageRatio), pcbnew/pad.cpp, pcbnew/pcb_shape.cpp, pcbnew/pcb_text.cpp, pcbnew/pcb_textbox.cpp, pcbnew/pcb_track.cpp, pcbnew/zone.cpp, pcbnew/pcb_group.cpp, pcbnew/pcb_drill_map.cpp @ 97647cd
-// Deliberate differences: no group is ever entered, and nothing is filtered by the selection filter or locks, as KiCad's filter as it starts lets every item through. `pruneObscuredSelectionCandidates` is left out, as KiCad's default visibility ratio of 1 leaves it out. Table cells aren't separate items, so a table is measured on its box. Distances and areas are taken on `crate::hit`'s shapes: a text is its box (grown by the margin for its area) rather than its glyphs, a pad's area is its largest layer's, a shape's area adds its pieces without removing their overlaps, a drill map's is a square per mark plus its outline strokes, overlaps counted twice, and a stroke's is its length times its width plus its round ends. A footprint's coverage ratio is sampled on a 48 by 48 grid over its hull rather than computed by polygon booleans: the index keeps each footprint's samples, those its pads cover and its texts' shapes, so a click only adds the texts (grown by its margin) and the other hits; and the count stops once it passes the 0.70 KiCad compares it with. `FilterCollectorForFootprints` isn't ported: it acts only on a footprint whose own layer is hidden, which the hit test already leaves out, or outside the high-contrast layers, which goes unfiltered here (its direct-hit rule applies only to such footprints too). The groups each hit was promoted to remember the hit the narrowing picks among their hits (`Candidates::promoted`), which KiCad doesn't need: a drag moves the whole group, as in KiCad, but turning a selected group turns the footprint under the click. Where the narrowing leaves a group more than one hit, it remembers the one with the smallest coverage area, where KiCad would ask with a menu. Markers don't exist here. A box selection has no lasso, filters on the board layers shown and not on high contrast or the footprint, value and reference switches, and takes a via stitching area's vias one by one, not the area. The active-layer preference takes a plated pad's or via's layers less those it has no copper on, as hit testing does (`crate::hit`), where KiCad's `IsOnLayer` takes its whole span.
+// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (collectAtPoint, itemPassesFilter's locked items, FilterCollectorForHierarchy, CollectMultiple for a box, GuessSelectionCandidates, hitTestDistance), pcbnew/pcb_group.cpp (getClosestGroup, getNestedGroup), and the GetCoverageArea overrides: pcbnew/board_item.cpp, pcbnew/footprint.cpp (GetCoverageArea, CoverageRatio), pcbnew/pad.cpp, pcbnew/pcb_shape.cpp, pcbnew/pcb_text.cpp, pcbnew/pcb_textbox.cpp, pcbnew/pcb_track.cpp, pcbnew/zone.cpp, pcbnew/pcb_group.cpp, pcbnew/pcb_drill_map.cpp @ 97647cd
+// Deliberate differences: no group is ever entered, and the selection filter is KiCad's as it starts, which only leaves out locked items, and it can't be changed. `pruneObscuredSelectionCandidates` is left out, as KiCad's default visibility ratio of 1 leaves it out. Table cells aren't separate items, so a table is measured on its box. Distances and areas are taken on `crate::hit`'s shapes: a text is its box (grown by the margin for its area) rather than its glyphs, a pad's area is its largest layer's, a shape's area adds its pieces without removing their overlaps, a drill map's is a square per mark plus its outline strokes, overlaps counted twice, and a stroke's is its length times its width plus its round ends. A footprint's coverage ratio is sampled on a 48 by 48 grid over its hull rather than computed by polygon booleans: the index keeps each footprint's samples, those its pads cover and its texts' shapes, so a click only adds the texts (grown by its margin) and the other hits; and the count stops once it passes the 0.70 KiCad compares it with. `FilterCollectorForFootprints` isn't ported: it acts only on a footprint whose own layer is hidden, which the hit test already leaves out, or outside the high-contrast layers, which goes unfiltered here (its direct-hit rule applies only to such footprints too). The groups each hit was promoted to remember the hit the narrowing picks among their hits (`Candidates::promoted`), which KiCad doesn't need: a drag moves the whole group, as in KiCad, but turning a selected group turns the footprint under the click. Where the narrowing leaves a group more than one hit, it remembers the one with the smallest coverage area, where KiCad would ask with a menu. Markers don't exist here. A box selection has no lasso, filters on the board layers shown and not on high contrast or the footprint, value and reference switches, and takes a via stitching area's vias one by one, not the area. The active-layer preference takes a plated pad's or via's layers less those it has no copper on, as hit testing does (`crate::hit`), where KiCad's `IsOnLayer` takes its whole span.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a click or a box selects. The hit test gives every item under the point; the selection tool
@@ -78,9 +78,9 @@ impl Inspector {
                 b[0] >= area[0] && b[1] >= area[1] && b[2] <= area[2] && b[3] <= area[3]
             });
             if holds
-                && let Some(member) = members
-                    .iter()
-                    .find(|m| self.selectable(board, m, visible, 0))
+                && let Some(member) = members.iter().find(|m| {
+                    self.selectable(board, m, visible, 0) && self.passes_lock_filter(board, m, true)
+                })
             {
                 items.push(*member);
             }
@@ -98,6 +98,7 @@ impl Inspector {
             }
             if grouped.contains(&id)
                 || !self.selectable(board, &id, visible, 0)
+                || !self.passes_lock_filter(board, &id, true)
                 || !self.hit_box(board, &id, &area, contained)
             {
                 continue;
@@ -174,6 +175,7 @@ impl Inspector {
         opts: &SelectOptions,
     ) -> Candidates {
         let mut items = self.hit_test(board, at, &opts.hit);
+        items.retain(|id| self.passes_lock_filter(board, id, false));
         let stands_for = self.filter_collector_for_hierarchy(board, &mut items);
         // Each group stands for the hit the narrowing picks among those it was promoted
         // from, so a drag or a turn acts on what the click landed on, not on the first hit
@@ -204,6 +206,32 @@ impl Inspector {
             items,
             more,
             promoted,
+        }
+    }
+
+    /// `itemPassesFilter` with KiCad's filter as it starts, which leaves out locked items: one
+    /// locked itself or by a group, or a child of a locked footprint. A click, but not a box
+    /// (`multi`), still takes a pad.
+    pub fn passes_lock_filter(&self, board: &Board, id: &ItemId, multi: bool) -> bool {
+        if !multi && matches!(board.item(id), Some(BoardItem::Pad(_))) {
+            return true;
+        }
+        !self.is_locked(board, id) && !self.owner(id).is_some_and(|fp| self.is_locked(board, fp))
+    }
+
+    /// `BOARD_ITEM::IsLocked`: the item's own lock, or a group's or generator's that holds it
+    /// at any depth.
+    fn is_locked(&self, board: &Board, id: &ItemId) -> bool {
+        let mut at = *id;
+        let mut seen = BTreeSet::new();
+        loop {
+            if board.item(&at).and_then(BoardItem::own_lock) == Some(true) {
+                return true;
+            }
+            match self.group_of(&at) {
+                Some(up) if seen.insert(at) => at = *up,
+                _ => return false,
+            }
         }
     }
 

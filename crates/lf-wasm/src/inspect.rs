@@ -737,12 +737,13 @@ pub fn select_connection(replica: &Replica, px: f64, py: f64) -> Result<Value, S
     let board = replica.board();
     let at = board_point(replica, px, py)?;
     let opts = hit_options(replica, hit_tolerance(replica));
-    let under: Vec<ItemId> = replica
-        .scene()
-        .inspector(board)
+    // KiCad picks it as a click would, so a locked item isn't picked.
+    let inspector = replica.scene().inspector(board);
+    let under: Vec<ItemId> = inspector
         .hits(board, at, &opts)
         .into_iter()
         .map(|hit| hit.id)
+        .filter(|id| inspector.passes_lock_filter(board, id, false))
         .collect();
     let got = lf_connectivity::select_connection(board, replica.connectivity(), &under);
     Ok(connection(replica, &got))

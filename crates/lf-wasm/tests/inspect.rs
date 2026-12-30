@@ -216,3 +216,82 @@ fn a_zone_hit_away_from_its_outline_is_marked_as_fill() {
         });
     assert_eq!(inside, Some(true));
 }
+
+/// The demo board with the footprints of these references locked.
+fn locked(references: &[&str]) -> Replica {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
+    let plain = loaded();
+    let mut text = std::fs::read_to_string(path).unwrap();
+    for reference in references {
+        let uuid = format!("(uuid \"{}\")", footprint(&plain, reference).0);
+        assert!(text.contains(&uuid));
+        text = text.replacen(&uuid, &format!("(locked yes)\n\t\t{uuid}"), 1);
+    }
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 3, "{}", "{}", "").unwrap();
+    replica
+}
+
+/// What a click at a board point selects or offers.
+fn clicked(replica: &Replica, x: f64, y: f64) -> Vec<String> {
+    let p = replica.to_screen(x, y).unwrap();
+    inspect::selection_candidates(replica, p[0], p[1]).unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_box_leaves_a_locked_footprint_and_its_pads() {
+    let replica = locked(&["U1"]);
+    let (u1, a) = footprint(&replica, "U1");
+    let (u2, b) = footprint(&replica, "U2");
+    let both = [
+        a[0].min(b[0]) - 1.0,
+        a[1].min(b[1]) - 1.0,
+        a[2].max(b[2]) + 1.0,
+        a[3].max(b[3]) + 1.0,
+    ];
+    let pads = found(
+        &replica,
+        r#"{"kinds":["pad"],"footprint":"U1","limit":100}"#,
+    );
+    for crossing in [false, true] {
+        assert!(boxed(&loaded(), both, crossing).contains(&u1));
+        let got = boxed(&replica, both, crossing);
+        assert!(got.contains(&u2) && !got.contains(&u1), "{got:?}");
+        // A box over one of its pads takes neither the pad nor the footprint.
+        for pad in &pads {
+            let at = |k: &str| pad["bbox_mm"][k].as_f64().unwrap();
+            let around = [at("x_min"), at("y_min"), at("x_max"), at("y_max")];
+            let got = boxed(&replica, around, crossing);
+            assert!(!got.contains(&u1), "{got:?}");
+            assert!(
+                !pads
+                    .iter()
+                    .any(|p| got.iter().any(|g| p["id"] == g.as_str()))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_click_leaves_a_locked_footprint_but_takes_its_pad() {
+    let (plain, replica) = (loaded(), locked(&["U1"]));
+    let (u1, b) = footprint(&plain, "U1");
+    let (x, y) = (1..40)
+        .flat_map(|i| (1..40).map(move |j| (f64::from(i) / 40.0, f64::from(j) / 40.0)))
+        .map(|(u, v)| (b[0] + (b[2] - b[0]) * u, b[1] + (b[3] - b[1]) * v))
+        .find(|(x, y)| clicked(&plain, *x, *y) == [u1.clone()])
+        .expect("a click somewhere takes U1 alone");
+    assert!(!clicked(&replica, x, y).contains(&u1));
+
+    let pad = found(&plain, r#"{"kinds":["pad"],"footprint":"U1","limit":1}"#).remove(0);
+    let at = &pad["position_mm"];
+    let (x, y) = (at["x"].as_f64().unwrap(), at["y"].as_f64().unwrap());
+    let id = pad["id"].as_str().unwrap().to_string();
+    assert!(clicked(&replica, x, y).contains(&id));
+}
