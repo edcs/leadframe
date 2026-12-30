@@ -909,3 +909,37 @@ fn a_large_footprints_field_that_reads_a_pad_follows_the_pad() {
     inspector.update(&board, &flashing, &[pad]);
     check(&inspector, &board, "the pad's pin function changed");
 }
+
+/// An update can name an item more than once: the IDs that changed while the index was still
+/// building pile up, so a track edited, put back and edited again is named three times. A
+/// removed item named twice leaves the visit order once, and takes no neighbour with it:
+/// neither the item after it, nor, when it was the last, an index past the end.
+#[test]
+fn an_item_removed_and_named_twice_leaves_the_order_once() {
+    let q = Query {
+        limit: Some(10_000),
+        ..Query::default()
+    };
+    let frame = |board: &Board| Frame::default().resolve(board);
+    // The last track, then one in the middle.
+    for gone in [3, 2] {
+        let mut board = empty_board();
+        for n in 1..=3 {
+            let y = f64::from(n) * 5.0;
+            add_track(&mut board, n, pt(0.0, y), pt(10.0, y), None);
+        }
+        let mut inspector = Inspector::new(&board, NetSettings::default());
+        board.remove_item(&id(gone));
+        inspector.update(
+            &board,
+            &lf_board::Flashing::default(),
+            &[id(gone), id(gone)],
+        );
+        let fresh = Inspector::new(&board, NetSettings::default());
+        assert_eq!(
+            inspector.find(&board, &q, &frame(&board)).unwrap(),
+            fresh.find(&board, &q, &frame(&board)).unwrap(),
+            "track {gone} named twice"
+        );
+    }
+}

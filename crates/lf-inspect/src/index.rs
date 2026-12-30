@@ -774,15 +774,23 @@ impl Inspector {
     /// part of `children` after a new item. False when there is no room between two ranks,
     /// and the order must be worked out again.
     fn follow_order(&mut self, board: &Board, ids: &[ItemId], gone: &[ItemId]) -> bool {
+        // Each once: `ids` may name an item more than once (the changes made while the index
+        // was building pile up), and a footprint's child may be in both lists.
+        let mut seen = FxHashSet::default();
         let leaving: Vec<ItemId> = ids
             .iter()
             .chain(gone)
-            .filter(|id| board.item(id).is_none() && self.rank.contains_key(*id))
+            .filter(|id| {
+                board.item(id).is_none() && self.rank.contains_key(*id) && seen.insert(**id)
+            })
             .copied()
             .collect();
         if leaving.len() <= FEW {
             for id in &leaving {
                 let at = self.place_of(id);
+                if self.visit.get(at) != Some(id) {
+                    return false;
+                }
                 self.visit.remove(at);
             }
         } else {

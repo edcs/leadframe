@@ -14,7 +14,8 @@ use lf_render::{Camera, ColorTheme, LayerMask, RenderLayer, Renderer, Scene};
 
 /// The one 64-pixel renderer the frame tests share, each holding it while it draws, with the
 /// theme it was made with. A device per test, made and dropped on parallel test threads,
-/// crashed Mesa's lavapipe on CI now and then (SIGSEGV). Without an adapter it says so and
+/// crashed the Vulkan loader on CI now and then (SIGSEGV), so a test that draws with another
+/// renderer holds this one's turn too. Without an adapter it says so and
 /// returns `None`, unless `LEADFRAME_REQUIRE_RENDER` is set (as on CI).
 fn renderer(what: &str) -> Option<MutexGuard<'static, Renderer>> {
     static SHARED: OnceLock<Result<(Mutex<Renderer>, ColorTheme), String>> = OnceLock::new();
@@ -1130,6 +1131,12 @@ fn every_item_type_draws() {
         if *gpu == Some(false) {
             return None;
         }
+        // The offscreen module's renderer is a second device. Made or used while a frame test
+        // draws on the shared one, it crashed the Vulkan loader on CI (SIGSEGV): a new
+        // instance's `vkEnumeratePhysicalDevices` unloads drivers while the other thread's
+        // `vkSetDebugUtilsObjectNameEXT` walks the loader's lists. Holding the shared one's
+        // turn keeps every draw in this binary to one thread at a time.
+        let _turn = renderer("selected checks");
         // Fitted to the selection: a group may lie off the board.
         let view = View {
             focus: selected.iter().copied().collect(),

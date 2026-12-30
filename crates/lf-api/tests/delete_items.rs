@@ -618,6 +618,65 @@ fn an_empty_tuning_pattern_goes_on_the_next_commit() {
     assert!(!exists(&ws, id));
 }
 
+/// The same pattern, with the edit, its undo and its redo all made while the query index is
+/// still being built. The index catches up on the IDs those three named, which name the
+/// pattern three times, and the pattern, last in the visit order, is off the board: it leaves
+/// the order once.
+#[test]
+fn an_empty_tuning_pattern_dropped_while_the_index_builds_leaves_it_once() {
+    let dir = scratch("an_empty_tuning_pattern_dropped_while_the_index_builds");
+    let path = dir.join(format!("{DEMO}.kicad_pcb"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let pattern = "\t(generated\n\t\t(uuid \"abababab-0000-4000-8000-0000000000aa\")\n\
+                   \t\t(type tuning_pattern)\n\t\t(name \"Tuning Pattern\")\n\
+                   \t\t(layer \"F.Cu\")\n\t\t(members \"abababab-0000-4000-8000-0000000000bb\")\n\t)\n";
+    let at = text.find("\t(segment").unwrap();
+    std::fs::write(&path, format!("{}{pattern}{}", &text[..at], &text[at..])).unwrap();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let mut doc = lf_api::Document::open_with_index_hook(
+        &path,
+        format!("{DEMO}.kicad_pcb"),
+        Box::new(move || {
+            let _ = held.recv();
+        }),
+    )
+    .unwrap();
+    let agent = || Origin::Agent {
+        client: "test".into(),
+    };
+    let id = key("abababab-0000-4000-8000-0000000000aa");
+    let track = doc
+        .board
+        .children
+        .iter()
+        .find_map(|c| match c {
+            BoardChild::Item(k) if matches!(doc.board.item(k), Some(BoardItem::Track(_))) => {
+                Some(k.to_string())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let edit = json!({"command": "set_properties", "ids": [track], "properties": {"Width": 0.3}});
+    doc.execute(Envelope::new(command(edit)), agent()).unwrap();
+    doc.execute(Envelope::new(Command::Undo), agent()).unwrap();
+    doc.execute(Envelope::new(Command::Redo), agent()).unwrap();
+    assert!(doc.board.item(&id).is_none());
+    assert!(!doc.query_index_ready());
+    release.send(()).unwrap();
+
+    let q = lf_inspect::Query {
+        limit: Some(10_000),
+        ..lf_inspect::Query::default()
+    };
+    let frame = lf_inspect::frame::Frame::default().resolve(&doc.board);
+    let ids = |found: lf_inspect::Found| -> Vec<String> {
+        found.items.into_iter().map(|i| i.id).collect()
+    };
+    let caught_up = ids(doc.inspector().find(&doc.board, &q, &frame).unwrap());
+    let fresh = lf_inspect::Inspector::new(&doc.board, Default::default());
+    assert_eq!(caught_up, ids(fresh.find(&doc.board, &q, &frame).unwrap()));
+}
+
 #[test]
 fn locked_needs_include_locked() {
     let mut ws = opened("locked_needs_include_locked");
