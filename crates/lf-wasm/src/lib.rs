@@ -340,6 +340,15 @@ impl Viewer {
             .and_then(|v| to_js(&v))
     }
 
+    /// The `PropertyList` the server's `describe_properties` gives for an item: each
+    /// property's type, choices, and whether it shows and can be written. Throws for an unknown
+    /// item or an invalid frame.
+    pub fn describe_properties(&self, id: &str, frame_json: &str) -> Result<JsValue, JsValue> {
+        inspect::describe_properties(&self.replica, id, frame_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
     /// The server's `find_items`: `query_json` is its filters (`kinds`, `layers`, `nets`,
     /// `footprint`, `text`, `area`, `limit`); the result is `{revision, frame, items,
     /// truncated}`. Throws for a query that can't run.

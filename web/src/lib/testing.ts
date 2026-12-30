@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Stand-ins for the tests: a viewer that records what it is asked, and a link to the server
 // that records what it is sent.
-import type { FoundItem, FoundItems, Frame, ItemDetail, NetInfo, NetList, UnconnectedItem } from './api';
+import type { FoundItem, FoundItems, Frame, ItemDetail, NetInfo, NetList, UnconnectedItem, PropertyInfo, PropertyList } from './api';
 import type { HitSummary } from './selection';
 import type { StorageLike } from './view';
 import type { SocketLike } from './ws';
@@ -95,6 +95,11 @@ export class FakeViewer {
     if (this.rawHits) return this.rawHits;
     const c = this.selection_candidates(x, y);
     return [...c.items, ...c.more];
+  }
+  /** What `describe_properties` lists for an item; none by default. */
+  described: Record<string, PropertyInfo[]> = {};
+  describe_properties(id: string): PropertyList {
+    return { kind: this.others[id]?.kind ?? 'footprint', properties: this.described[id] ?? [] };
   }
   describe(id: string, frame: string): ItemDetail & { net?: string | null } {
     const detail = this.item(id, frame);

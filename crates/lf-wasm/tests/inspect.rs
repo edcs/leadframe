@@ -295,3 +295,33 @@ fn a_click_leaves_a_locked_footprint_but_takes_its_pad() {
     let id = pad["id"].as_str().unwrap().to_string();
     assert!(clicked(&replica, x, y).contains(&id));
 }
+
+#[test]
+fn the_replica_describes_an_item_as_the_command_does() {
+    let replica = loaded();
+    let board = replica.board();
+    let mut seen = std::collections::BTreeSet::new();
+    for (id, item) in board.items() {
+        let kind = lf_inspect::kind_name(item);
+        if !seen.insert(kind) {
+            continue;
+        }
+        let got = inspect::describe_properties(&replica, &id.to_string(), "").unwrap();
+        let listed =
+            lf_api::describe::describe_properties(board, lf_api::describe::Target::Item(id, item))
+                .unwrap();
+        assert_eq!(got, serde_json::to_value(&listed).unwrap(), "{kind}");
+    }
+    for kind in [
+        "footprint",
+        "pad",
+        "track",
+        "zone",
+        "shape",
+        "text",
+        "field",
+    ] {
+        assert!(seen.contains(kind), "no {kind} among {seen:?}");
+    }
+    assert!(inspect::describe_properties(&replica, "no such item", "").is_err());
+}

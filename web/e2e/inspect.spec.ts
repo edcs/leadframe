@@ -136,8 +136,8 @@ test('select_track_shows_width_and_net', async ({ page, served }) => {
 
   expect(await selected(page)).toBe(track.id);
   await expect(properties(page).getByRole('heading', { level: 3 })).toHaveText(`Track ${track.net}`);
-  await expect(row(page, 'Net')).toHaveText(track.net);
-  await expect(row(page, 'Width')).toHaveText(`${track.width} mm`);
+  await expect(row(page, 'Net').getByRole('combobox')).toHaveValue(track.net);
+  await expect(row(page, 'Width').getByRole('textbox')).toHaveValue(`${track.width} mm`);
   await expect(row(page, 'Segment Length')).toHaveText(`${Number(track.length.toFixed(4))} mm`);
   // No pick list: KiCad selects a lone track outright.
   await expect(page.getByRole('menu')).toHaveCount(0);
@@ -204,7 +204,15 @@ test('properties_for_zone_text_and_via', async ({ page, served }) => {
     await page.mouse.click(spot.x, spot.y);
     expect(await selected(page), kind).toBe(spot.ids[0]);
     await expect(properties(page).getByRole('heading', { level: 3 })).toHaveText(heading);
-    for (const name of names) await expect(row(page, name), `${kind} ${name}`).not.toBeEmpty();
+    // A value that can be edited is in its field; a read-only one is text.
+    for (const name of names) {
+      const shown = row(page, name).locator('input, select, .mono:not(.typed)');
+      await expect
+        .poll(() => shown.first().evaluate((e: any) => e.value ?? e.textContent), {
+          message: `${kind} ${name}`,
+        })
+        .toBeTruthy();
+    }
     if (kind === 'zone') await expect(row(page, 'Layer'), 'zone Layer').toHaveCount(0);
   }
   // Only a footprint, or a footprint's child, offers the rotation.

@@ -2,10 +2,13 @@
 // Loads a large board and records load time, JS heap, pan and zoom frame times, the time a
 // pick takes (what a click selects, and the items under the pointer) and the cost of each
 // update of a footprint drag. The drags end with Esc and commit nothing, but run it on a
-// scratch copy of the board all the same. Exits 1 when the median pick takes 2 ms or more,
-// or when the frame after a drag update is too slow (see the drag section).
+// scratch copy of the board all the same. A width typed into the Properties panel is then sent
+// for one track, again and again, which does change the board. Exits 1 when the median pick
+// takes 2 ms or more, when the frame after a drag update is too slow (see the drag section), or
+// when a property change takes too long (see the property section).
 //
 //   node web/scripts/browser/check-perf.mjs --board vcu118.kicad_pcb [--webgpu] [--drag-only]
+//     [--property-only]
 import { flags, launch, openBoard } from './lib.mjs';
 
 const f = flags();
@@ -22,9 +25,9 @@ try {
   }));
   console.log(JSON.stringify({ loadMs: load, ...info }));
   let pickFailed = false;
-  // `--drag-only` skips to the drags: the pan, zoom and pick figures take minutes on a
-  // software rasteriser.
-  if (!f['drag-only']) {
+  // `--drag-only` skips to the drags, and `--property-only` to the property change: the pan,
+  // zoom and pick figures take minutes on a software rasteriser.
+  if (!f['drag-only'] && !f['property-only']) {
     await page.evaluate(() => {
       window.__gaps = [];
       let last = performance.now();
@@ -142,6 +145,15 @@ try {
   // the baseline itself is over that (a software rasteriser on a big board), it must instead
   // be within DRAG_OVER_BASELINE_MS of the baseline's median. The largest footprint's figures
   // are reported, not checked.
+  if (f['property-only']) await property(page);
+  else await drags(page);
+  if (!f['property-only'] && !f['drag-only']) await property(page);
+  if (pickFailed) process.exitCode = 1;
+} finally {
+  await browser.close();
+}
+
+async function drags(page) {
   const DRAG_UPDATES = 48;
   const DRAG_FRAME_MS = 10;
   const DRAG_OVER_BASELINE_MS = 1;
@@ -282,7 +294,71 @@ try {
     console.log(JSON.stringify({ drag: 'largest', skipped: 'no point on it to press' }));
   }
   if (dragFailed) process.exitCode = 1;
-  if (pickFailed) process.exitCode = 1;
-} finally {
-  await browser.close();
+}
+
+// A property change on one item: one track is selected, and its width typed into the panel and
+// sent with Enter, PROPERTY_CHANGES times. Each is timed in the page from the Enter key to the
+// change set applied (the board's revision moves, the replica holding the change), and on to the
+// panel showing it and the frame after that. The median of the first must be PROPERTY_MS or less.
+async function property(page) {
+  const PROPERTY_CHANGES = 20;
+  const PROPERTY_MS = 50;
+  const q = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))];
+  const stat = (a) => ({ median: q(a, 0.5), p95: q(a, 0.95), samples: a.length });
+  await page.evaluate(() => {
+    const { viewer, store } = window.__leadframe;
+    const [track] = viewer.find(JSON.stringify({ kinds: ['track'], limit: 1 }), '').items;
+    store.select([track.id]);
+    window.__changes = [];
+    let start = null;
+    let sample = null;
+    addEventListener(
+      'keydown',
+      (e) => {
+        if (e.key === 'Enter') start = performance.now();
+      },
+      true,
+    );
+    store.revision.subscribe(() => {
+      if (start !== null) sample = { applied: performance.now() - start };
+    });
+    // The panel is set from the selection, after the change set is applied.
+    store.panel.subscribe(() => {
+      if (!sample) return;
+      const from = start;
+      const done = sample;
+      start = sample = null;
+      done.panel = performance.now() - from;
+      requestAnimationFrame(() => window.__changes.push({ ...done, frame: performance.now() - from }));
+    });
+  });
+  const width = page.locator('dd[data-property="Width"] input');
+  for (let i = 0; i < PROPERTY_CHANGES; i++) {
+    await width.fill(i % 2 ? '0.151' : '0.152'); // never the width it has
+    await width.press('Enter');
+    await page.waitForFunction((n) => window.__changes.length > n, i, { timeout: 60000 });
+  }
+  const changes = await page.evaluate(() => window.__changes);
+  const out = {
+    appliedMs: stat(changes.map((c) => c.applied)),
+    panelMs: stat(changes.map((c) => c.panel)),
+    nextFrameMs: stat(changes.map((c) => c.frame)),
+  };
+  console.log(JSON.stringify({ propertyChange: out }));
+  if (out.appliedMs.median > PROPERTY_MS) {
+    console.log(`FAIL a property change takes a median over ${PROPERTY_MS} ms`);
+    process.exitCode = 1;
+  }
+
+  // The panel over many items: what selecting them costs.
+  const large = await page.evaluate(() => {
+    const { viewer, store } = window.__leadframe;
+    const ids = viewer.find(JSON.stringify({ kinds: ['track'], limit: 10000 }), '').items.map((i) => i.id);
+    return [1, 100, 1000, ids.length].map((n) => {
+      const t = performance.now();
+      store.select(ids.slice(0, n));
+      return { tracks: Math.min(n, ids.length), selectMs: performance.now() - t };
+    });
+  });
+  console.log(JSON.stringify({ selectionWithPanel: large }));
 }

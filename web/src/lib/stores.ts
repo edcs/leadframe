@@ -12,11 +12,13 @@ import type {
   NetInfo,
   NetList,
   Origin,
+  PropertyList,
   UnconnectedItem,
 } from './api';
 import { frameFor, frameJson, PAGE_FRAME, choiceOf, toNm, type FrameChoice, type Point } from './frame';
 import type { DialogMemory } from './dialogs';
 import { MeasureTool } from './measure';
+import { panelRows, type PanelGroup, type PanelItem } from './panel';
 import { LocalRatsnestTool } from './ratsnest';
 import {
   applySelection,
@@ -103,6 +105,9 @@ export interface ViewerLike {
   /** `get_item`'s fields for an item, in a frame (`''` for the page frame). Throws for an
    * item the board doesn't have. */
   describe(id: string, frameJson: string): Described;
+  /** `describe_properties` for an item: each property's type, choices, and whether it shows
+   * and can be written. Throws for an item the board doesn't have. */
+  describe_properties(id: string, frameJson: string): PropertyList;
   set_selection(idsJson: string): void;
   /** KiCad's Select Connection on the selected items (a JSON array of IDs): the items selected
    * after the press, those given first, and their tracks' length. No items when none of them is
@@ -278,6 +283,13 @@ function ratsnestJson(o: Partial<ViewOptions>): Record<string, unknown> {
 /** A command's own fields; the store adds the board and the revision. */
 export type Fields = { command: Command['command'] } & Record<string, unknown>;
 
+/** What a half-typed edit started from. */
+export interface EditStart {
+  revision: number;
+  frame: Frame;
+  generation: number;
+}
+
 /** The dialog open over the board. */
 export interface OpenDialog {
   name: string;
@@ -318,6 +330,8 @@ export class BoardStore {
   readonly selectionBox = writable<SelectionBox | null>(null);
   /** The one selected item as `get_item` describes it, in `frame`; null with none or several. */
   readonly detail = writable<ItemDetail | null>(null);
+  /** What the Properties panel shows of the selection. */
+  readonly panel = writable<PanelGroup[]>([]);
   /** The frame the cursor, Properties and the measure tool read positions in. */
   readonly frame = writable<Frame>(PAGE_FRAME);
   /** The local origin Space sets, in page mm; null until it is set. */
@@ -598,18 +612,22 @@ export class BoardStore {
     this.invalidate();
   }
 
-  /** Describes the selected item again, when there is just one. */
+  /** Describes the selected items again: the one item's detail, and the panel's rows. */
   private describeSelection(): void {
-    const ids = get(this.selection);
-    let detail: ItemDetail | null = null;
-    if (ids.length === 1) {
+    const frame = frameJson(get(this.frame));
+    const items: PanelItem[] = [];
+    for (const id of get(this.selection)) {
       try {
-        detail = this.viewer.describe(ids[0], frameJson(get(this.frame)));
+        items.push({
+          detail: this.viewer.describe(id, frame),
+          props: this.viewer.describe_properties(id, frame),
+        });
       } catch {
         // Gone from the board: the next change set drops it.
       }
     }
-    this.detail.set(detail);
+    this.detail.set(items.length === 1 ? items[0].detail : null);
+    this.panel.set(panelRows(items));
   }
 
   /** Draws the selection through the renderer's emphasis. */
@@ -656,6 +674,7 @@ export class BoardStore {
     this.selectionSummary.set(null);
     this.selectionBox.set(null);
     this.detail.set(null);
+    this.panel.set([]);
     this.selectedAt.set(null);
     this.showSelection([]);
     this.link.subscribe(name);
@@ -1326,7 +1345,7 @@ export class BoardStore {
     return result;
   }
 
-  /** Forgets the revisions no drop can still walk to: a drag pressed later expects at least
+  /** Forgets the revisions no drop or edit can still walk to: a drag pressed later expects at least
    * the newest announced revision, so only a drag pressed or dropping now needs older ones. */
   private pruneOwn(): void {
     let floor = this.announced;
@@ -1349,16 +1368,70 @@ export class BoardStore {
    * the drop conflicts as it should. */
   async revisionAfterOwn(revision: number): Promise<number> {
     if (this.pressed === revision) this.pressed = null;
-    this.walking.set(revision, (this.walking.get(revision) ?? 0) + 1);
+    this.hold(revision);
     try {
       await this.tail;
-      let r = revision;
-      while (this.own.get(r + 1) === r) r++;
-      return r;
+      return this.walkOwn(revision);
     } finally {
-      const left = (this.walking.get(revision) ?? 1) - 1;
-      if (left > 0) this.walking.set(revision, left);
-      else this.walking.delete(revision);
+      this.release(revision);
+    }
+  }
+
+  /** The last revision this client's own commands made straight from `revision`. */
+  private walkOwn(revision: number): number {
+    let r = revision;
+    while (this.own.get(r + 1) === r) r++;
+    return r;
+  }
+
+  /** Keeps the revisions made from `revision` on known until it is released. */
+  private hold(revision: number): void {
+    this.walking.set(revision, (this.walking.get(revision) ?? 0) + 1);
+  }
+
+  private release(revision: number): void {
+    const left = (this.walking.get(revision) ?? 1) - 1;
+    if (left > 0) this.walking.set(revision, left);
+    else this.walking.delete(revision);
+  }
+
+  // The Properties panel.
+
+  /** A field of the panel started to be typed in: what its value will be sent on. Each call
+   * is paired with `endEdit`. */
+  startEdit(): EditStart {
+    const revision = this.expectedRevision();
+    this.hold(revision);
+    return { revision, frame: get(this.frame), generation: this.generation };
+  }
+
+  endEdit(edit: EditStart): void {
+    this.release(edit.revision);
+  }
+
+  /** Sets properties of the items with one `set_properties`, on the revision the user has
+   * seen or, for a typed value, the one its `edit` started from (moved past this client's own
+   * edits since). False, with the server's reason shown, when it is refused. */
+  async setProperties(
+    ids: string[],
+    properties: Record<string, unknown>,
+    { edit, createNets = false }: { edit?: EditStart; createNets?: boolean } = {},
+  ): Promise<boolean> {
+    const fields: Fields = {
+      command: 'set_properties',
+      ids,
+      properties,
+      frame: edit?.frame ?? get(this.frame),
+    };
+    if (createNets) fields.create_nets = true;
+    try {
+      await (edit
+        ? this.serial(() => this.transmit(fields, this.walkOwn(edit.revision), edit.generation))
+        : this.send(fields, true));
+      return true;
+    } catch (e) {
+      this.fail(e, ids);
+      return false;
     }
   }
 

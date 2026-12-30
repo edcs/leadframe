@@ -7,6 +7,7 @@
 //! without snapping. They are the server's answers from the same query core, in the same JSON
 //! shapes: `describe` carries what `get_item` does, less the board file text.
 
+use lf_api::describe::Target;
 use lf_board::{Board, BoardItem, ItemId, Kiid, PcbLayerId};
 use lf_geom::{EdaAngle, Vector2I};
 use lf_inspect::{
@@ -314,6 +315,18 @@ pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, Strin
         map.insert("frame".into(), to_value(&given)?);
     }
     Ok(out)
+}
+
+/// The server's `describe_properties` for an item. The frame is only checked: nothing in the
+/// list depends on it.
+pub fn describe_properties(replica: &Replica, id: &str, frame: &str) -> Result<Value, String> {
+    frame_of(replica, frame)?;
+    let board = replica.board();
+    let key = resolve(board, id)?;
+    let item = board.item(&key).ok_or_else(|| format!("no item {id}"))?;
+    let list = lf_api::describe::describe_properties(board, Target::Item(&key, item))
+        .map_err(|e| e.message)?;
+    to_value(&list)
 }
 
 /// `find_items`: `{revision, frame, items, truncated}` for the query in the frame.

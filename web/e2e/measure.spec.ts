@@ -38,9 +38,9 @@ test('status_bar_frame_switch', async ({ page, served }) => {
     const { store, viewer } = (window as any).__leadframe;
     store.select([viewer.footprints().find((f: any) => f.reference === ref).id]);
   }, REF);
-  const posX = page.getByRole('region', { name: 'Properties' }).locator('dd[data-property="Position X"]');
+  const posX = page.getByRole('region', { name: 'Properties' }).locator('dd[data-property="Position X"] input');
   await expect(posX).toBeVisible();
-  expect(parseFloat((await posX.textContent())!)).toBeCloseTo(u.x - 62.23, 4);
+  expect(parseFloat(await posX.inputValue())).toBeCloseTo(u.x - 62.23, 4);
 
   // Space sets the local origin under the pointer; the picker offers it, and the cursor
   // reads from it.
