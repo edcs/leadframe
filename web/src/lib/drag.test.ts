@@ -988,3 +988,25 @@ describe('pasting', () => {
     expect(pointer.moving()).toBe(false);
   });
 });
+
+describe('placing a library footprint', () => {
+  it('places one at each click, turned and on the side shown, until Esc', async () => {
+    pointer.move({ x: 100, y: 200 });
+    expect(pointer.startPlacing({ library: 'L', name: 'F', sexpr: '(footprint)' })).toBe(true);
+    pointer.turn(false);
+    pointer.flip();
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    await settle();
+    // The next one is as the library has it.
+    pointer.down({ x: 200, y: 200, button: 0, space: false });
+    await settle();
+    expect(link.commands.map(({ board: _b, expected_revision: _r, ...c }) => c)).toEqual([
+      { command: 'place_footprint', library: 'L', name: 'F', x: 10, y: 20, angle: 90, side: 'back' },
+      { command: 'place_footprint', library: 'L', name: 'F', x: 20, y: 20 },
+    ]);
+    expect(pointer.moving()).toBe(true);
+    expect(pointer.escape()).toBe(true);
+    expect(pointer.moving()).toBe(false);
+    expect(viewer.calls).toContain('end_ghost');
+  });
+});

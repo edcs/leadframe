@@ -98,6 +98,7 @@ describe('turns and flips', () => {
       escape: () => false,
       pointer: () => null,
       startPaste: () => false,
+      startPlacing: () => false,
       endPaste() {},
     } satisfies Mover;
     for (const action of all) await action(store);
@@ -177,7 +178,8 @@ describe('duplicate', () => {
     escape: () => false,
     pointer: () => null,
     startPaste: () => false,
-    endPaste() {},
+    startPlacing: () => false,
+      endPaste() {},
     ...over,
   });
 

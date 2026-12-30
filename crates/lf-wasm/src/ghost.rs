@@ -7,11 +7,53 @@
 
 use std::sync::Arc;
 
-use lf_board::{Board, BoardChild, BoardItem, ItemId, ItemTransform};
+use lf_board::{Board, BoardChild, BoardItem, ItemId, ItemTransform, PcbLayerId};
 use lf_geom::{Box2I, EdaAngle, FlipDirection, Vector2I};
 use lf_pcb_io::clipboard::parse_clipboard;
+use lf_pcb_io::read_footprint;
 
 use crate::replica::{IU_PER_MM, Replica, to_iu};
+
+/// Puts the one footprint of a library file's board on the front at angle 0, at `(0, 0)`, as
+/// `PlaceFootprint` does: the flip, then the angle, then the position.
+fn as_placed(board: &mut Board) -> Result<(), String> {
+    let Some((id, at, back)) = board
+        .footprints()
+        .next()
+        .map(|(id, fp)| (*id, fp.position(), fp.layer == PcbLayerId::B_CU))
+    else {
+        return Err("the file holds no footprint".into());
+    };
+    let apply = |board: &mut Board, turns: &[ItemTransform], offset: Vector2I| {
+        let copies = board
+            .previewed_copies(&[id], turns, offset)
+            .map_err(|e| format!("the footprint can't be placed: {e}"))?;
+        board.apply_copies(copies);
+        Ok::<(), String>(())
+    };
+    if back {
+        let flip = ItemTransform::Flip {
+            centre: at,
+            direction: FlipDirection::LeftRight,
+        };
+        apply(board, &[flip], Vector2I::default())?;
+    }
+    let angle = board
+        .footprints()
+        .next()
+        .map_or(0.0, |(_, fp)| fp.orientation().as_degrees());
+    if angle != 0.0 {
+        let turn = ItemTransform::Rotate {
+            centre: at,
+            angle: EdaAngle::from_degrees(-angle),
+        };
+        apply(board, &[turn], Vector2I::default())?;
+    }
+    if at != Vector2I::default() {
+        apply(board, &[], Vector2I::new(-at.x, -at.y))?;
+    }
+    Ok(())
+}
 
 /// The items drawn and where they are.
 pub(crate) struct Ghost {
@@ -28,12 +70,27 @@ impl Replica {
     /// that can't be read draws nothing and leaves no ghost.
     pub fn show_ghost(&mut self, text: &str) -> Result<[f64; 4], String> {
         self.end_ghost();
-        let mut board = parse_clipboard(text).map_err(|e| {
+        let board = parse_clipboard(text).map_err(|e| {
             format!(
                 "the text isn't KiCad's clipboard text, `(kicad_pcb ...)` or \
                  `(footprint ...)`: {e}"
             )
         })?;
+        self.hold_ghost(board)
+    }
+
+    /// Draws the footprint of a `.kicad_mod` file's text as [`Replica::show_ghost`] draws
+    /// clipboard text, but as `PlaceFootprint` holds a footprint it has just loaded: on the
+    /// front, at angle 0, its anchor at `(0, 0)`.
+    pub fn show_footprint_ghost(&mut self, sexpr: &str) -> Result<[f64; 4], String> {
+        self.end_ghost();
+        let mut board =
+            read_footprint(sexpr).map_err(|e| format!("the footprint can't be read: {e}"))?;
+        as_placed(&mut board)?;
+        self.hold_ghost(board)
+    }
+
+    fn hold_ghost(&mut self, mut board: Board) -> Result<[f64; 4], String> {
         // The paste lands on this board, so it flips through this board's layers.
         board.layers = self.board.layers.clone();
         let tops: Vec<ItemId> = board

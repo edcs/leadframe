@@ -41,6 +41,7 @@ function fakeMover(over: Partial<Mover>): Mover {
     escape: () => false,
     pointer: () => null,
     startPaste: () => false,
+    startPlacing: () => false,
     endPaste() {},
     ...over,
   };
@@ -91,8 +92,9 @@ describe('keys', () => {
     expect(await sent(key('e'))).toEqual([]);
     expect(get(store.dialog)?.name).toBe('footprintProperties');
     store.closeDialog();
-    // Add Footprint is bound, and sends nothing yet.
+    // Add Footprint opens the chooser, which sends nothing until a click places one.
     expect(await sent(key('a'))).toEqual([]);
+    expect(get(store.dialog)?.name).toBe('footprintChooser');
   });
 
   it('Ctrl+D duplicates, then moves the copies; Ctrl+Shift+D does the same', async () => {

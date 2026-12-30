@@ -190,6 +190,8 @@ export interface ViewerLike {
   /** The items a group holds itself; none for anything else. */
   group_members(id: string): string[];
   end_preview(): void;
+  /** As `show_ghost`, for a library footprint's file text, drawn as it would be placed. */
+  show_footprint_ghost(sexpr: string): [number, number, number, number];
   /** Draws the items of clipboard or footprint text over the board, their origin at (0, 0),
    * and gives their box in mm. Throws, drawing nothing, for text it can't read. */
   show_ghost(text: string): [number, number, number, number];
@@ -233,8 +235,18 @@ export interface Mover {
   /** KiCad's Paste: the items of the clipboard's text follow the pointer until a click puts
    * them on the board. `moving` holds meanwhile. False, saying why, for text it can't read. */
   startPaste(text: string, options: PasteOptions): boolean;
-  /** Drops what is being pasted, if anything is. */
+  /** KiCad's Place Footprint: the library footprint follows the pointer, and each click places
+   * one, until Esc. `moving` holds meanwhile. False, saying why, for text it can't read. */
+  startPlacing(footprint: LibraryChoice): boolean;
+  /** Drops what is being pasted or placed, if anything is. */
   endPaste(): void;
+}
+
+/** A library footprint picked in the chooser: its names, and its file's text. */
+export interface LibraryChoice {
+  library: string;
+  name: string;
+  sexpr: string;
 }
 
 /** Paste Special's choices. */
@@ -1627,6 +1639,12 @@ export class BoardStore {
       this.fail(e, fields.ids as string[] | undefined);
       return null;
     }
+  }
+
+  /** A command that reads, for a caller that shows its own refusals: it rejects with them. */
+  async ask(fields: Fields): Promise<Record<string, unknown>> {
+    const answer = await this.serial(() => this.transmit(fields, undefined));
+    return (answer ?? {}) as Record<string, unknown>;
   }
 
   /** Waits, for a short time, for the board to show what the edits so far changed. */

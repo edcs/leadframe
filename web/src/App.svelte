@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
 
   import BoardCanvas from './components/BoardCanvas.svelte';
+  import FootprintChooser from './components/FootprintChooser.svelte';
   import DimensionProperties from './components/dialogs/DimensionProperties.svelte';
   import CopperZoneProperties from './components/dialogs/CopperZoneProperties.svelte';
   import NonCopperZoneProperties from './components/dialogs/NonCopperZoneProperties.svelte';
@@ -244,6 +245,8 @@
       <PasteSpecial {store} text={$dialog.props.text as string} />
     {:else if $dialog.name === 'positionRelative'}
       <PositionRelative {store} ids={$dialog.props.ids as string[]} />
+    {:else if $dialog.name === 'footprintChooser'}
+      <FootprintChooser {store} />
     {:else if $dialog.name === 'padProperties'}
       <PadProperties {store} id={$dialog.props.id as string} />
     {:else if $dialog.name === 'footprintProperties'}

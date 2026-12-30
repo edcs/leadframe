@@ -2,7 +2,7 @@
 // Test support: a `leadframe serve` per test on a free port over a scratch copy of a demo
 // project, an MCP client for it, and small page helpers.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -121,7 +121,7 @@ export const test = base.extend<{ served: Served; agent: Agent; grouped: string[
     mkdirSync(project, { recursive: true });
     if (fixture) {
       const dir = join(here, 'fixtures', fixture);
-      for (const file of readdirSync(dir)) cpSync(join(dir, file), join(project, file));
+      cpSync(dir, project, { recursive: true });
     } else {
       const demo = join(repo, 'vendor/kicad/demos', DEMO);
       for (const ext of ['kicad_pcb', 'kicad_pro']) {
@@ -132,9 +132,13 @@ export const test = base.extend<{ served: Served; agent: Agent; grouped: string[
       const board = join(project, BOARD);
       writeFileSync(board, withGroup(readFileSync(board, 'utf8'), grouped));
     }
+    // A project with KiCad settings of its own reads those, not this machine's.
+    const config = join(project, 'config');
+    const env = existsSync(config) ? { ...process.env, KICAD_CONFIG_HOME: config } : process.env;
     // Port 0 lets the server pick, so no port is free one moment and taken the next.
     const child = spawn(bin, ['serve', project, '--bind', '127.0.0.1:0', '--web-dir', dist], {
       stdio: ['ignore', 'pipe', 'inherit'],
+      env,
     });
     mkdirSync(PID_DIR, { recursive: true });
     const pidFile = join(PID_DIR, String(child.pid));

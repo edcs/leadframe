@@ -12,6 +12,7 @@
 pub mod drag_origin;
 pub mod ghost;
 pub mod inspect;
+pub mod preview;
 pub mod replica;
 
 use lf_render::Renderer;
@@ -294,6 +295,13 @@ impl Viewer {
         self.replica
             .move_ghost(x, y, angle, flip_left_right)
             .map_err(js_error)
+    }
+
+    /// As `show_ghost`, for a library footprint's file text: drawn as `place_footprint` would
+    /// put it, on the front at angle 0 with its anchor at `(0, 0)`.
+    pub fn show_footprint_ghost(&mut self, sexpr: &str) -> Result<JsValue, JsValue> {
+        let bounds = self.replica.show_footprint_ghost(sexpr).map_err(js_error)?;
+        to_js(&bounds)
     }
 
     /// `[x, y]` in mm: the middle of the ghost as it is placed, which KiCad's Flip turns
@@ -622,6 +630,46 @@ impl Viewer {
     /// renderer, and building and uploading them. For measuring.
     pub fn ratsnest_ms(&self) -> f64 {
         self.lines_ms
+    }
+}
+
+/// A library footprint drawn on a canvas of its own, for the footprint chooser.
+#[wasm_bindgen]
+pub struct FootprintPreview {
+    renderer: Renderer,
+    /// The canvas's size in pixels.
+    size: (u32, u32),
+}
+
+#[wasm_bindgen]
+impl FootprintPreview {
+    /// A preview that draws on `canvas`, as large as the canvas is now, with WebGL2.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = "new")]
+    pub async fn create(canvas: web_sys::HtmlCanvasElement) -> Result<FootprintPreview, JsValue> {
+        let size = (canvas.width().max(1), canvas.height().max(1));
+        let renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas), size, false)
+            .await
+            .map_err(|e| JsValue::from_str(&format!("can't start the renderer: {e}")))?;
+        Ok(FootprintPreview { renderer, size })
+    }
+
+    /// Draws the footprint of a `.kicad_mod` file's text, fitted to the canvas. Throws for
+    /// text that can't be read, leaving the canvas as it was.
+    pub fn show(&mut self, sexpr: &str) -> Result<(), JsValue> {
+        let picture = preview::Picture::of(sexpr, self.size).map_err(js_error)?;
+        self.draw(&picture)
+    }
+
+    /// Draws the background alone.
+    pub fn clear(&mut self) -> Result<(), JsValue> {
+        self.draw(&preview::Picture::empty(self.size))
+    }
+
+    fn draw(&mut self, picture: &preview::Picture) -> Result<(), JsValue> {
+        picture
+            .draw(&mut self.renderer)
+            .map_err(|e| JsValue::from_str(&format!("can't draw: {e}")))
     }
 }
 

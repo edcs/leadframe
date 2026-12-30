@@ -328,6 +328,10 @@ export class FakeViewer {
     this.calls.push('show_ghost');
     return [-1, -1, 1, 1];
   }
+  show_footprint_ghost(sexpr: string): [number, number, number, number] {
+    this.calls.push('show_footprint_ghost');
+    return this.show_ghost(sexpr);
+  }
   move_ghost(x: number, y: number, angle: number, flip: boolean) {
     this.ghosts.push([x, y, angle, flip]);
   }
