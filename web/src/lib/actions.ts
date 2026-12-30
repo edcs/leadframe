@@ -117,9 +117,22 @@ async function copyItems(store: BoardStore, ids: string[]): Promise<boolean> {
       // Gone since it was selected: the server says so.
     }
   }
-  const result = await store.read({ command: 'copy_items', ids, ...origin });
-  if (result === null) return false;
-  await writeClipboard(result.text as string, (text) => store.say(text));
+  const text = store.read({ command: 'copy_items', ids, ...origin }).then((result) => {
+    // `read` has said why.
+    if (result === null) throw new Error('nothing was copied');
+    return result.text as string;
+  });
+  // Not after a wait: the clipboard write starts while the key press still counts.
+  let warned = false;
+  try {
+    await writeClipboard(text, (said) => {
+      warned = true;
+      store.say(said);
+    });
+  } catch {
+    return false;
+  }
+  if (!warned) store.say('Selection copied');
   return true;
 }
 
@@ -157,18 +170,12 @@ export const paste: Action = async (store) => {
   return store.mover?.startPaste(text, { references: 'keep', clearNets: false }) ?? false;
 };
 
-/** KiCad's Paste Special, which asks once the clipboard has something it can paste. */
+/** KiCad's Paste Special, which asks once the clipboard holds some text. Text that can't be
+ * pasted is refused after OK, as the ghost is read. */
 export const pasteSpecial: Action = async (store) => {
   if (store.mover?.moving()) return false;
   const text = await clipboardText(store);
   if (text === null || store.mover?.moving()) return false;
-  try {
-    store.viewer.show_ghost(text);
-  } catch (e) {
-    store.say(String(e));
-    return false;
-  }
-  store.viewer.end_ghost();
   store.openDialog('pasteSpecial', { text });
   return true;
 };

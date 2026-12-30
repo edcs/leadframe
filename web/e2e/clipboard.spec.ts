@@ -51,6 +51,7 @@ async function copyAt(page: Page, reference: string, key = 'Control+c') {
   await page.evaluate(() => navigator.clipboard.writeText(''));
   await page.keyboard.press(key);
   await expect.poll(() => clipboard(page)).toContain('(footprint');
+  await expect(page.getByRole('status').filter({ hasText: 'Selection copied' })).toBeVisible();
   return at;
 }
 
@@ -85,6 +86,9 @@ test('paste_special_remove_references_makes_them_ref_star', async ({ page, serve
   await expect(
     dialog.getByRole('radio', { name: /Keep existing reference designators/ }),
   ).toBeChecked();
+  await expect(
+    dialog.getByRole('radio', { name: /Keep existing reference designators/ }),
+  ).toBeFocused();
   await dialog.getByRole('radio', { name: /Clear reference designators/ }).check();
   await dialog.getByRole('button', { name: 'OK' }).click();
   await expect.poll(() => pasting(page)).toBe(true);

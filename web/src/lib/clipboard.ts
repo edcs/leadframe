@@ -25,15 +25,38 @@ export function resetClipboard(): void {
   said = false;
 }
 
-/** Puts `text` on the system clipboard, or keeps it in the app when the browser won't. */
+/** Starts a write that takes its text later, while the key or click that asked for it still
+ * counts: Safari and Firefox refuse one made after waiting on the server. False where the
+ * browser can't, or won't. */
+function writeLater(text: Promise<string>): Promise<boolean> {
+  try {
+    const blob = text.then((t) => new Blob([t], { type: 'text/plain' }));
+    // A text that never comes is the caller's to report.
+    blob.catch(() => {});
+    return navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]).then(
+      () => true,
+      () => false,
+    );
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+/** Puts `text` on the system clipboard, or keeps it in the app when the browser won't. Call it
+ * from the key or click itself, with a promise of the text if it isn't known yet. It rejects
+ * only if that promise does, and then nothing changes. */
 export async function writeClipboard(
-  text: string,
+  text: string | Promise<string>,
   say: (text: string) => void = () => {},
 ): Promise<ClipboardPlace> {
-  buffer = text;
+  const wanted = Promise.resolve(text);
+  const later = writeLater(wanted);
+  const value = await wanted;
+  buffer = value;
+  if (await later) return 'system';
   try {
     // `navigator.clipboard` is missing where the page isn't a secure context.
-    await navigator.clipboard.writeText(text);
+    await navigator.clipboard.writeText(value);
     return 'system';
   } catch {
     return fallBack(say);

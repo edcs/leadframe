@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 import * as actions from './actions';
@@ -301,6 +301,19 @@ describe('cut', () => {
     store.select(['a']);
     expect(await actions.cut(store)).toBe(true);
     expect(link.commands.map((c) => c.command)).toEqual(['copy_items', 'delete_items']);
+  });
+
+  it('copy says so, as KiCad does', async () => {
+    let system = '';
+    vi.stubGlobal('navigator', {
+      clipboard: { writeText: async (text: string) => void (system = text) },
+    });
+    link.reply = async () => ({ text: '(kicad_pcb)' });
+    store.select(['a']);
+    expect(await actions.copy(store)).toBe(true);
+    expect(system).toBe('(kicad_pcb)');
+    expect(get(store.notice)?.text).toBe('Selection copied');
+    vi.unstubAllGlobals();
   });
 
   it('leaves a locked selection on the board and the clipboard alone', async () => {

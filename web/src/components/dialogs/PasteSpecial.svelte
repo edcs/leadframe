@@ -1,5 +1,5 @@
 <!-- Ported from KiCad: common/dialogs/dialog_paste_special.cpp and dialog_paste_special_base.cpp (DIALOG_PASTE_SPECIAL: the choices, their order, the tooltips and the one it opens on), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::Paste: no "Clear net assignments" for a lone footprint) @ 97647cd -->
-<!-- Deliberate differences: none. -->
+<!-- Deliberate differences: "Clear net assignments" is kept until the page reloads, as the other dialogs' values are, where KiCad's DIALOG_SHIM keeps it in its settings across runs. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { untrack } from 'svelte';

@@ -48,7 +48,8 @@ export interface DialogMemory {
   positionRelative?: PositionForm;
   /** The footprint properties dialog's page, which KiCad opens again where it was left. */
   footprintPage: number;
-  /** Paste Special's "Clear net assignments", which KiCad keeps for the session. */
+  /** Paste Special's "Clear net assignments", kept until the page reloads; KiCad's
+   * `DIALOG_SHIM` keeps it in its settings across runs. */
   pasteClearNets: boolean;
 }
 

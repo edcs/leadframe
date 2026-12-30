@@ -28,6 +28,41 @@ describe('the clipboard', () => {
     expect(said).toEqual([expect.stringContaining('clipboard')]);
   });
 
+  it('starts the write before the text is there', async () => {
+    let system = '';
+    const items: Promise<Blob>[] = [];
+    vi.stubGlobal(
+      'ClipboardItem',
+      class {
+        constructor(readonly data: Record<string, Promise<Blob>>) {}
+      },
+    );
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        write: async ([item]: { data: Record<string, Promise<Blob>> }[]) => {
+          items.push(item.data['text/plain']);
+          system = await (await item.data['text/plain']).text();
+        },
+      },
+    });
+    let give!: (text: string) => void;
+    const written = writeClipboard(new Promise<string>((r) => (give = r)));
+    expect(items).toHaveLength(1);
+    give('later');
+    expect(await written).toBe('system');
+    expect(system).toBe('later');
+  });
+
+  it('a text that never comes leaves the buffer and says nothing', async () => {
+    vi.stubGlobal('navigator', {});
+    const said: string[] = [];
+    await writeClipboard('kept');
+    const failed = Promise.reject(new Error('refused'));
+    await expect(writeClipboard(failed, (t) => said.push(t))).rejects.toThrow('refused');
+    expect(await readClipboard()).toEqual({ text: 'kept', from: 'local' });
+    expect(said).toEqual([]);
+  });
+
   it('uses the system clipboard when the browser gives it', async () => {
     let system = '';
     vi.stubGlobal('navigator', {
