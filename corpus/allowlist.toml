@@ -62,6 +62,7 @@
 # The conversion test also fails when a listed board starts to match and when an unlisted one
 # differs.
 [conversion_pending]
+"corpus/text/outline-fonts.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > property > render_cache", lines = 9291, digest = "9a678e201b91c4c2", order = "12f03762d26d3efa", reason = "the board holds no glyph caches, and KiCad lays every outline-font text out and writes its glyphs when it saves; the conversion test reads the board without a font lookup, so Leadframe writes each text's cache as the file holds it" }
 "vendor/kicad/qa/data/pcbnew/drc_via_stack/CoaxialButSeparatedMicroviasAreNotOneStack.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_text > uuid", reason = "KiCad invents the UUID of a text that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/dielectric-sublayer.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/edgecuts-circles-only.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > uuid", reason = "KiCad invents the UUID of a footprint that has none or an invalid one" }
@@ -82,10 +83,8 @@
 # from our output. Classes and heads are as for [conversion_pending], and the resave test fails
 # in the same cases.
 [resave_pending]
-"vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > dimension > gr_text > at", lines = 11824, digest = "60fe82659c88d7c1", order = "e3cba5471a5f25f7", reason = "KiCad writes a footprint dimension's text in the board frame but reads it back as the library frame (it formats the text as a gr_text, and reads one in a footprint with SetLibTextPos), so a dimension whose text position Update does not work out again (an aligned dimension in manual text mode, text_position_mode 2, or a radial dimension) moves when KiCad loads the file Leadframe wrote. KiCad's resave also caches outline-font glyphs when the board's font (Lato) is installed, as it is on the oracle machines" }
+"vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > dimension > gr_text > at", lines = 10, digest = "387603bba2ddf166", order = "163acc9f385f86c3", reason = "KiCad writes a footprint dimension's text in the board frame but reads it back as the library frame (it formats the text as a gr_text, and reads one in a footprint with SetLibTextPos), so a dimension whose text position Update does not work out again (an aligned dimension in manual text mode, text_position_mode 2, or a radial dimension) moves when KiCad loads the file Leadframe wrote" }
 "vendor/kicad/demos/royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > dimension > gr_text > at", lines = 2, digest = "e85564ef12c71586", order = "7f050b46ec9e0860", reason = "KiCad writes a footprint dimension's text in the board frame but reads it back as the library frame (it formats the text as a gr_text, and reads one in a footprint with SetLibTextPos), so a dimension whose text position Update does not work out again (an aligned dimension in manual text mode, text_position_mode 2, or a radial dimension) moves when KiCad loads the file Leadframe wrote" }
-"vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", lines = 4953, digest = "1da546284fe3742e", order = "a5b0e1902041a907", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported" }
-"vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", lines = 8599, digest = "099bf28ae9765ff3", order = "516a01d831a14ab2", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported. KiCad's resave caches outline-font glyphs when the board's font (FreeMono) is installed, as it is on the oracle machines" }
 "vendor/kicad/qa/data/pcbnew/issue12609.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue12831.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue1358.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
@@ -93,7 +92,6 @@
 "vendor/kicad/qa/data/pcbnew/issue6945.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue8909.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/severities.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
-"vendor/kicad/qa/data/pcbnew/issue22475/issue22475.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", lines = 453, digest = "914d5ba21e4bd048", order = "0934248b40020379", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported" }
 "vendor/kicad/qa/data/pcbnew/c4_motherboard.kicad_pcb" = { class = "other", head = "kicad_pcb > layers > 9", lines = 21, digest = "e266d2a1b4c086c6", order = "dc983d65de95145e", reason = "KiCad's own upgrade of the original writes (9 \"F.Adhes\" user), as the model does, but reading that back gives the layer its standard name F.Adhesive, so a re-save adds it; KiCad is not a fixed point here" }
 "vendor/kicad/qa/data/pcbnew/custom_fields.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/custom_pads.kicad_pcb" = { class = "other", head = "kicad_pcb > layers > 9", lines = 20, digest = "277632a789a01714", order = "e9653ea4c4710243", reason = "KiCad's own upgrade of the original writes (9 \"F.Adhes\" user), as the model does, but reading that back gives the layer its standard name F.Adhesive, so a re-save adds it; KiCad is not a fixed point here" }
@@ -105,7 +103,7 @@
 "vendor/kicad/qa/data/pcbnew/issue14334.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue14412.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue14449.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
-"vendor/kicad/qa/data/pcbnew/issue14549.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", lines = 3778, digest = "376863f2a2e6e57d", order = "1fc834289d0f9c1e", reason = "a gr_text whose (at x y) has no angle gets SetTextAngle( 0 ) after its render_cache is read, which clears the cache, and KiCad rebuilds it from the font when it saves (Calibri here, so glyph rendering is needed); the model keeps the cache as read" }
+"vendor/kicad/qa/data/pcbnew/issue14549.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue14549_2.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue14559.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue14650/KiCAD_Fiducial.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
@@ -184,19 +182,13 @@
 "F.Cu" = "a zone filled before KiCad 6, with a stroked fill: KiCad grows the stored fill by half the zone's minimum width when it reads it (InflateWithLinkedHoles), which needs polygon offsetting Leadframe doesn't have, so draws the fill as stored"
 "B.Cu" = "a zone filled before KiCad 6, with a stroked fill: KiCad grows the stored fill by half the zone's minimum width when it reads it (InflateWithLinkedHoles), which needs polygon offsetting Leadframe doesn't have, so draws the fill as stored"
 
-# Layers on which `cargo xtask render-check` lets the mask for text in a font the oracle's
-# machine lacks hide more than 10% of what is drawn, by board and then by layer: the raised cap
-# and why. The rest of the layer is still compared at the usual tolerance. An entry whose layer
-# stays within 10% fails the check, as does one above 90%. Each is the share measured on leto plus four
-# points (CI's substitute fonts differ), rounded up, never above 90%; so it fails when more of a layer is masked than was.
-[font_cap."vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb"]
-"F.Silkscreen" = { cap = 0.64, reason = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed (60% masked)" }
-"B.Silkscreen" = { cap = 0.78, reason = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed (73% masked)" }
-
-[font_cap."vendor/kicad/qa/data/pcbnew/issue14549.kicad_pcb"]
-"F.Silkscreen" = { cap = 0.53, reason = "text in Calibri, a proprietary font the board doesn't embed (49% masked)" }
-"B.Silkscreen" = { cap = 0.90, reason = "text in Calibri, a proprietary font the board doesn't embed (88% masked)" }
-"B.Mask" = { cap = 0.15, reason = "text in Calibri, a proprietary font the board doesn't embed (11% masked)" }
+# Layers on which `cargo xtask render-check` lets the mask for text in a font the font lookup can't
+# find hide more than 10% of what is drawn, by board and then by layer: the raised cap and why, as
+# `[font_cap."<board>"]` with `"<layer>" = { cap = 0.5, reason = "..." }`. The rest of the layer is
+# still compared at the usual tolerance. An entry whose layer stays within 10% fails the check, as
+# does one above 90%. The check lays outline-font text out again in the fonts fontconfig finds,
+# the substitutes kicad-cli uses too, so only a machine whose fontconfig finds nothing needs one,
+# and none is listed.
 
 # Nets on which `cargo xtask connectivity-check` lets a board differ from KiCad's DRC report, by board
 # and then by net (empty for items without one), each with the cause in KiCad's source. An entry for a

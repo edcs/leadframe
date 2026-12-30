@@ -1349,3 +1349,6 @@ path = "vendor/kicad/qa/data/pcbnew/zone_refill_equal_priority.kicad_pcb"
 
 [[bare_board]]
 path = "vendor/kicad/qa/data/pcbnew/zone_thieving_track_bisection.kicad_pcb"
+
+[[bare_board]]
+path = "corpus/text/outline-fonts.kicad_pcb"

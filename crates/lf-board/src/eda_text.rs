@@ -1,12 +1,16 @@
-// Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Offset, Compare, GetTextBox), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION) @ e3efa3e
-// Deliberate differences: a text's font is its face name as the file wrote it; KiCad resolves the name to a font object after loading, which Leadframe doesn't do. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them and never regenerated. The bounding-box and shown-text caches are not ported. GetTextBox measures with the stroke font whatever the text's font, as Leadframe has no outline fonts.
+// Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Offset, Compare, GetTextBox), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION), include/font/font.h (FONT::GetTextAsGlyphs, GetInterline, GetName), common/font/font.cpp (FONT::GetFont), common/eda_text.cpp (GetRenderCache) @ e3efa3e
+// Deliberate differences: a text's font is its face name as the file wrote it, and `FONT::GetFont` is a `FontResolver` the caller supplies, which finds nothing where there is no font lookup (wasm32), so the text keeps the stroke font. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them; `layout_render_cache_at` lays them out again in a resolved font as `GetRenderCache` does, from where `outline_text::text_placement` puts the text, but the caller decides when (as a board is read with a font lookup, and in the commit of an edit that clears the cache), where KiCad lays out whenever the cache is stale. The glyphs have KiCad's shape but not its bytes: KiCad unions and fractures each glyph with Clipper2 before caching it, and Leadframe keeps a glyph's holes as further outlines of its polygon. Embedded fonts are looked up by family name before the system's. The cache's key (font, offset and mirroring) isn't stored: a cache is laid out from scratch or kept whole. The bounding-box and shown-text caches are not ported. GetTextBox measures with the stroke font whatever the text's font: outline-font measuring isn't wired into it yet.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Text attributes shared by board text, text boxes and footprint text.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use lf_geom::{Box2I, EdaAngle, ShapePolySet, Vector2I, ki_round};
+
+use crate::font::Bounds;
+use crate::footprint::EmbeddedFiles;
 
 /// `DEFAULT_SIZE_TEXT`: the default text height in mils.
 pub const DEFAULT_SIZE_TEXT: i32 = 50;
@@ -148,6 +152,79 @@ pub struct RenderCache {
     pub angle: EdaAngle,
     /// One polygon set per `(polygon ...)`: an outline, then any holes.
     pub glyphs: Vec<ShapePolySet>,
+}
+
+/// A font text is laid out in, as `FONT::drawMarkup` and `EDA_TEXT` use a `KIFONT::FONT`.
+/// The outline fonts a [`FontResolver`] finds implement it, and so can the stroke font: each
+/// says what a run of its glyphs comes out as.
+pub trait OutlineFont: Send + Sync {
+    /// What laying a run out adds glyphs to: one polygon set per glyph for an outline font,
+    /// as `OUTLINE_GLYPH`s, or the stroke font's polylines.
+    type Glyphs: ?Sized;
+
+    /// `FONT::GetTextAsGlyphs`: lays `run` out in one style from `position` and returns where
+    /// the next run starts. Glyphs are `size` big, mirrored about `origin` when `mirror` is
+    /// set, and turned by `angle` about it. `style` holds the `TEXT_STYLE` flags. With `out`
+    /// set, the glyphs are added to it; with `bbox` set, the run's box is merged into it.
+    #[allow(clippy::too_many_arguments)]
+    fn text_as_glyphs(
+        &self,
+        run: &str,
+        size: Vector2I,
+        position: Vector2I,
+        angle: EdaAngle,
+        mirror: bool,
+        origin: Vector2I,
+        style: u32,
+        out: Option<&mut Self::Glyphs>,
+        bbox: Option<&mut Bounds>,
+    ) -> Vector2I;
+
+    /// `drawMarkup`'s overbar: a bar from `start` to `end` (`barStart` and `barEnd`, before
+    /// any mirroring or rotation), `thickness` wide, mirrored about `origin` when `mirror` is
+    /// set and turned by `angle` about it, added to `out`. KiCad adds a `STROKE_GLYPH`; the
+    /// stroke font keeps it a stroke, and an outline font adds the oval polygon
+    /// `CALLBACK_GAL::DrawGlyph` makes of it, so its glyphs stay polygon sets.
+    #[allow(clippy::too_many_arguments)]
+    fn add_bar(
+        &self,
+        start: (f64, f64),
+        end: (f64, f64),
+        thickness: i32,
+        angle: EdaAngle,
+        mirror: bool,
+        origin: Vector2I,
+        out: &mut Self::Glyphs,
+    );
+
+    /// `FONT::IsStroke`: whether layout applies the stroke font's own adjustments, the
+    /// line-position fudge of `getLinePositions` and the thickness margin of
+    /// `StringBoundaryLimits`.
+    fn is_stroke(&self) -> bool;
+
+    /// `GetInterline( glyph_height ) * line_spacing`, truncated to an `int` as
+    /// `getLinePositions` stores it.
+    fn interline(&self, glyph_height: f64, line_spacing: f64) -> i32;
+
+    /// The font actually used: a substitute's own family when the face asked for is missing.
+    fn name(&self) -> &str;
+}
+
+/// An outline font as a [`FontResolver`] gives it: its glyphs are polygon sets.
+pub type DynOutlineFont = dyn OutlineFont<Glyphs = Vec<ShapePolySet>>;
+
+/// Finds the outline font a text names, as `FONT::GetFont` does.
+pub trait FontResolver: Send + Sync {
+    /// The font for face `face`, bold and italic as asked, looked for among the board's own
+    /// font files in `embedded` and then the system's. `None` means "use the stroke font": the
+    /// face can't be found or loaded, or there is no font lookup here.
+    fn resolve(
+        &self,
+        face: &str,
+        bold: bool,
+        italic: bool,
+        embedded: &EmbeddedFiles,
+    ) -> Option<Arc<DynOutlineFont>>;
 }
 
 /// `EDA_TEXT`.
@@ -313,6 +390,33 @@ impl EdaText {
             std::cmp::max(2, ki_round(f64::from(thickness) / BOLD_STROKE_MULTIPLIER));
     }
 
+    /// `EDA_TEXT::GetRenderCache` laying the glyphs out again: `GetLinesAsGlyphs` over
+    /// `shown_text` in `font` from `draw_pos` (`GetDrawPos`), with the text's attributes but
+    /// `size` (`GetTextSize`) and turned by `draw_angle` (`GetDrawRotation`). An overbar is
+    /// `thickness` (`GetTextThickness`) wide, as `CALLBACK_GAL` strokes it when the cache is
+    /// saved. The cache's text is the shown text and its angle the draw rotation.
+    pub fn layout_render_cache_at(
+        &self,
+        shown_text: &str,
+        draw_pos: Vector2I,
+        draw_angle: EdaAngle,
+        size: Vector2I,
+        thickness: i32,
+        font: &DynOutlineFont,
+    ) -> RenderCache {
+        let mut attrs = self.attributes.clone();
+        attrs.angle = draw_angle;
+        attrs.size = size;
+        attrs.stroke_width = thickness;
+        let mut glyphs = Vec::new();
+        crate::font::lines_as_glyphs(font, shown_text, &attrs, draw_pos, draw_angle, &mut glyphs);
+        RenderCache {
+            text: shown_text.to_string(),
+            angle: draw_angle,
+            glyphs,
+        }
+    }
+
     /// `EDA_TEXT::Compare`, as an ordering.
     pub fn compare(&self, other: &EdaText) -> Ordering {
         self.attributes
@@ -407,5 +511,110 @@ mod tests {
         check(|a| a.mirrored = true);
         check(|a| a.size.x += 1);
         check(|a| a.keep_upright = !a.keep_upright);
+    }
+
+    /// A font that draws each character as a stroke from its cell's corner to corner, as the
+    /// generic layout will call it.
+    struct DiagonalFont;
+
+    impl OutlineFont for DiagonalFont {
+        type Glyphs = Vec<Vec<(f64, f64)>>;
+
+        fn text_as_glyphs(
+            &self,
+            run: &str,
+            size: Vector2I,
+            position: Vector2I,
+            angle: EdaAngle,
+            mirror: bool,
+            origin: Vector2I,
+            _style: u32,
+            mut out: Option<&mut Self::Glyphs>,
+            bbox: Option<&mut Bounds>,
+        ) -> Vector2I {
+            let mut cursor = position;
+            for _ in run.chars() {
+                let (x, y) = (f64::from(cursor.x), f64::from(cursor.y));
+                if let Some(out) = out.as_deref_mut() {
+                    let place = |p| crate::font::place_point(p, angle, mirror, origin);
+                    out.push(vec![
+                        place((x, y)),
+                        place((x + f64::from(size.x), y - f64::from(size.y))),
+                    ]);
+                }
+                cursor.x += size.x;
+            }
+            if let Some(bbox) = bbox {
+                crate::font::merge_bounds(
+                    bbox,
+                    [position.x, position.y - size.y, cursor.x, position.y],
+                );
+            }
+            cursor
+        }
+
+        fn add_bar(
+            &self,
+            start: (f64, f64),
+            end: (f64, f64),
+            _thickness: i32,
+            angle: EdaAngle,
+            mirror: bool,
+            origin: Vector2I,
+            out: &mut Self::Glyphs,
+        ) {
+            let place = |p| crate::font::place_point(p, angle, mirror, origin);
+            out.push(vec![place(start), place(end)]);
+        }
+
+        fn is_stroke(&self) -> bool {
+            true
+        }
+
+        fn interline(&self, glyph_height: f64, line_spacing: f64) -> i32 {
+            (glyph_height * line_spacing) as i32
+        }
+
+        fn name(&self) -> &str {
+            "Diagonal"
+        }
+    }
+
+    /// Lays a run out and bars it through the trait alone, as generic layout code does.
+    fn barred<F: OutlineFont + ?Sized>(font: &F, run: &str, out: &mut F::Glyphs) -> Bounds {
+        let size = Vector2I::new(100, 200);
+        let mut bbox: Bounds = None;
+        let end = font.text_as_glyphs(
+            run,
+            size,
+            Vector2I::default(),
+            EdaAngle::ANGLE_0,
+            true,
+            Vector2I::default(),
+            crate::font::STYLE_OVERBAR,
+            Some(&mut *out),
+            Some(&mut bbox),
+        );
+        font.add_bar(
+            (0.0, -246.0),
+            (f64::from(end.x), -246.0),
+            20,
+            EdaAngle::ANGLE_0,
+            true,
+            Vector2I::default(),
+            out,
+        );
+        bbox
+    }
+
+    #[test]
+    fn a_font_implementing_the_whole_trait_lays_out_and_bars_a_run() {
+        let mut strokes = Vec::new();
+        let bbox = barred(&DiagonalFont, "ab", &mut strokes);
+        assert_eq!(bbox, Some([0, -200, 200, 0]));
+        assert_eq!(strokes.len(), 3);
+        // The bar is mirrored about the origin like the glyphs.
+        assert_eq!(strokes[2], vec![(0.0, -246.0), (-200.0, -246.0)]);
+        assert!(DiagonalFont.is_stroke());
     }
 }

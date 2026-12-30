@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use lf_board::align_distribute::{Alignment, Distribution, align_moves, distribute_moves};
 use lf_board::selection::{flip_point, item_position, modification_point, rotation_point};
-use lf_board::{Board, BoardItem, GeneratorKind, HorizAlign, ItemId};
+use lf_board::{Board, BoardItem, FontResolver, GeneratorKind, HorizAlign, ItemId};
 use lf_commit::{Change, Commit};
 use lf_geom::{Box2I, EdaAngle, FlipDirection, Vector2I};
 use lf_inspect::{Inspector, ResolvedFrame, pad_by_ref};
@@ -1123,6 +1123,7 @@ pub fn stage_duplicate(
     board: &mut Board,
     command: &Command,
     frame: &ResolvedFrame,
+    fonts: Option<&dyn FontResolver>,
 ) -> Result<StagedDuplicate, ApiError> {
     let Command::DuplicateItems {
         ids,
@@ -1193,6 +1194,7 @@ pub fn stage_duplicate(
     let how = Placing {
         create_nets: false,
         keep_paths: true,
+        fonts,
     };
     let staged = stage_entries(board, entries, how, None, frame)?;
     let added: Vec<ItemId> = tops.iter().map(|&at| staged.added[at]).collect();
@@ -1428,7 +1430,8 @@ pub fn stage_ungroup(
 /// selection is the handler's: `FilterCollectorForHierarchy`, then the locked filter, which
 /// refuses the call. Each text, field or text box takes the justification and keeps its
 /// position (`SetHorizJustify`); anything else is left alone. An outline-font text loses its
-/// render cache, as `ClearRenderCache` drops it.
+/// render cache, as `ClearRenderCache` drops it, and the commit lays it out again where the
+/// server has fonts.
 pub fn stage_justify_text(
     board: &Board,
     command: &Command,

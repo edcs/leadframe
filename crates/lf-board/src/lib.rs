@@ -38,6 +38,7 @@ pub mod line_ending;
 pub mod net_bus;
 pub mod net_settings;
 pub mod netinfo;
+pub mod outline_text;
 pub mod pad;
 pub mod pad_shape;
 pub mod padstack;
@@ -88,17 +89,21 @@ pub use design_settings::{
     DrillSymbolProfile, DrillTolerance, LAYER_CLASS_COUNT, LayerClass, LegacyDesignSettings,
     NetSettings, ZoneLayerProperties,
 };
-pub use eda_text::{EdaText, HorizAlign, RenderCache, TextAttributes, VertAlign};
+pub use eda_text::{
+    DynOutlineFont, EdaText, FontResolver, HorizAlign, OutlineFont, RenderCache, TextAttributes,
+    VertAlign,
+};
 pub use effective_shape::{Flash, effective_shape};
 pub use flashing::{Flashing, pad_flashes, via_flashes};
 pub use footprint::{
-    BodyLayer, EmbeddedFile, EmbeddedFileType, ExtrudedBody, ExtrusionMaterial, Footprint,
-    FootprintStackup, FootprintVariant, FpUnitInfo, LibId, Model3D,
+    BodyLayer, EmbeddedFile, EmbeddedFileType, EmbeddedFiles, ExtrudedBody, ExtrusionMaterial,
+    Footprint, FootprintStackup, FootprintVariant, FpUnitInfo, LibId, Model3D,
 };
 pub use item_transform::ItemTransform;
 pub use kiid::{ItemId, Kiid};
 pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
 pub use netinfo::NetInfo;
+pub use outline_text::{FontsUsed, RelayoutReport, TextPlacement, text_placement};
 pub use pad::{Pad, PadAttrib, PadProp, PadSimElectricalType};
 pub use padstack::{
     BackdrillMode, CopperLayerProps, CustomShapeZoneMode, DrillProps, DrillShape, DrillSpan,

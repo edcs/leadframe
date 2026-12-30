@@ -254,7 +254,7 @@ fn field_text(board: &Board, item: &BoardItem, name: &str) -> PropValue {
 }
 
 /// `GetField( name )->SetText( text )`, on the field's clone in `linked`. Like
-/// `EDA_TEXT::SetText`, it keeps the render cache.
+/// `EDA_TEXT::SetText`, it clears the render cache.
 fn set_field_text(
     board: &Board,
     item: &BoardItem,
@@ -271,6 +271,7 @@ fn set_field_text(
     };
     if let BoardItem::Field(f) = &mut field {
         f.text.text.text = text.to_string();
+        f.text.text.render_cache = None;
     }
     linked.insert(id, field);
     Ok(())

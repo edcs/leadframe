@@ -32,3 +32,4 @@ getrandom = { version = "0.3.4", features = ["wasm_js"] }
 # The project oracle's cache keys and set, for the save tests.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 lf-conformance = { path = "../lf-conformance" }
+lf-font = { path = "../lf-font" }

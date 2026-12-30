@@ -12,7 +12,10 @@ use std::thread::JoinHandle;
 
 use lf_board::effective_shape::board_net_settings;
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
-use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, Flashing, ItemId, ProjectSettings};
+use lf_board::{
+    Board, BoardChild, BoardItem, EmbeddedFileType, Flashing, FontResolver, ItemId,
+    ProjectSettings, RelayoutReport,
+};
 use lf_commit::{Change, History, SetupChange};
 use lf_connectivity::Connectivity;
 use lf_geom::EdaAngle;
@@ -88,6 +91,22 @@ pub struct Document {
     pub(crate) footprint_texts: FootprintTexts,
     /// The footprint libraries this board sees, when they aren't this machine's KiCad's.
     libraries: Option<Arc<Libraries>>,
+    /// The font lookup outline-font text is laid out with, if there is one here.
+    fonts: Fonts,
+}
+
+/// A document's or workspace's font lookup, if it has one.
+#[derive(Clone, Default)]
+pub(crate) struct Fonts(pub(crate) Option<Arc<dyn FontResolver>>);
+
+impl std::fmt::Debug for Fonts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Fonts(set)"
+        } else {
+            "Fonts(none)"
+        })
+    }
 }
 
 /// The work the index thread does before it builds, for tests that need it held back or failed.
@@ -304,6 +323,7 @@ impl Document {
             zones,
             footprint_texts: FootprintTexts::default(),
             libraries: None,
+            fonts: Fonts::default(),
         })
     }
 
@@ -485,6 +505,36 @@ impl Document {
         self.libraries = Some(libraries);
     }
 
+    /// Finds outline fonts with `fonts`. Without it the board finds none, and text keeps the
+    /// stroke font or the glyphs the file cached.
+    ///
+    /// The board's outline-font text is laid out again in the fonts it finds, as KiCad lays it
+    /// out again after clearing the caches as it loads a board. That isn't an edit: nothing is
+    /// committed, the board isn't marked modified and there is nothing to undo.
+    pub fn set_fonts(&mut self, fonts: Arc<dyn FontResolver>) {
+        self.fonts = Fonts(Some(fonts));
+        self.relayout_outline_text();
+    }
+
+    /// Lays the board's outline-font text out again with the font lookup, if there is one,
+    /// outside the history, and brings the query index up to date.
+    fn relayout_outline_text(&mut self) -> Option<RelayoutReport> {
+        let fonts = self.fonts.0.clone()?;
+        let (_, variables) = index_settings(self.project_view.as_ref());
+        let report = self
+            .board
+            .relayout_outline_text(fonts.as_ref(), |board, placement| {
+                placement.resolved_text(board, &variables)
+            });
+        self.index_changed(&report.items);
+        Some(report)
+    }
+
+    /// The font lookup given to [`Document::set_fonts`], if any.
+    pub fn fonts(&self) -> Option<&Arc<dyn FontResolver>> {
+        self.fonts.0.as_ref()
+    }
+
     /// The footprint libraries this board sees: those given to [`Document::set_libraries`], or
     /// else one process-wide set made from the environment on first use.
     pub fn libraries(&self) -> Arc<Libraries> {
@@ -640,10 +690,12 @@ impl Document {
 
     /// Replaces the board with the one in `bytes`, read from its file, discarding unsaved
     /// edits and the undo history. The revision rises by one, so it never repeats one that
-    /// clients have seen. On an error nothing changes.
+    /// clients have seen. The font lookup stays. On an error nothing changes.
     pub fn reload_from(&mut self, bytes: Vec<u8>) -> Result<(), ApiError> {
         let mut fresh = Document::from_bytes(&self.path, self.key.clone(), bytes)?;
         fresh.history = History::starting_at(self.revision() + 1);
+        fresh.fonts = std::mem::take(&mut self.fonts);
+        fresh.relayout_outline_text();
         *self = fresh;
         Ok(())
     }

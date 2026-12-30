@@ -1,5 +1,5 @@
 // Ported from KiCad: common/eda_text.cpp (EDA_TEXT::Format), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatLayer, formatLayers, formatPolyPts, formatRenderCache), common/io/kicad/kicad_io_utils.cpp (FormatUuid, FormatCustomProperties) @ e3efa3e
-// Deliberate differences: KiCad prints to the output formatter; these functions build the node and the board writer prettifies the whole tree. A render cache is written from the glyphs the item holds, where KiCad lays the text out again. Text colour and hyperlink are never written, as `CTL_OMIT_COLOR` and `CTL_OMIT_HYPERLINK` say for items in a board file, and they aren't in the model. Text for a replica (`write_board_transport`) names `F.Cu` and `B.Cu` for an item other than a zone on the outer pair, where a save writes `*.Cu`, which reads back on every copper layer.
+// Deliberate differences: KiCad prints to the output formatter; these functions build the node and the board writer prettifies the whole tree. A render cache is written from the glyphs the item holds, where KiCad lays the text out again (the board is laid out again when it is read with a font lookup), and a glyph outline with holes is written as the outline followed by its holes, where KiCad unions and fractures the glyph into one outline first: KiCad's parser reads the same shape back, and the conformance gate compares caches by shape. Text colour and hyperlink are never written, as `CTL_OMIT_COLOR` and `CTL_OMIT_HYPERLINK` say for items in a board file, and they aren't in the model. Text for a replica (`write_board_transport`) names `F.Cu` and `B.Cu` for an item other than a zone on the outer pair, where a save writes `*.Cu`, which reads back on every copper layer.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The pieces every drawing item writes: text effects, layers, polygon points, UUID and
@@ -214,16 +214,20 @@ pub(super) fn format_eda_text(t: &EdaText) -> Node {
     Node::List(effects)
 }
 
-/// `formatRenderCache`; `rotation` is the item's draw rotation.
+/// `formatRenderCache`; `rotation` is the item's draw rotation. `CALLBACK_GAL::DrawGlyph`
+/// calls back once per outline of each glyph, so each outline is a `polygon` of its own; an
+/// overbar is already an oval outline in the cache. An outline with holes is written as its
+/// outline and then its holes, each a `pts` list, where KiCad fractures the holes into the
+/// outline first: KiCad's parser reads the further lists as holes, so the shape is the same.
 pub(super) fn format_render_cache(cache: &RenderCache, rotation: lf_geom::EdaAngle) -> Node {
     let mut items = vec![
         sym("render_cache"),
         text(&cache.text),
         Node::Number(format_angle(rotation.0)),
     ];
-    for glyph in &cache.glyphs {
+    for outline in cache.glyphs.iter().flat_map(|glyph| &glyph.polys) {
         let mut polygon = vec![sym("polygon")];
-        for chain in glyph.polys.iter().flatten() {
+        for chain in outline {
             polygon.push(format_poly_pts(chain));
         }
         items.push(Node::List(polygon));

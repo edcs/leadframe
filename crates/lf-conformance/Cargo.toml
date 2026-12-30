@@ -23,4 +23,5 @@ toml = "0.9"
 
 [dev-dependencies]
 lf-board = { path = "../lf-board", features = ["test-support"] }
+lf-font = { path = "../lf-font" }
 lf-inspect = { path = "../lf-inspect" }

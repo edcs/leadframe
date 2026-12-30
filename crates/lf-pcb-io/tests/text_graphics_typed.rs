@@ -263,3 +263,81 @@ fn text_effects_round_trip() {
         text.replace(['\t', '\n'], "")
     );
 }
+
+/// `formatRenderCache` writes each outline of a glyph as its own `polygon`, as `CALLBACK_GAL`
+/// calls back once per outline, and a glyph with holes as one `polygon` whose first `pts` is
+/// the outline and whose holes follow, in order. KiCad's parser reads the further `pts` lists
+/// as holes, so the shape is KiCad's even though KiCad fractures the holes into the outline.
+#[test]
+fn a_glyph_with_holes_is_written_as_one_polygon() {
+    use lf_board::RenderCache;
+    use lf_geom::{EdaAngle, ShapeLineChain, ShapePolySet, Vector2I};
+
+    let square = |x0: i32, y0: i32, side: i32| {
+        ShapeLineChain::from_points(
+            vec![
+                Vector2I::new(x0, y0),
+                Vector2I::new(x0 + side, y0),
+                Vector2I::new(x0 + side, y0 + side),
+                Vector2I::new(x0, y0 + side),
+            ],
+            true,
+        )
+    };
+    // One glyph of two outlines, the first with two holes, as an outline font gives a glyph
+    // such as `%`.
+    let mut glyph = ShapePolySet::new();
+    let ring = glyph.add_outline(square(0, 0, 1_000_000));
+    glyph.add_hole(square(100_000, 100_000, 200_000), ring);
+    glyph.add_hole(square(500_000, 500_000, 200_000), ring);
+    glyph.add_outline(square(2_000_000, 0, 1_000_000));
+
+    let mut board = read_board(&board_with(
+        "\t(gr_text \"%\"\n\t\t(at 0 0 0)\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"11111111-1111-1111-1111-111111111111\")\n\t\t(effects\n\t\t\t(font\n\t\t\t\t(face \"Noto Sans\")\n\t\t\t\t(size 1 1)\n\t\t\t)\n\t\t)\n\t)\n",
+    ))
+    .unwrap();
+    let id = board
+        .children
+        .iter()
+        .find_map(|c| match c {
+            BoardChild::Item(id) if matches!(board.item(id), Some(BoardItem::Text(_))) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let Some(BoardItem::Text(text)) = board.item_mut(&id) else {
+        panic!("no text");
+    };
+    text.text.render_cache = Some(RenderCache {
+        text: "%".into(),
+        angle: EdaAngle::ANGLE_0,
+        glyphs: vec![glyph],
+    });
+    let out = write_board(&board).unwrap();
+    let start = out.find("(render_cache").unwrap();
+    let cache: String = out[start..]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cache = &cache[..cache.find("(uuid").unwrap_or(cache.len())];
+    assert_eq!(cache.matches("(polygon").count(), 2, "{cache}");
+    let polygons: Vec<&str> = cache.split("(polygon").skip(1).collect();
+    let first = polygons[0];
+    let pts: Vec<&str> = first.split("(pts").skip(1).collect();
+    assert_eq!(pts.len(), 3, "{first}");
+    assert!(
+        pts[0].starts_with(" (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1)"),
+        "{}",
+        pts[0]
+    );
+    assert!(
+        pts[1].starts_with(" (xy 0.1 0.1) (xy 0.3 0.1)"),
+        "{}",
+        pts[1]
+    );
+    assert!(
+        pts[2].starts_with(" (xy 0.5 0.5) (xy 0.7 0.5)"),
+        "{}",
+        pts[2]
+    );
+    assert_eq!(polygons[1].matches("(pts").count(), 1, "{}", polygons[1]);
+}

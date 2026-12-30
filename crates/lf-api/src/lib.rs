@@ -23,6 +23,7 @@ pub mod result;
 pub mod schema;
 pub mod setup;
 mod stale_zones;
+mod text_layout;
 pub mod tools;
 pub mod view;
 

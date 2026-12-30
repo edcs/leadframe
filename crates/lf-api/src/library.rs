@@ -352,9 +352,11 @@ impl Document {
             source: Source::Text(node),
             board_zone_names_only: false,
         };
+        let fonts = self.fonts().cloned();
         let how = Placing {
             create_nets: false,
             keep_paths: false,
+            fonts: fonts.as_deref(),
         };
         let staged = stage_entries(&mut self.board, vec![entry], how, None, frame)?;
         Ok(staged.changes)
@@ -523,7 +525,9 @@ fn set_reference(board: &mut Board, footprint: &ItemId, reference: &str) {
         if let Some(BoardItem::Field(field)) = board.item_mut(&key)
             && field.id == FieldId::Reference
         {
+            // `SetReference` through `SetText`, which clears the render cache.
             field.text.text.text = reference.to_string();
+            field.text.text.render_cache = None;
             return;
         }
     }

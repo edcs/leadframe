@@ -1,0 +1,587 @@
+(kicad_pcb
+	(version 20261217)
+	(generator "pcbnew")
+	(generator_version "11.0")
+	(general
+		(thickness 1.6)
+		(legacy_teardrops no)
+	)
+	(paper "A3")
+	(layers
+		(0 "F.Cu" signal)
+		(2 "B.Cu" signal)
+		(5 "F.SilkS" user "F.Silkscreen")
+		(7 "B.SilkS" user "B.Silkscreen")
+		(1 "F.Mask" user)
+		(3 "B.Mask" user)
+		(25 "Edge.Cuts" user)
+		(27 "Margin" user)
+		(31 "F.CrtYd" user "F.Courtyard")
+		(29 "B.CrtYd" user "B.Courtyard")
+		(35 "F.Fab" user)
+	)
+	(setup
+		(pad_to_mask_clearance 0)
+		(allow_soldermask_bridges_in_footprints no)
+		(tenting
+			(front yes)
+			(back yes)
+		)
+		(covering
+			(front no)
+			(back no)
+		)
+		(plugging
+			(front no)
+			(back no)
+		)
+		(capping no)
+		(filling no)
+		(pcbplotparams
+			(layerselection 0x00000000_00000000_55555555_5755f5ff)
+			(plot_on_all_layers_selection 0x00000000_00000000_00000000_00000000)
+			(disableapertmacros no)
+			(usegerberextensions no)
+			(usegerberattributes yes)
+			(usegerberadvancedattributes yes)
+			(creategerberjobfile yes)
+			(dashed_line_dash_ratio 12)
+			(dashed_line_gap_ratio 3)
+			(svgprecision 4)
+			(pngdpi 300)
+			(pngantialias yes)
+			(plotframeref no)
+			(mode 1)
+			(useauxorigin no)
+			(pdf_front_fp_property_popups yes)
+			(pdf_back_fp_property_popups yes)
+			(pdf_metadata yes)
+			(pdf_single_document no)
+			(dxfpolygonmode yes)
+			(dxfimperialunits yes)
+			(dxfusepcbnewfont yes)
+			(psnegative no)
+			(psa4output no)
+			(plot_black_and_white yes)
+			(sketchpadsonfab no)
+			(plotpadnumbers no)
+			(hidednponfab no)
+			(sketchdnponfab yes)
+			(crossoutdnponfab yes)
+			(subtractmaskfromsilk no)
+			(outputformat 1)
+			(mirror no)
+			(drillshape 1)
+			(scaleselection 1)
+			(outputdirectory "")
+		)
+	)
+	(footprint "Leadframe:Outline_Fields"
+		(layer "F.Cu")
+		(uuid "7e7e0000-0000-4000-8000-000000000033")
+		(transform
+			(translate 250 45)
+			(rotate 30)
+			(scale 1 1)
+		)
+		(property "Reference" "U7"
+			(at 0 -3 30)
+			(layer "F.SilkS")
+			(uuid "7e7e0000-0000-4000-8000-000000000034")
+			(effects
+				(font
+					(face "Lato")
+					(size 1.2 1.2)
+					(thickness 0.18)
+				)
+			)
+		)
+		(property "Value" "Outline fields"
+			(at 0 3 30)
+			(layer "F.Fab")
+			(uuid "7e7e0000-0000-4000-8000-000000000035")
+			(effects
+				(font
+					(face "Liberation Mono")
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 30)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "7e7e0000-0000-4000-8000-000000000036")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 30)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "7e7e0000-0000-4000-8000-000000000037")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(duplicate_pad_numbers_are_jumpers no)
+		(fp_rect
+			(start -4 -1.5)
+			(end 4 1.5)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.Fab")
+			(uuid "7e7e0000-0000-4000-8000-000000000038")
+		)
+		(embedded_fonts no)
+	)
+	(gr_rect
+		(start 5 5)
+		(end 335 140)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(fill no)
+		(layer "Edge.Cuts")
+		(uuid "7e7e0000-0000-4000-8000-000000000040")
+	)
+	(gr_text "FreeMono qwerty"
+		(at 20 25 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000003")
+		(effects
+			(font
+				(face "FreeMono")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "FreeMono Bold Italic"
+		(at 80 45 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000012")
+		(effects
+			(font
+				(face "FreeMono")
+				(size 1.5 1.5)
+				(thickness 0.2)
+				(bold yes)
+				(italic yes)
+			)
+		)
+	)
+	(gr_text "Line one\nLine two\nThird line"
+		(at 140 32 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000016")
+		(effects
+			(font
+				(face "Lato")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+			(justify left)
+		)
+	)
+	(gr_text "Lato Regular Agy"
+		(at 20 20 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000002")
+		(effects
+			(font
+				(face "Lato")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "~{RESET} and ~{CS}"
+		(at 140 15 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000013")
+		(effects
+			(font
+				(face "Lato")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text ""
+		(at 250 20 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000032")
+		(effects
+			(font
+				(face "Lato")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "Lato Bold"
+		(at 80 15 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000006")
+		(effects
+			(font
+				(face "Lato")
+				(size 1.5 1.5)
+				(thickness 0.2)
+				(bold yes)
+			)
+		)
+	)
+	(gr_text "Lato Italic"
+		(at 80 20 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000007")
+		(effects
+			(font
+				(face "Lato")
+				(size 1.5 1.5)
+				(thickness 0.2)
+				(italic yes)
+			)
+		)
+	)
+	(gr_text "Turned 90"
+		(at 160 60 90)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000026")
+		(effects
+			(font
+				(face "Lato")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "Lato Thin faked bold"
+		(at 80 40 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000011")
+		(effects
+			(font
+				(face "Lato Thin")
+				(size 1.5 1.5)
+				(thickness 0.2)
+				(bold yes)
+			)
+		)
+	)
+	(gr_text "Liberation Mono Abc 123"
+		(at 20 15 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000001")
+		(effects
+			(font
+				(face "Liberation Mono")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "A	B	C"
+		(at 140 25 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000015")
+		(effects
+			(font
+				(face "Liberation Mono")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "Mono Bold Italic"
+		(at 80 25 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000008")
+		(effects
+			(font
+				(face "Liberation Mono")
+				(size 1.5 1.5)
+				(thickness 0.2)
+				(bold yes)
+				(italic yes)
+			)
+		)
+	)
+	(gr_text "The quick brown fox jumps over the lazy dog 0123456789 The quick brown fox jumps over the lazy dog 0123456789 The quick brown fox jumps over the lazy dog 0123456789 The quick bro"
+		(at 170 130 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000031")
+		(effects
+			(font
+				(face "Liberation Mono")
+				(size 2 2)
+				(thickness 0.3)
+			)
+		)
+	)
+	(gr_text "Align LT\nsecond"
+		(at 30 55 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000017")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.2 1.2)
+				(thickness 0.15)
+			)
+			(justify left top)
+		)
+	)
+	(gr_text "Align LC\nsecond"
+		(at 30 67 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000020")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.2 1.2)
+				(thickness 0.15)
+			)
+			(justify left)
+		)
+	)
+	(gr_text "Align LB\nsecond"
+		(at 30 79 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000023")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.2 1.2)
+				(thickness 0.15)
+			)
+			(justify left bottom)
+		)
+	)
+	(gr_text "Align CT\nsecond"
+		(at 70 55 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000018")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.2 1.2)
+				(thickness 0.15)
+			)
+			(justify top)
+		)
+	)
+	(gr_text "Align CC\nsecond"
+		(at 70 67 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000021")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.2 1.2)
+				(thickness 0.15)
+			)
+		)
+	)
+	(gr_text "Align CB\nsecond"
+		(at 70 79 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000024")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.2 1.2)
+				(thickness 0.15)
+			)
+			(justify bottom)
+		)
+	)
+	(gr_text "Align RT\nsecond"
+		(at 110 55 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000019")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.2 1.2)
+				(thickness 0.15)
+			)
+			(justify right top)
+		)
+	)
+	(gr_text "Align RC\nsecond"
+		(at 110 67 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000022")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.2 1.2)
+				(thickness 0.15)
+			)
+			(justify right)
+		)
+	)
+	(gr_text "Align RB\nsecond"
+		(at 110 79 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000025")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.2 1.2)
+				(thickness 0.15)
+			)
+			(justify right bottom)
+		)
+	)
+	(gr_text "Noto Sans Wave"
+		(at 20 30 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000004")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "x^{2} + H_{2}O"
+		(at 140 20 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000014")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "Noto Sans Bold"
+		(at 80 30 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000009")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.5 1.5)
+				(thickness 0.2)
+				(bold yes)
+			)
+		)
+	)
+	(gr_text "Noto Sans Italic"
+		(at 80 35 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000010")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.5 1.5)
+				(thickness 0.2)
+				(italic yes)
+			)
+		)
+	)
+	(gr_text "Turned 37.5"
+		(at 180 70 37.5)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000027")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "Ubuntu Sans stands in"
+		(at 20 35 0)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000005")
+		(effects
+			(font
+				(face "Ubuntu Sans")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+		)
+	)
+	(gr_text "Mirrored 90"
+		(at 200 100 90)
+		(layer "B.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000029")
+		(effects
+			(font
+				(face "FreeMono")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+			(justify mirror)
+		)
+	)
+	(gr_text "Mirrored flat"
+		(at 160 95 0)
+		(layer "B.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000028")
+		(effects
+			(font
+				(face "Lato")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+			(justify mirror)
+		)
+	)
+	(gr_text "Mirrored ~{37.5}\nand x^{2}"
+		(at 220 80 37.5)
+		(layer "B.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000030")
+		(effects
+			(font
+				(face "Liberation Mono")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+			(justify right top mirror)
+		)
+	)
+	(gr_text_box "Boxed Noto"
+		(start 230 55)
+		(end 270 62)
+		(margins 1 1 1 1)
+		(layer "F.SilkS")
+		(uuid "7e7e0000-0000-4000-8000-000000000039")
+		(effects
+			(font
+				(face "Noto Sans")
+				(size 1.5 1.5)
+				(thickness 0.2)
+			)
+			(justify left top)
+		)
+		(border yes)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(knockout no)
+	)
+	(embedded_fonts no)
+)

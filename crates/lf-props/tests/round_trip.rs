@@ -442,17 +442,28 @@ fn stroke_font_text_can_change() {
     assert_eq!(text.text.attributes.stroke_width, 0);
 }
 
+/// The render cache of a board text.
+fn cache_of(item: &BoardItem) -> Option<&lf_board::RenderCache> {
+    match item {
+        BoardItem::Text(t) => t.text.render_cache.as_ref(),
+        _ => panic!("a text"),
+    }
+}
+
+/// Every setter KiCad clears the render cache in clears an outline-font text's cache, `Text`
+/// included (`cacheShownText`), for the caller to lay the text out again.
 #[test]
-fn outline_font_text_change_is_unsupported() {
+fn outline_font_text_change_clears_the_cache() {
     let board = board("demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb");
     let frame = Frame::default().resolve(&board);
     let id = first_text_where(&board, |t| {
         !lf_board::eda_text::is_stroke_font_name(&t.attributes.font_name)
+            && t.render_cache.is_some()
     })
-    .expect("an outline font text");
-    let message = "outline-font text can't be changed until text layout is ported";
+    .expect("an outline font text with a cache");
     let shown = item_properties(&board, &id, &frame);
     for name in [
+        "Text",
         "Bold",
         "Italic",
         "Mirrored",
@@ -469,17 +480,15 @@ fn outline_font_text_change_is_unsupported() {
         let other = match desc.ty {
             PropType::Bool => json!(now != "true"),
             PropType::Choice => json!(desc.choices.iter().find(|c| *c != now).expect("another")),
-            PropType::Text => json!("KiCad Font"),
+            PropType::Text if name == "Font" => json!("KiCad Font"),
+            PropType::Text => json!("hello"),
             _ => json!(now.parse::<f64>().expect("a number") + 1.0),
         };
-        match set(&board, &id, name, other.clone(), &frame) {
-            Err(PropError::Unsupported(m)) => assert_eq!(m, message, "{name}"),
-            other => panic!("{name} = {other:?}"),
-        }
+        let item =
+            set(&board, &id, name, other.clone(), &frame).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(cache_of(&item).is_none(), "{name}");
     }
-    // What KiCad changes without touching the glyphs still works, and so does sending back
-    // what the text already has.
-    set(&board, &id, "Text", json!("hello"), &frame).expect("the text sets");
+    // Sending back what the text already has changes nothing else.
     let item = board.item(&id).expect("the text");
     for prop in item_properties(&board, &id, &frame) {
         let desc = desc("text", &prop.name);
@@ -487,6 +496,9 @@ fn outline_font_text_change_is_unsupported() {
         let value = parse_value(desc, &json!(prop.value)).expect("the value parses");
         desc.apply(&board, &id, &mut copy, value, &frame)
             .unwrap_or_else(|e| panic!("{}: {e}", prop.name));
+        if let BoardItem::Text(t) = &mut copy {
+            t.text.render_cache = cache_of(item).cloned();
+        }
         assert_eq!(&copy, item, "{}", prop.name);
     }
 }

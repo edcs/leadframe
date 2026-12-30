@@ -407,20 +407,76 @@ fn unknown_net_refused() {
     assert_eq!(property(&mut ws, &ids[1], "Net"), "NO_SUCH_NET");
 }
 
+const ARIAL_TEXT: &str = "(gr_text \"HELLO\" (at 100 80) (layer \"F.SilkS\") \
+                          (uuid \"cccccccc-0000-4000-8000-000000000001\") \
+                          (effects (font (face \"Arial\") (size 1 1) (thickness 0.15))))";
+
+fn fonts_installed() -> bool {
+    if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+        eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+        return false;
+    }
+    true
+}
+
+/// The render cache of the board text `id`.
+fn text_cache(ws: &Workspace, id: &str) -> Option<lf_board::RenderCache> {
+    match ws.documents()[0].board.item(&Kiid::parse(id).unwrap()) {
+        Some(BoardItem::Text(t)) => t.text.render_cache.clone(),
+        _ => panic!("{id} is not a board text"),
+    }
+}
+
+/// The cache `GetRenderCache` gives the board text `id` in the font the system's lookup finds.
+fn laid_out(ws: &Workspace, id: &str) -> lf_board::RenderCache {
+    use lf_board::FontResolver;
+    let board = &ws.documents()[0].board;
+    let item = board.item(&Kiid::parse(id).unwrap()).unwrap();
+    let placement = lf_board::text_placement(item, None).unwrap();
+    let a = &placement.text.attributes;
+    let font = lf_font::SystemFonts::new()
+        .resolve(&a.font_name, a.bold, a.italic, &board.embedded_files)
+        .expect("fontconfig finds a font");
+    let resolved = placement.resolved_text(board, &Default::default());
+    placement.layout(&resolved, font.as_ref())
+}
+
+/// Outline-font text without a render cache, given as text or by kind, is laid out as it is
+/// added, and the result says which font stood in for the face.
 #[test]
-fn outline_font_text_is_unsupported() {
-    let mut ws = opened("outline_font_text_is_unsupported");
-    let text = "(gr_text \"HELLO\" (at 100 80) (layer \"F.SilkS\") \
-                (uuid \"cccccccc-0000-4000-8000-000000000001\") \
-                (effects (font (face \"Arial\") (size 1 1) (thickness 0.15))))";
-    let e = add(&mut ws, json!([{ "sexpr": text }])).unwrap_err();
-    assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
-    let e = add(
-        &mut ws,
+fn outline_font_text_is_laid_out() {
+    if !fonts_installed() {
+        return;
+    }
+    let mut ws = opened("outline_font_text_is_laid_out");
+    ws.set_fonts(std::sync::Arc::new(lf_font::SystemFonts::new()));
+    for items in [
+        json!([{ "sexpr": ARIAL_TEXT }]),
         json!([{"kind": "text", "properties": {"Text": "HI", "Font": "Arial"}}]),
-    )
-    .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
+    ] {
+        let result = add(&mut ws, items.clone()).unwrap_or_else(|e| panic!("{items}: {e:?}"));
+        let id = &added(&result)[0];
+        let cache = text_cache(&ws, id).expect("laid out");
+        assert!(!cache.glyphs.is_empty(), "{items}");
+        assert_eq!(cache, laid_out(&ws, id), "{items}");
+        assert!(result["fonts_used"]["Arial"].is_string(), "{result}");
+    }
+    assert_eq!(revision(&ws), 2);
+}
+
+/// Without a font lookup, outline-font text without a cache is refused, naming its font.
+#[test]
+fn without_a_resolver_outline_text_is_refused() {
+    let mut ws = opened("without_a_resolver_outline_text_is_refused");
+    for items in [
+        json!([{ "sexpr": ARIAL_TEXT }]),
+        json!([{"kind": "text", "properties": {"Text": "HI", "Font": "Arial"}}]),
+    ] {
+        let e = add(&mut ws, items.clone()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
+        assert!(e.message.contains("Arial"), "{e:?}");
+        assert!(!e.message.contains("ported"), "{e:?}");
+    }
     assert_eq!(revision(&ws), 0);
 }
 

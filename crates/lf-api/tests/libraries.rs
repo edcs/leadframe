@@ -1145,3 +1145,169 @@ fn a_missing_global_table_starts_from_kicads_first_run_table() {
     // There was no file to keep a copy of.
     assert!(!settings.join("fp-lib-table.bak").exists());
 }
+
+/// A library footprint whose reference is in Lato, with glyphs cached for its library text, as
+/// KiCad saves outline-font text.
+const OUTLINED: &str = r#"(footprint "Outlined"
+	(version 20241229)
+	(generator "pcbnew")
+	(layer "F.Cu")
+	(property "Reference" "REF**"
+		(at 0 -2 0)
+		(layer "F.SilkS")
+		(effects (font (face "Lato") (size 1 1) (thickness 0.15)))
+		(render_cache "REF**" 0 (polygon (pts (xy 0 -2) (xy 1 -2) (xy 1 -3))))
+	)
+	(property "Value" "Outlined"
+		(at 0 2 0)
+		(layer "F.Fab")
+		(effects (font (size 1 1) (thickness 0.15)))
+	)
+	(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask"))
+)
+"#;
+
+/// The Reference field of footprint `fp`.
+fn reference_field(ws: &Workspace, fp: &Value) -> (lf_board::ItemId, lf_board::Field) {
+    let board = &ws.documents()[0].board;
+    let key = lf_board::Kiid::parse(fp.as_str().unwrap()).unwrap();
+    let Some(lf_board::BoardItem::Footprint(footprint)) = board.item(&key) else {
+        panic!("{fp} isn't a footprint");
+    };
+    footprint
+        .fields
+        .iter()
+        .find_map(|f| match board.item(f) {
+            Some(lf_board::BoardItem::Field(field)) if field.name() == "Reference" => {
+                Some((*f, (**field).clone()))
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A footprint placed with a reference of its own takes it through `SetText`, so its
+/// outline-font reference is laid out in the new text, not kept in the library's glyphs.
+#[test]
+fn a_placed_outline_font_reference_is_laid_out_in_its_reference() {
+    if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+        eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+        return;
+    }
+    use lf_board::FontResolver;
+    let (mut ws, dir) = opened_for_placing("place-outlined");
+    write(&dir.join("archive.pretty/Outlined.kicad_mod"), OUTLINED);
+    ws.set_fonts(Arc::new(lf_font::SystemFonts::new()));
+    let r = place(
+        &mut ws,
+        json!({"library": "Archive", "name": "Outlined", "x": 5.0, "y": 5.0, "reference": "U5"}),
+    )
+    .unwrap();
+    let (id, field) = reference_field(&ws, &r["added"][0]);
+    let cache = field.text.text.render_cache.expect("laid out");
+    assert_eq!(cache.text, "U5");
+    let board = &ws.documents()[0].board;
+    let owners = lf_board::outline_text::footprint_owners(board);
+    let placement =
+        lf_board::text_placement(board.item(&id).unwrap(), owners.get(&id).copied()).unwrap();
+    let font = lf_font::SystemFonts::new()
+        .resolve("Lato", false, false, &board.embedded_files)
+        .unwrap();
+    assert_eq!(cache, placement.layout("U5", font.as_ref()));
+    assert_eq!(r["fonts_used"]["Lato"], "Lato", "{r}");
+}
+
+/// Without fonts the placement goes through, as it did before Leadframe laid text out: the
+/// renamed reference loses its glyphs rather than keep the library's.
+#[test]
+fn without_fonts_a_placed_outline_font_reference_loses_its_glyphs() {
+    let (mut ws, dir) = opened_for_placing("place-outlined-no-fonts");
+    write(&dir.join("archive.pretty/Outlined.kicad_mod"), OUTLINED);
+    let r = place(
+        &mut ws,
+        json!({"library": "Archive", "name": "Outlined", "x": 5.0, "y": 5.0, "reference": "U5"}),
+    )
+    .unwrap();
+    let (_, field) = reference_field(&ws, &r["added"][0]);
+    assert_eq!(field.text.text.text, "U5");
+    assert!(field.text.text.render_cache.is_none());
+}
+
+/// A lookup that finds nothing, as the server's does where fontconfig can't be opened.
+struct NoFonts;
+
+impl lf_board::FontResolver for NoFonts {
+    fn resolve(
+        &self,
+        _: &str,
+        _: bool,
+        _: bool,
+        _: &lf_board::EmbeddedFiles,
+    ) -> Option<Arc<lf_board::DynOutlineFont>> {
+        None
+    }
+}
+
+/// A lookup that finds no font is the same as none: the renamed reference goes through and
+/// loses its glyphs.
+#[test]
+fn when_no_font_is_found_a_placed_outline_font_reference_loses_its_glyphs() {
+    let (mut ws, dir) = opened_for_placing("place-outlined-none-found");
+    write(&dir.join("archive.pretty/Outlined.kicad_mod"), OUTLINED);
+    ws.set_fonts(Arc::new(NoFonts));
+    let r = place(
+        &mut ws,
+        json!({"library": "Archive", "name": "Outlined", "x": 5.0, "y": 5.0, "reference": "U5"}),
+    )
+    .unwrap();
+    let (_, field) = reference_field(&ws, &r["added"][0]);
+    assert_eq!(field.text.text.text, "U5");
+    assert!(field.text.text.render_cache.is_none());
+    assert!(r.get("fonts_used").is_none(), "{r}");
+}
+
+/// A library footprint whose Value is in Lato with no glyphs: the placement doesn't rename it.
+const OUTLINED_BARE: &str = r#"(footprint "OutlinedBare"
+	(version 20241229)
+	(generator "pcbnew")
+	(layer "F.Cu")
+	(property "Reference" "REF**"
+		(at 0 -2 0)
+		(layer "F.SilkS")
+		(effects (font (size 1 1) (thickness 0.15)))
+	)
+	(property "Value" "OutlinedBare"
+		(at 0 2 0)
+		(layer "F.Fab")
+		(effects (font (face "Lato") (size 1 1) (thickness 0.15)))
+	)
+	(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask"))
+)
+"#;
+
+/// A placed footprint with outline-font text and no glyphs is refused without a font for it,
+/// whether there is no lookup or the lookup finds nothing.
+#[test]
+fn without_a_font_a_placed_footprint_with_outline_text_without_glyphs_is_refused() {
+    let lookups: [(&str, Option<Arc<dyn lf_board::FontResolver>>); 2] = [
+        ("place-bare-no-lookup", None),
+        ("place-bare-none-found", Some(Arc::new(NoFonts))),
+    ];
+    for (name, fonts) in lookups {
+        let (mut ws, dir) = opened_for_placing(name);
+        write(
+            &dir.join("archive.pretty/OutlinedBare.kicad_mod"),
+            OUTLINED_BARE,
+        );
+        if let Some(fonts) = fonts {
+            ws.set_fonts(fonts);
+        }
+        let e = place(
+            &mut ws,
+            json!({"library": "Archive", "name": "OutlinedBare", "x": 5.0, "y": 5.0}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, lf_api::ErrorCode::Unsupported, "{name}: {e:?}");
+        assert!(e.message.contains("\"Lato\""), "{name}: {e:?}");
+    }
+}

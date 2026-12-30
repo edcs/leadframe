@@ -18,9 +18,11 @@
 //!   Leadframe's. Colours aren't compared: KiCad's plot colours aren't its editor's. A pixel
 //!   differs when one side covers it and the other has no ink within a pixel of it (see
 //!   [`compare`]), and a plot's lines thinner than a pixel are drawn a pixel wide.
-//! - Barcodes (drawn as stand-ins), outline-font text without a matching cache (drawn
-//!   approximately), text in a font the machine lacks, drill charts off their own layer and via
-//!   holes are masked out by their bounding boxes (see [`masks`]).
+//! - Outline-font text is laid out again in the fonts the system's fontconfig finds, as KiCad
+//!   lays it out as it loads a board. Barcodes (drawn as stand-ins), outline-font text without
+//!   a matching cache (drawn approximately), text in a face the font lookup can't find and
+//!   outline-font table cells (both keep the file's glyphs), drill charts off their own layer
+//!   and via holes are masked out by their bounding boxes (see [`masks`]).
 //! - A layer fails when the pixels covered on one side only, over the pixels KiCad covers, are
 //!   more than [`TOLERANCE`]. `corpus/allowlist.toml`'s `[render_exceptions]` lists the layers
 //!   allowed to because KiCad's plot and view differ, and `[render_gaps]` those allowed to
@@ -37,7 +39,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use lf_board::{Board, KicadT, PcbLayerId};
+use lf_board::{Board, FontResolver, KicadT, PcbLayerId};
 use lf_conformance::Allowlist;
 use lf_conformance::oracle;
 use lf_render::LayerMask;
@@ -68,8 +70,8 @@ const MASK_MARGIN_SHARE: f64 = 0.1;
 /// The share for a barcode, whose stand-in is its symbol's box where KiCad adds the text and
 /// the knockout margins round it.
 const BARCODE_MARGIN_SHARE: f64 = 0.25;
-/// For text in a font the oracle's machine lacks, set in a substitute: the margin across the
-/// lines, in text heights (another font's ascenders and descenders), ...
+/// For text Leadframe keeps the file's glyphs for, which KiCad sets in a substitute: the margin
+/// across the lines, in text heights (another font's ascenders and descenders), ...
 const FONT_MARGIN_ACROSS: f64 = 0.5;
 /// ... and along them, in text heights or as a share of the run, whichever is more. Another
 /// font's advances make a run longer or shorter, and a text anchored at one end grows all to
@@ -597,8 +599,9 @@ fn plots(
 /// The boxes to mask, by layer, in board units: the items drawn as stand-ins or approximately,
 /// on their layers, each drill chart on every layer but its own, as KiCad's plotter draws
 /// a chart's symbols on every layer it plots (`PlotChartSymbols` doesn't check the layer)
-/// where its view draws them on the chart's, and each via's hole (see [`via_holes`]).
-fn masks(board: &Board, scene: &mut lf_render::Scene) -> Masks {
+/// where its view draws them on the chart's, and each via's hole (see [`via_holes`]). `fonts`
+/// is the lookup the board's text was laid out again with.
+fn masks(board: &Board, scene: &mut lf_render::Scene, fonts: &dyn FontResolver) -> Masks {
     let ids: Vec<_> = {
         let inspector = scene.inspector(board);
         board
@@ -622,25 +625,23 @@ fn masks(board: &Board, scene: &mut lf_render::Scene) -> Masks {
             out.entry(layer).or_default().push(rect);
         }
     }
-    // Text in an outline font the oracle's machine lacks: kicad-cli lays it out again in the
-    // font fontconfig substitutes, where Leadframe draws the render cache the file holds.
-    let installed = installed_fonts();
-    let embedded: BTreeSet<String> = board
-        .embedded_files
-        .keys()
-        .map(|name| font_key(name))
-        .collect();
-    let missing = |face: &str| {
-        !lf_board::eda_text::is_stroke_font_name(face)
-            && !installed.contains(&font_key(face))
-            && !embedded
-                .iter()
-                .any(|file| file.starts_with(&font_key(face)))
+    // Outline-font text Leadframe keeps the file's render cache for, where kicad-cli lays it
+    // out again: text in a face the font lookup can't find at all, and table cells, which
+    // aren't laid out again. Every other outline-font text was laid out again in the font
+    // fontconfig substitutes for its face, the one kicad-cli uses too.
+    let missing = |item: &lf_board::BoardItem, a: &lf_board::eda_text::TextAttributes| {
+        !lf_board::eda_text::is_stroke_font_name(&a.font_name)
+            && (matches!(
+                item,
+                lf_board::BoardItem::Table(_) | lf_board::BoardItem::DrillChart(_)
+            ) || fonts
+                .resolve(&a.font_name, a.bold, a.italic, &board.embedded_files)
+                .is_none())
     };
-    let mut fonts: BTreeMap<PcbLayerId, Vec<[f64; 4]>> = BTreeMap::new();
+    let mut font_masks: BTreeMap<PcbLayerId, Vec<[f64; 4]>> = BTreeMap::new();
     for (id, item) in board.items() {
         let texts = item_texts(item);
-        if !texts.iter().any(|t| missing(&t.font_name)) {
+        if !texts.iter().any(|t| missing(item, t)) {
             continue;
         }
         let Some(rect) = scene.items_bounds(&[*id]) else {
@@ -649,7 +650,7 @@ fn masks(board: &Board, scene: &mut lf_render::Scene) -> Masks {
         let rect = font_mask(&texts, rect);
         for layer in board.item_layer_set(id).seq() {
             out.entry(layer).or_default().push(rect);
-            fonts.entry(layer).or_default().push(rect);
+            font_masks.entry(layer).or_default().push(rect);
         }
     }
     for (id, item) in board.items() {
@@ -671,7 +672,10 @@ fn masks(board: &Board, scene: &mut lf_render::Scene) -> Masks {
     for (layer, rects) in thick_circles(board, scene) {
         out.entry(layer).or_default().extend(rects);
     }
-    Masks { all: out, fonts }
+    Masks {
+        all: out,
+        fonts: font_masks,
+    }
 }
 
 /// Whether a layer whose missing-font mask hides `share` of what either side draws may pass,
@@ -699,7 +703,8 @@ fn font_cap_check(share: f64, listed: Option<f64>) -> Result<(), String> {
 }
 
 /// The boxes [`masks`] leaves out, by layer, in board units: all of them, and those for text
-/// in a font the machine lacks, whose share of a layer is capped ([`FONT_MASK_CAP`]).
+/// whose glyphs Leadframe keeps from the file (see [`masks`]), whose share of a layer is capped
+/// ([`FONT_MASK_CAP`]).
 struct Masks {
     all: BTreeMap<PcbLayerId, Vec<[f64; 4]>>,
     fonts: BTreeMap<PcbLayerId, Vec<[f64; 4]>>,
@@ -831,10 +836,17 @@ fn font_key(name: &str) -> String {
         .collect()
 }
 
-/// The font families fontconfig knows, by [`font_key`]; none when `fc-list` can't run, so
-/// that all outline-font text is masked.
+/// The font families fontconfig knows, by [`font_key`]; none when `fc-list` can't run. The
+/// system's `/usr/bin/fc-list` is asked where there is one, as kicad-cli links the system's
+/// fontconfig: another, such as Linuxbrew's, can see other fonts.
 fn installed_fonts() -> BTreeSet<String> {
-    let Ok(out) = Command::new("fc-list").args([":", "family"]).output() else {
+    let system = Path::new("/usr/bin/fc-list");
+    let cli = if system.exists() {
+        system
+    } else {
+        Path::new("fc-list")
+    };
+    let Ok(out) = Command::new(cli).args([":", "family"]).output() else {
         return BTreeSet::new();
     };
     String::from_utf8_lossy(&out.stdout)
@@ -867,7 +879,7 @@ struct Tally {
     layers: usize,
     passed: usize,
     excepted: usize,
-    /// For each layer with text in a font this machine lacks, the share of it masked.
+    /// For each layer with text in a font this machine can't find, the share of it masked.
     font_masked: Vec<String>,
     /// Layers that differ by a known gap `[render_gaps]` lists.
     gaps: usize,
@@ -888,8 +900,17 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let out_dir = root.join("target/tmp/render-check");
     fs::remove_dir_all(&out_dir).ok();
     let mut tally = Tally::default();
+    let fonts = lf_font::SystemFonts::new();
     for rel in &boards(root, &set, CI_SET)? {
-        if let Err(e) = check_board(root, rel, &allow, oracle.as_ref(), &out_dir, &mut tally) {
+        if let Err(e) = check_board(
+            root,
+            rel,
+            &allow,
+            &fonts,
+            oracle.as_ref(),
+            &out_dir,
+            &mut tally,
+        ) {
             tally.failures.push(format!("{rel}: {e}"));
         }
     }
@@ -955,6 +976,7 @@ fn check_board(
     root: &Path,
     rel: &str,
     allow: &Allowlist,
+    fonts: &dyn FontResolver,
     oracle: Option<&Oracle>,
     out_dir: &Path,
     tally: &mut Tally,
@@ -979,6 +1001,8 @@ fn check_board(
         .map_err(|e| format!("reading its project: {e}"))?
         .map(|p| p.text_variables)
         .unwrap_or_default();
+    // KiCad lays outline-font text out again as it loads a board, and so does the server.
+    board.relayout_outline_text(fonts, |b, p| p.resolved_text(b, &text_variables));
     // The cache key: the board, its project and what is asked of kicad-cli.
     let mut key = bytes;
     key.push(0);
@@ -1003,7 +1027,7 @@ fn check_board(
         ..Options::default()
     };
     let mut scene = offscreen::scene(&board, &opts);
-    let masks = masks(&board, &mut scene);
+    let masks = masks(&board, &mut scene, fonts);
     let mut excepted_seen = BTreeSet::new();
     for (layer, _) in board.layers.iter() {
         let name = layer.standard_name();
@@ -1069,7 +1093,7 @@ fn check_board(
         if let Some((hidden, drawn)) = font_share {
             let share = hidden as f64 / drawn.max(1) as f64;
             let line = format!(
-                "{rel} {name}: {:.1}% of what is drawn masked for fonts this machine lacks",
+                "{rel} {name}: {:.1}% of what is drawn masked for fonts this machine can't find",
                 100.0 * share
             );
             let listed = caps.and_then(|c| c.get(&name));
@@ -1130,7 +1154,7 @@ fn check_board(
     for name in caps.into_iter().flat_map(|c| c.keys()) {
         if !caps_seen.contains(name) {
             tally.failures.push(format!(
-                "{rel} {name}: [font_cap] lists a layer with no text in a font this machine lacks"
+                "{rel} {name}: [font_cap] lists a layer with no text in a font this machine can't find"
             ));
         }
     }

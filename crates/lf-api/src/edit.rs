@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked) @ e3efa3e
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is laid out by the commit (`crate::text_layout`), and is `unsupported` where the server has no font for it; a table cell in an outline font without its cache is `unsupported`, as table cells aren't laid out again. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `set_properties`, `add_items` and `delete_items`: the changes that setting properties on
@@ -7,15 +7,15 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use lf_board::eda_text::is_stroke_font_name;
 use lf_board::effective_shape::board_net_settings;
 use lf_board::footprint_defaults::ItemStyles;
 use lf_board::net_settings::CompiledNetSettings;
+use lf_board::outline_text::{needs_layout, text_of};
 use lf_board::padstack::is_back_layer;
 use lf_board::{
-    Arc, Board, BoardChild, BoardItem, EdaText, Footprint, GeneratorKind, HorizAlign, ItemId, Kiid,
-    LAYER_CLASS_COUNT, LayerClass, NetClass, PcbLayerId, ProjectSettings, Shape, Text, Track,
-    VertAlign, Via, ViaType,
+    Arc, Board, BoardChild, BoardItem, EdaText, FontResolver, Footprint, GeneratorKind, HorizAlign,
+    ItemId, Kiid, LAYER_CLASS_COUNT, LayerClass, NetClass, PcbLayerId, ProjectSettings, Shape,
+    Text, Track, VertAlign, Via, ViaType,
 };
 use lf_commit::{Change, Commit};
 use lf_geom::{Vector2I, mm_to_iu};
@@ -32,6 +32,7 @@ use crate::command::{Command, NewItem};
 use crate::dispatch::{board_error, connection_error, resolve};
 use crate::error::ApiError;
 use crate::result::Skipped;
+use crate::text_layout::layout_refusal;
 
 /// What a `set_properties` call would change.
 #[derive(Debug, Default)]
@@ -229,11 +230,33 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
         )));
     }
     let board = &*cx.board;
+    // Footprints whose place changed: their children's caches were dropped for the new place.
+    let moved: HashSet<ItemId> = cx
+        .work
+        .iter()
+        .filter(|(id, after)| match (board.item(id), after) {
+            (Some(BoardItem::Footprint(old)), BoardItem::Footprint(new)) => {
+                old.transform != new.transform || old.layer != new.layer
+            }
+            _ => false,
+        })
+        .map(|(id, _)| *id)
+        .collect();
     staged.changes = cx
         .work
         .into_iter()
-        .filter_map(|(id, after)| {
+        .filter_map(|(id, mut after)| {
             let before = board.item(&id)?.clone();
+            // A setter given the value the text has clears its cache all the same; nothing
+            // changed, so the glyphs stay.
+            let in_moved = board
+                .index()
+                .listed_by(&id)
+                .iter()
+                .any(|o| moved.contains(o));
+            if !in_moved {
+                keep_unchanged_cache(&before, &mut after);
+            }
             (before != after).then_some(Change {
                 id,
                 before: Some(before),
@@ -695,11 +718,12 @@ pub fn stage_add_items(
     request: AddRequest,
     defaults: &NewItemDefaults,
     frame: &ResolvedFrame,
+    fonts: Option<&dyn FontResolver>,
 ) -> Result<StagedAdd, ApiError> {
     // As for `set_properties`: a net made for the call is on the board's list while it is
     // staged, and comes off again. The commit adds it.
     let listed = board.nets.len();
-    let staged = stage_add(board, request, defaults, frame);
+    let staged = stage_add(board, request, defaults, frame, fonts);
     board.nets.truncate(listed);
     staged
 }
@@ -709,6 +733,7 @@ fn stage_add(
     request: AddRequest,
     defaults: &NewItemDefaults,
     frame: &ResolvedFrame,
+    fonts: Option<&dyn FontResolver>,
 ) -> Result<StagedAdd, ApiError> {
     if request.items.is_empty() {
         return Err(ApiError::invalid("give the items to add in items"));
@@ -739,6 +764,7 @@ fn stage_add(
     let how = Placing {
         create_nets: request.create_nets,
         keep_paths: false,
+        fonts,
     };
     stage_entries(board, entries, how, Some(defaults), frame)
 }
@@ -762,12 +788,16 @@ pub(crate) enum Source<'a> {
 }
 
 /// What differs between a paste and a duplicate.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Placing {
+#[derive(Clone, Copy)]
+pub(crate) struct Placing<'f> {
     /// Add a net the board lacks, rather than refuse it.
     pub create_nets: bool,
     /// Keep a footprint's `path`, as `Duplicate` does; a paste clears it.
     pub keep_paths: bool,
+    /// The font lookup outline-font text is laid out with, `None` without one. An item with
+    /// outline-font text and no render cache is refused when there is no lookup or it finds
+    /// no font for the text's face.
+    pub fonts: Option<&'f dyn FontResolver>,
 }
 
 /// The items `entries` stand for, staged off the board: the board is left as it was, but for
@@ -896,12 +926,14 @@ pub(crate) fn stage_entries(
                     _ => {}
                 }
             }
-            if outline_text_without_cache(&item) {
+            if table_cell_without_cache(&item) {
                 return Err(ApiError::unsupported(format!(
-                    "{given}: a {} in an outline font needs its render cache until text layout \
-                     is ported",
-                    kind_name(&item)
+                    "{given}: a table cell in an outline font needs its render cache, as \
+                     table cells aren't laid out again"
                 )));
+            }
+            if let Some(reason) = layout_refusal(None, &item, how.fonts, &cx.board.embedded_files) {
+                return Err(ApiError::unsupported(format!("{given}: {reason}")));
             }
             // A key another item holds, as its key or as its UUID, can't be written for a
             // second item. Every UUID the text gives is replaced by a random one and the keys
@@ -1339,17 +1371,34 @@ fn made(kind: &str, layer: PcbLayerId, defaults: &NewItemDefaults) -> BoardItem 
     }
 }
 
-/// Whether the item holds text in an outline font without the glyphs a board file caches
-/// for it, which can't be laid out until text layout is ported.
-fn outline_text_without_cache(item: &BoardItem) -> bool {
-    let bare =
-        |t: &EdaText| !is_stroke_font_name(&t.attributes.font_name) && t.render_cache.is_none();
+/// Whether the item is a table with a cell in an outline font without the glyphs a board file
+/// caches for it. Other text is laid out as it is added (see `crate::text_layout`); table cells
+/// keep the glyphs they are given.
+fn table_cell_without_cache(item: &BoardItem) -> bool {
     match item {
-        BoardItem::Text(t) => bare(&t.text),
-        BoardItem::Field(f) => bare(&f.text.text),
-        BoardItem::TextBox(t) => bare(&t.text),
-        BoardItem::Dimension(d) => bare(&d.text.text),
-        BoardItem::Table(t) => t.cells.iter().any(|c| bare(&c.text_box.text)),
+        BoardItem::Table(t) => t.cells.iter().any(|c| needs_layout(&c.text_box.text)),
         _ => false,
+    }
+}
+
+/// The face of the outline-font text without a render cache that `item` holds, if any: text a
+/// commit would lay out.
+/// Gives `after` the render cache of `before` when its text lost it and nothing else in the
+/// text changed.
+fn keep_unchanged_cache(before: &BoardItem, after: &mut BoardItem) {
+    let Some(old) = text_of(before) else {
+        return;
+    };
+    let cache = old.render_cache.clone();
+    let same = text_of(after).is_some_and(|new| {
+        new.render_cache.is_none()
+            && cache.is_some()
+            && new.text == old.text
+            && new.attributes == old.attributes
+            && new.pos == old.pos
+            && new.visible == old.visible
+    });
+    if same && let Some(new) = lf_board::outline_text::text_of_mut(after) {
+        new.render_cache = cache;
     }
 }

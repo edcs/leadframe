@@ -11,9 +11,10 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use lf_api::{ApiError, Command, Document, Envelope, ErrorCode, OpenBoards, locate_board};
+use lf_board::FontResolver;
 use lf_commit::Origin;
 use serde::Serialize;
 use serde_json::Value;
@@ -30,6 +31,8 @@ pub struct Project {
     watcher: Watcher,
     /// Read each board's library catalog in the background when the board opens.
     preload_libraries: bool,
+    /// The font lookup each board lays outline-font text out with.
+    fonts: Option<Arc<dyn FontResolver>>,
 }
 
 impl Project {
@@ -48,6 +51,7 @@ impl Project {
             opening: tokio::sync::Mutex::new(()),
             watcher: Watcher::new()?,
             preload_libraries: false,
+            fonts: None,
         })
     }
 
@@ -55,6 +59,12 @@ impl Project {
     /// opens if `on`.
     pub fn with_library_preload(mut self, on: bool) -> Project {
         self.preload_libraries = on;
+        self
+    }
+
+    /// This project, finding outline fonts for its boards with `fonts`.
+    pub fn with_fonts(mut self, fonts: Arc<dyn FontResolver>) -> Project {
+        self.fonts = Some(fonts);
         self
     }
 
@@ -115,9 +125,12 @@ impl Project {
         }
         let doc = {
             let full = full.clone();
-            tokio::task::spawn_blocking(move || Document::open(&full, key))
-                .await
-                .map_err(|e| ApiError::internal(format!("opening the board failed: {e}")))??
+            let fonts = self.fonts.clone();
+            tokio::task::spawn_blocking(move || {
+                Document::open(&full, key).map(|doc| with_fonts(doc, fonts))
+            })
+            .await
+            .map_err(|e| ApiError::internal(format!("opening the board failed: {e}")))??
         };
         self.adopt(doc)
     }
@@ -138,18 +151,20 @@ impl Project {
             .iter()
             .map(|b| b.path().to_path_buf())
             .collect();
+        let fonts = self.fonts.clone();
         let doc = tokio::task::spawn_blocking(move || {
             lf_api::new_board(&root, &path, copper_layers, origin, |p| {
                 open.iter().any(|o| o == p)
             })
+            .map(|doc| with_fonts(doc, fonts))
         })
         .await
         .map_err(|e| ApiError::internal(format!("making the board failed: {e}")))??;
         self.adopt(doc)
     }
 
-    /// Starts a session for `doc`, just read, watches its files and lists it with the open
-    /// boards.
+    /// Starts a session for `doc`, just read and given the project's fonts, watches its files
+    /// and lists it with the open boards.
     fn adopt(&self, doc: Document) -> Result<SessionHandle, ApiError> {
         let full = doc.path.clone();
         if self.preload_libraries {
@@ -225,6 +240,16 @@ impl Project {
     }
 }
 
+/// `doc` with the font lookup `fonts`, if any. Setting it lays the board's outline-font text
+/// out again, and the first lookup starts fontconfig, so this runs off the async workers, with
+/// the read.
+fn with_fonts(mut doc: Document, fonts: Option<Arc<dyn FontResolver>>) -> Document {
+    if let Some(fonts) = fonts {
+        doc.set_fonts(fonts);
+    }
+    doc
+}
+
 fn to_json<T: Serialize>(value: &T) -> Result<Value, ApiError> {
     serde_json::to_value(value).map_err(|e| ApiError::internal(format!("result: {e}")))
 }
@@ -279,6 +304,52 @@ mod tests {
         );
         drop(slow_open);
         assert_eq!(waiting.await.unwrap().unwrap(), "big.kicad_pcb");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A board opened in a project with fonts has its outline-font text laid out as it is
+    /// read: a text the file caches no glyphs for isn't `approximate`, as it is without fonts.
+    #[tokio::test]
+    async fn a_board_opened_with_fonts_is_laid_out() {
+        if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+            eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+            return;
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-project/fonts");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/text/outline-fonts.kicad_pcb"),
+            dir.join("outline.kicad_pcb"),
+        )
+        .unwrap();
+        // "Lato Regular Agy", which the file caches no glyphs for.
+        let text = "7e7e0000-0000-4000-8000-000000000002";
+        let approximate = |project: Project| async move {
+            let origin = Origin::Agent {
+                client: "test".into(),
+            };
+            let open: Command = serde_json::from_value(
+                serde_json::json!({"command": "open_board", "path": "outline.kicad_pcb"}),
+            )
+            .unwrap();
+            project
+                .execute(Envelope::new(open), origin.clone())
+                .await
+                .unwrap();
+            let get: Command =
+                serde_json::from_value(serde_json::json!({"command": "get_item", "id": text}))
+                    .unwrap();
+            let item = project.execute(Envelope::new(get), origin).await.unwrap();
+            item["approximate"] == serde_json::json!(true)
+        };
+        assert!(
+            approximate(Project::new(&dir).unwrap()).await,
+            "without fonts"
+        );
+        let fonts: Arc<dyn FontResolver> = Arc::new(lf_font::SystemFonts::new());
+        let project = Project::new(&dir).unwrap().with_fonts(fonts);
+        assert!(!approximate(project).await, "laid out as the board opened");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

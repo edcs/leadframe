@@ -8,10 +8,12 @@
 //! on this board. Setting one property of one item must take a median of under 50 ms, and adding
 //! one track through `add_items`, deleting one through `delete_items`, and deleting one pad and
 //! undoing that, under 5 ms, also for a pad of U1, the board's largest footprint with 2104
-//! pads. Turning U1 must take
-//! a median of under 50 ms, and building a freshly read board's indices under 200 ms. A search
-//! of KiCad's stock footprint library, once it is read, must take a median of under 100 ms. Run
-//! them with `cargo test --release -p lf-api --test perf -- --ignored`.
+//! pads. Turning U1 must take a median of under 50 ms, as must changing the text of an
+//! outline-font text on the Jetson AGX Thor baseboard, laid out again in its font (with
+//! `LEADFRAME_REQUIRE_FONTS` set, as it needs Lato), and building a freshly read board's indices
+//! under 200 ms. A search of KiCad's stock footprint library, once it is read, must take a
+//! median of under 100 ms. Run them with `cargo test --release -p lf-api --test perf --
+//! --ignored`.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -471,6 +473,78 @@ fn set_orientation_large_footprint_vcu118() {
     assert!(
         median < PROPERTY_CEILING_MS,
         "turning U1 took a median of {median:.3} ms, over {PROPERTY_CEILING_MS} ms"
+    );
+}
+
+/// Changing the text of a board text in Lato on the Jetson AGX Thor baseboard through
+/// `set_properties`, which lays it out again in the font the system's lookup finds, takes a
+/// median of under 50 ms.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn set_properties_text_on_an_outline_font_item() {
+    if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+        eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+        return;
+    }
+    const JETSON: &str = "jetson-agx-thor-baseboard";
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-api/perf-outline-text");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _scratch = Scratch(dir.clone());
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos")
+        .join(JETSON);
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        std::fs::copy(
+            src.join(format!("{JETSON}.{ext}")),
+            dir.join(format!("{JETSON}.{ext}")),
+        )
+        .unwrap();
+    }
+    let mut ws = Workspace::new(&dir);
+    ws.set_fonts(std::sync::Arc::new(lf_font::SystemFonts::new()));
+    let open = Command::OpenBoard {
+        path: format!("{JETSON}.kicad_pcb"),
+    };
+    ws.execute(Envelope::new(open), origin()).unwrap();
+    let (id, text) = ws.documents()[0]
+        .board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Text(t) if t.text.attributes.font_name == "Lato" => {
+                Some((id.to_string(), t.text.text.clone()))
+            }
+            _ => None,
+        })
+        .expect("a board text in Lato");
+    let mut times = Vec::new();
+    // One warm-up, then 50, alternating between two texts so each call is a real change.
+    for n in 0..51 {
+        let value = if n % 2 == 0 {
+            format!("{text} A")
+        } else {
+            format!("{text} B")
+        };
+        let set: Command = serde_json::from_value(json!({
+            "command": "set_properties",
+            "ids": [id],
+            "properties": {"Text": value},
+        }))
+        .unwrap();
+        let start = Instant::now();
+        let (result, _) = ws.execute(Envelope::new(set), origin()).unwrap();
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(result["fonts_used"]["Lato"], "Lato", "{result}");
+    }
+    let mut times = times.split_off(1);
+    times.sort_by(f64::total_cmp);
+    let median = times[times.len() / 2];
+    println!("Jetson set_properties Text on a Lato text: {median:.3} ms median");
+    assert!(
+        median < PROPERTY_CEILING_MS,
+        "changing an outline-font text took a median of {median:.3} ms, over \
+         {PROPERTY_CEILING_MS} ms"
     );
 }
 

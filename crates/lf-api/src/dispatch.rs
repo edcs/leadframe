@@ -9,13 +9,15 @@
 //! back. Those states become a [`Commit`], which the history applies, so every change goes
 //! through `lf_commit::apply` and can be undone.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Component, Path, PathBuf};
 
-use lf_board::{Board, BoardChild, BoardError, BoardItem, Footprint, ItemId, Kiid};
+use crate::text_layout::check_layout;
+use lf_board::outline_text::{needs_layout, text_of};
+use lf_board::{Board, BoardChild, BoardError, BoardItem, FontResolver, Footprint, ItemId, Kiid};
 use lf_commit::{Change, Commit, Origin, SetupChange, apply, revert};
 use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use lf_inspect::{
@@ -35,7 +37,7 @@ use crate::actions::{
 use crate::clipboard::{StagedPaste, copy_items, stage_paste};
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
-use crate::document::{Document, file_error};
+use crate::document::{Document, Fonts, file_error};
 use crate::edit::{
     AddRequest, DeleteRequest, NewItemDefaults, Request, Staged, StagedAdd, stage_add_items,
     stage_delete_items, stage_set_properties,
@@ -132,6 +134,8 @@ pub struct Workspace {
     documents: Vec<Document>,
     /// The libraries every board here reads, when not this machine's KiCad's.
     libraries: Option<Arc<Libraries>>,
+    /// The font lookup every board here lays outline-font text out with.
+    fonts: Fonts,
 }
 
 impl Workspace {
@@ -140,6 +144,7 @@ impl Workspace {
             root: root.as_ref().to_path_buf(),
             documents: Vec::new(),
             libraries: None,
+            fonts: Fonts::default(),
         }
     }
 
@@ -150,6 +155,31 @@ impl Workspace {
             document.set_libraries(libraries.clone());
         }
         self.libraries = Some(libraries);
+    }
+
+    /// Finds outline fonts with `fonts` for every board here, open now or opened later. Without
+    /// it boards find none: a change to an outline-font text's font, size, style, angle,
+    /// mirroring or justification is refused, and so is new outline-font text without glyphs,
+    /// as they are where `fonts` finds nothing for a face (see `crate::text_layout`).
+    ///
+    /// Each open board's outline-font text is laid out again at once, replacing its caches
+    /// outside the history: an undo of an earlier edit would then put back glyphs from before.
+    /// Call it before any edits, as the server does when it starts.
+    pub fn set_fonts(&mut self, fonts: Arc<dyn FontResolver>) {
+        for document in &mut self.documents {
+            document.set_fonts(fonts.clone());
+        }
+        self.fonts = Fonts(Some(fonts));
+    }
+
+    /// Gives a board this workspace's libraries and fonts.
+    fn equip(&self, document: &mut Document) {
+        if let Some(libraries) = &self.libraries {
+            document.set_libraries(libraries.clone());
+        }
+        if let Some(fonts) = &self.fonts.0 {
+            document.set_fonts(fonts.clone());
+        }
     }
 
     /// The workspace directory.
@@ -177,9 +207,7 @@ impl Workspace {
                 let mut document = new_board(&self.root, path, *copper_layers, origin, |p| {
                     documents.iter().any(|d| d.path == p)
                 })?;
-                if let Some(libraries) = &self.libraries {
-                    document.set_libraries(libraries.clone());
-                }
+                self.equip(&mut document);
                 let info = board_info(&document);
                 self.documents.push(document);
                 Ok((to_json(&info)?, None))
@@ -202,9 +230,7 @@ impl Workspace {
             return Ok(index);
         }
         let mut document = Document::open(&full, key)?;
-        if let Some(libraries) = &self.libraries {
-            document.set_libraries(libraries.clone());
-        }
+        self.equip(&mut document);
         self.documents.push(document);
         Ok(self.documents.len() - 1)
     }
@@ -531,6 +557,7 @@ impl Document {
                     nets_added,
                     skipped,
                 } = stage_set_properties(&mut self.board, request, &at.resolved)?;
+                check_layout(&self.board, &changes, self.fonts().map(|f| f.as_ref()))?;
                 let (mutation, set) =
                     self.commit("set_properties", changes, nets_added, origin, &at)?;
                 let (shorted, nets_added) = match &set {
@@ -549,6 +576,7 @@ impl Document {
                     shorted,
                     nets_added,
                     frame: mutation.frame,
+                    fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -556,11 +584,18 @@ impl Document {
                 let request = AddRequest::of(&command)
                     .ok_or_else(|| ApiError::internal("add_items has no request"))?;
                 let defaults = NewItemDefaults::of(&self.board, self.project_view.as_ref());
+                let fonts = self.fonts().cloned();
                 let StagedAdd {
                     changes,
                     nets_added,
                     added,
-                } = stage_add_items(&mut self.board, request, &defaults, &at.resolved)?;
+                } = stage_add_items(
+                    &mut self.board,
+                    request,
+                    &defaults,
+                    &at.resolved,
+                    fonts.as_deref(),
+                )?;
                 let (mutation, set) = self.commit("add_items", changes, nets_added, origin, &at)?;
                 let (shorted, nets_added) = match &set {
                     Some(_) => (
@@ -578,6 +613,7 @@ impl Document {
                     shorted,
                     nets_added,
                     frame: mutation.frame,
+                    fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -645,8 +681,9 @@ impl Document {
                 Ok((to_json(&mutation)?, set))
             }
             command @ Command::DuplicateItems { .. } => {
+                let fonts = self.fonts().cloned();
                 let StagedDuplicate { changes, added } =
-                    stage_duplicate(&mut self.board, &command, &at.resolved)?;
+                    stage_duplicate(&mut self.board, &command, &at.resolved, fonts.as_deref())?;
                 let (mutation, set) =
                     self.commit("duplicate_items", changes, Vec::new(), origin, &at)?;
                 let result = DuplicateItemsResult {
@@ -654,6 +691,7 @@ impl Document {
                     changed: mutation.changed,
                     added: added.iter().map(ToString::to_string).collect(),
                     frame: mutation.frame,
+                    fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -666,11 +704,12 @@ impl Document {
                 Ok((to_json(&result)?, None))
             }
             command @ Command::Paste { .. } => {
+                let fonts = self.fonts().cloned();
                 let StagedPaste {
                     changes,
                     nets_added,
                     added,
-                } = stage_paste(&mut self.board, &command, &at.resolved)?;
+                } = stage_paste(&mut self.board, &command, &at.resolved, fonts.as_deref())?;
                 let (mutation, set) = self.commit("paste", changes, nets_added, origin, &at)?;
                 let nets_added = match &set {
                     Some(_) => self
@@ -685,6 +724,7 @@ impl Document {
                     added: added.iter().map(ToString::to_string).collect(),
                     nets_added,
                     frame: mutation.frame,
+                    fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -697,6 +737,7 @@ impl Document {
                     changed: mutation.changed,
                     added: vec![staged.added.to_string()],
                     frame: mutation.frame,
+                    fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -737,6 +778,7 @@ impl Document {
                     &self.board,
                     self.inspector(),
                     self.project_view.as_ref(),
+                    self.fonts().map(|f| f.as_ref()),
                     &command,
                     &at.resolved,
                 )?;
@@ -746,6 +788,7 @@ impl Document {
                     revision: mutation.revision,
                     changed: mutation.changed,
                     skipped,
+                    fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -1216,6 +1259,7 @@ impl Document {
                 revision: self.revision(),
                 changed: Vec::new(),
                 frame: at.echo,
+                fonts_used: BTreeMap::new(),
             };
             return Ok((mutation, None));
         }
@@ -1229,6 +1273,14 @@ impl Document {
         if let Some(staged) = staged {
             commit = commit.with_setup(staged);
         }
+        let fonts = self.fonts().cloned();
+        let variables = fonts.as_ref().map(|_| {
+            self.project_view
+                .as_ref()
+                .map(|p| p.text_variables.clone())
+                .unwrap_or_default()
+        });
+        let mut fonts_used = BTreeMap::new();
         let Document {
             history,
             board,
@@ -1236,10 +1288,11 @@ impl Document {
             ..
         } = self;
         // `BOARD_COMMIT::Push`: the engine follows the edit and spreads nets, and the items
-        // whose net changed join the commit.
+        // whose net changed join the commit. Outline-font text whose cache the edit cleared is
+        // laid out again and joins it too, as KiCad lays it out when it next draws the text.
         let mut missing = Vec::new();
         history
-            .commit_with(board, commit, |board, _| {
+            .commit_with(board, commit, |board, ids| {
                 let (spread, old) = connectivity.commit_with_old_nets(board, &followed);
                 let mut changes = Vec::with_capacity(spread.len());
                 for (change, old) in spread.into_iter().zip(old) {
@@ -1255,6 +1308,35 @@ impl Document {
                         before: Some(before),
                         after: Some(after),
                     });
+                }
+                if let (Some(fonts), Some(variables)) = (&fonts, &variables) {
+                    let cleared: Vec<(ItemId, BoardItem)> = ids
+                        .iter()
+                        .filter_map(|id| board.item(id).map(|item| (*id, item)))
+                        .filter(|(_, item)| text_of(item).is_some_and(needs_layout))
+                        .map(|(id, item)| (id, item.clone()))
+                        .collect();
+                    if !cleared.is_empty() {
+                        let ids: Vec<ItemId> = cleared.iter().map(|(id, _)| *id).collect();
+                        let report =
+                            board.lay_out_cleared_text(&ids, fonts.as_ref(), |board, placement| {
+                                placement.resolved_text(board, variables)
+                            });
+                        for (id, before) in cleared {
+                            if !report.items.contains(&id) {
+                                continue;
+                            }
+                            let Some(after) = board.item(&id) else {
+                                continue;
+                            };
+                            changes.push(Change {
+                                id,
+                                before: Some(before),
+                                after: Some(after.clone()),
+                            });
+                        }
+                        fonts_used = report.fonts_used;
+                    }
                 }
                 changes
             })
@@ -1302,7 +1384,9 @@ impl Document {
             renamed,
             removed,
         };
-        let (mutation, set) = self.changed(&applied, &ids, nets, staged.as_ref(), origin, at)?;
+        let (mut mutation, set) =
+            self.changed(&applied, &ids, nets, staged.as_ref(), origin, at)?;
+        mutation.fonts_used = fonts_used;
         Ok((mutation, Some(set)))
     }
 
@@ -1438,6 +1522,7 @@ impl Document {
             revision,
             changed: summaries,
             frame: at.echo,
+            fonts_used: BTreeMap::new(),
         };
         let change_set = ChangeSet {
             revision,
@@ -1614,14 +1699,24 @@ impl Document {
             | Command::MoveGroup { .. } => self.stage(command, at).map(|c| (c, Vec::new())),
             Command::SetProperties { .. } => match Request::of(command) {
                 Some(request) => stage_set_properties(&mut self.board, request, &at.resolved)
-                    .map(|s| (s.changes, s.nets_added)),
+                    .and_then(|s| {
+                        check_layout(&self.board, &s.changes, self.fonts().map(|f| f.as_ref()))?;
+                        Ok((s.changes, s.nets_added))
+                    }),
                 None => Err(ApiError::internal("set_properties has no request")),
             },
             Command::AddItems { .. } => match AddRequest::of(command) {
                 Some(request) => {
                     let defaults = NewItemDefaults::of(&self.board, self.project_view.as_ref());
-                    stage_add_items(&mut self.board, request, &defaults, &at.resolved)
-                        .map(|s| (s.changes, s.nets_added))
+                    let fonts = self.fonts().cloned();
+                    stage_add_items(
+                        &mut self.board,
+                        request,
+                        &defaults,
+                        &at.resolved,
+                        fonts.as_deref(),
+                    )
+                    .map(|s| (s.changes, s.nets_added))
                 }
                 None => Err(ApiError::internal("add_items has no request")),
             },
@@ -1631,13 +1726,17 @@ impl Document {
                 None => Err(ApiError::internal("delete_items has no request")),
             },
             Command::DuplicateItems { .. } => {
-                stage_duplicate(&mut self.board, command, &at.resolved)
+                let fonts = self.fonts().cloned();
+                stage_duplicate(&mut self.board, command, &at.resolved, fonts.as_deref())
                     .map(|s| (s.changes, Vec::new()))
             }
             Command::GroupItems { .. } => stage_group_items(&self.board, command, &at.resolved)
                 .map(|s| (s.changes, Vec::new())),
-            Command::Paste { .. } => stage_paste(&mut self.board, command, &at.resolved)
-                .map(|s| (s.changes, s.nets_added)),
+            Command::Paste { .. } => {
+                let fonts = self.fonts().cloned();
+                stage_paste(&mut self.board, command, &at.resolved, fonts.as_deref())
+                    .map(|s| (s.changes, s.nets_added))
+            }
             Command::PlaceFootprint { .. } => self
                 .stage_place_footprint(command, &at.resolved)
                 .map(|s| (s.changes, Vec::new())),
@@ -1656,6 +1755,7 @@ impl Document {
                 &self.board,
                 self.inspector(),
                 self.project_view.as_ref(),
+                self.fonts().map(|f| f.as_ref()),
                 command,
                 &at.resolved,
             )

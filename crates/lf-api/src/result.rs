@@ -359,8 +359,9 @@ pub struct ItemDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub properties: Option<Vec<Property>>,
     /// True when the shape is a stand-in: a barcode, a reference image that isn't a PNG or
-    /// JPEG it can decode (one too large included), drawn as a labelled outline, or text in an outline
-    /// font the file doesn't carry, measured with the stroke font.
+    /// JPEG it can decode (one too large included), drawn as a labelled outline, or text in an
+    /// outline font without glyphs for what it shows (no font was found to lay it out),
+    /// measured with the stroke font.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approximate: Option<bool>,
     /// The classes of the item's net, for an item that carries a net.
@@ -411,6 +412,12 @@ pub struct Mutation {
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// The result of `mirror_items`.
@@ -452,6 +459,12 @@ pub struct EditTextAndGraphicsResult {
     /// The items the edit would have changed and left alone, in the order the dialog visits
     /// them, each with the reason.
     pub skipped: Vec<SkippedItem>,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// The result of `cleanup_tracks_and_vias`.
@@ -542,6 +555,12 @@ pub struct DuplicateItemsResult {
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// What `exchange_footprints` did to one footprint.
@@ -604,6 +623,12 @@ pub struct PlaceFootprintResult {
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// The result of `group_items`.
@@ -646,6 +671,12 @@ pub struct PasteResult {
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// A property `set_properties` left alone on an item that doesn't have it.
@@ -687,6 +718,12 @@ pub struct SetPropertiesResult {
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// The result of `add_items`.
@@ -707,6 +744,12 @@ pub struct AddItemsResult {
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// The result of `save`.

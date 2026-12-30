@@ -2771,3 +2771,10 @@ tier = 1
 version = 20260513
 current_format = true
 source = "kicad-qa"
+
+[[board]]
+path = "corpus/text/outline-fonts.kicad_pcb"
+tier = 1
+version = 20261217
+current_format = true
+source = "leadframe"

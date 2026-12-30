@@ -80,8 +80,11 @@ pub struct Server {
 
 /// Binds the address and starts serving the project directory in the background.
 pub async fn start(config: Config) -> io::Result<Server> {
-    let project =
-        Arc::new(Project::new(&config.root)?.with_library_preload(config.preload_libraries));
+    let project = Arc::new(
+        Project::new(&config.root)?
+            .with_library_preload(config.preload_libraries)
+            .with_fonts(Arc::new(lf_font::SystemFonts::new())),
+    );
     let listener = TcpListener::bind(config.bind).await?;
     let addr = listener.local_addr()?;
     let (stop, shutdown) = signal::channel(false);

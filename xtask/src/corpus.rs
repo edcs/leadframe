@@ -15,9 +15,11 @@ use lf_sexpr::Node;
 
 use crate::yaml;
 
-const SCAN_ROOTS: [(&str, &str); 2] = [
+const SCAN_ROOTS: [(&str, &str); 3] = [
     ("vendor/kicad/demos", "kicad-demos"),
     ("vendor/kicad/qa/data/pcbnew", "kicad-qa"),
+    // Leadframe's own boards, written to cover what KiCad's leave out.
+    ("corpus/text", "leadframe"),
 ];
 
 /// Directories holding other tools' formats, which KiCad imports rather than reads natively.

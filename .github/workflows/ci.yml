@@ -67,7 +67,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: >-
           cargo build --target wasm32-unknown-unknown
-          -p lf-sexpr -p lf-geom -p lf-board -p lf-props -p lf-inspect -p lf-pcb-io -p lf-project -p lf-commit -p lf-api -p lf-render -p lf-wasm -p lf-connectivity -p lf-library
+          -p lf-sexpr -p lf-geom -p lf-font -p lf-board -p lf-props -p lf-inspect -p lf-pcb-io -p lf-project -p lf-commit -p lf-api -p lf-render -p lf-wasm -p lf-connectivity -p lf-library
+      # The crates the browser builds keep the font stack out: font lookup and layout live in
+      # lf-font, which only the server and the tests use.
+      - name: The wasm crates don't depend on the font stack
+        run: |
+          for crate in lf-board lf-pcb-io lf-props lf-api lf-wasm; do
+            tree=$(cargo tree -e normal --target wasm32-unknown-unknown -p "$crate" --prefix none)
+            found=$(printf '%s\n' "$tree" \
+              | grep -E '^(lf-font|harfrust|skrifa|read-fonts|[a-z0-9-]*fontconfig[a-z0-9-]*) ' \
+              | sort -u || true)
+            if [ -n "$found" ]; then
+              echo "::error::$crate depends on the font stack for wasm32: $found"
+              exit 1
+            fi
+          done
 
   web:
     runs-on: ubuntu-latest
