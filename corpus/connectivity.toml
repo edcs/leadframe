@@ -29,6 +29,7 @@ boards = [
   "vendor/kicad/qa/data/pcbnew/tuning_generators_load_save.kicad_pcb",
   "vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb",
   "vendor/kicad/qa/data/pcbnew/issue7567.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/issue25889/issue25889.kicad_pcb",
   # Boards of KiCad's own connectivity tests, with missing connections, dangling ends and zones.
   "vendor/kicad/qa/data/pcbnew/issue22267.kicad_pcb",
   "vendor/kicad/qa/data/pcbnew/issue17429.kicad_pcb",

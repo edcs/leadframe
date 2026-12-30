@@ -36,4 +36,6 @@ boards = [
   "vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb",
   # A target.
   "vendor/kicad/qa/data/pcbnew/issue7567.kicad_pcb",
+  # A text box stored as a polygon, whose border KiCad draws half its width outside the points.
+  "vendor/kicad/qa/data/pcbnew/issue25889/issue25889.kicad_pcb",
 ]
