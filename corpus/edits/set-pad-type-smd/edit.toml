@@ -1,0 +1,31 @@
+# A through-hole pad made SMD, on KiCad's SMD layers.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.UpdateItems"
+header = { container = { value = "00000000-0000-0000-0000-000054032b86" } }
+
+[[kicad.items]]
+"@type" = "type.googleapis.com/kiapi.board.types.Pad"
+id = { value = "9a28a224-d529-43c3-a5a2-2254f4c1c34e" }
+
+type = "PT_SMD"
+pad_stack = { layers = ["BL_F_Cu", "BL_F_Paste", "BL_F_Mask"], drill = { diameter = { x_nm = 0, y_nm = 0 } } }
+
+[[leadframe]]
+command = "set_properties"
+ids = ["9a28a224-d529-43c3-a5a2-2254f4c1c34e"]
+properties = { "Pad Type" = "SMD" }
+
+[[leadframe]]
+command = "set_pad_padstack"
+id = "9a28a224-d529-43c3-a5a2-2254f4c1c34e"
+
+[leadframe.padstack]
+mode = "normal"
+layers = ["F.Cu", "F.Mask", "F.Paste"]
+copper_layers = [
+  { layer = "F.Cu", shape = "circle", size_mm = { x = 2.4, y = 2.4 } },
+]

@@ -252,6 +252,36 @@
           "type": "object"
         },
         {
+          "description": "As the `set_pad_padstack` command: a pad's layers and copper shapes replaced.",
+          "properties": {
+            "command": {
+              "const": "set_pad_padstack",
+              "type": "string"
+            },
+            "id": {
+              "description": "The pad: a UUID, or `REF.PAD` such as `U3.2`.",
+              "type": "string"
+            },
+            "include_locked": {
+              "description": "Change a locked pad. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "padstack": {
+              "$ref": "#/$defs/PadStack",
+              "description": "The whole padstack, as `get_item` gives it."
+            }
+          },
+          "required": [
+            "command",
+            "id",
+            "padstack"
+          ],
+          "type": "object"
+        },
+        {
           "description": "As the `move_items` command: items by (`dx`, `dy`) millimetres.",
           "properties": {
             "command": {
@@ -1291,6 +1321,29 @@
         }
       ]
     },
+    "ChamferedCorners": {
+      "additionalProperties": false,
+      "description": "The corners a `chamfered_rect` has cut off, as the pad lies before it turns.",
+      "properties": {
+        "bottom_left": {
+          "default": false,
+          "type": "boolean"
+        },
+        "bottom_right": {
+          "default": false,
+          "type": "boolean"
+        },
+        "top_left": {
+          "default": false,
+          "type": "boolean"
+        },
+        "top_right": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "FootprintMatch": {
       "additionalProperties": false,
       "description": "Which footprints `exchange_footprints` takes, as the dialog's choices: give exactly one.",
@@ -1714,6 +1767,167 @@
         }
       ],
       "description": "One item `add_items` makes: its S-expression, or its kind and properties."
+    },
+    "PadStack": {
+      "additionalProperties": false,
+      "description": "A pad's padstack, as `get_item` gives it and `set_pad_padstack` takes it: KiCad's `PadStack`, without the hole and the settings the pad's properties hold.",
+      "properties": {
+        "copper_layers": {
+          "items": {
+            "$ref": "#/$defs/PadStackLayer"
+          },
+          "type": "array"
+        },
+        "layers": {
+          "description": "The board layers the pad is on. `*.Cu` stands for every copper layer.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "$ref": "#/$defs/PadStackMode"
+        }
+      },
+      "required": [
+        "mode",
+        "layers",
+        "copper_layers"
+      ],
+      "type": "object"
+    },
+    "PadStackLayer": {
+      "additionalProperties": false,
+      "description": "One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_pad_padstack`, a value left out stays as the layer had it.",
+      "properties": {
+        "chamfer_ratio": {
+          "description": "The chamfer as a fraction of the shorter side, 0 to 0.5, for `chamfered_rect`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "chamfered_corners": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChamferedCorners"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "corner_rounding_ratio": {
+          "description": "The corner radius as a fraction of the shorter side, 0 to 0.5, for `roundrect` and `chamfered_rect`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "custom_anchor_shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PadStackShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The anchor of a `custom` shape: `circle` or `rectangle`."
+        },
+        "layer": {
+          "description": "The copper layer, such as `F.Cu`.",
+          "type": "string"
+        },
+        "offset_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointMm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shape's centre from the pad's position (its hole), in the pad's own axes."
+        },
+        "shape": {
+          "$ref": "#/$defs/PadStackShape"
+        },
+        "size_mm": {
+          "$ref": "#/$defs/PointMm",
+          "description": "The shape's size, or the anchor's for a `custom` shape, in millimetres."
+        },
+        "trapezoid_delta_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointMm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A `trapezoid`'s difference between its sides, on one axis: the other is 0."
+        }
+      },
+      "required": [
+        "layer",
+        "shape",
+        "size_mm"
+      ],
+      "type": "object"
+    },
+    "PadStackMode": {
+      "description": "How a padstack's copper shapes differ between layers: KiCad's `PadStackType`.",
+      "oneOf": [
+        {
+          "const": "normal",
+          "description": "One shape on every copper layer, given as the `F.Cu` entry.",
+          "type": "string"
+        },
+        {
+          "const": "front_inner_back",
+          "description": "A shape each for `F.Cu`, the inner layers (given as `In1.Cu`) and `B.Cu`.",
+          "type": "string"
+        },
+        {
+          "const": "custom",
+          "description": "Any copper layer can have its own shape; a layer without an entry takes `F.Cu`'s.",
+          "type": "string"
+        }
+      ]
+    },
+    "PadStackShape": {
+      "description": "A pad's shape on one copper layer: KiCad's `PadStackShape`.",
+      "enum": [
+        "circle",
+        "rectangle",
+        "oval",
+        "trapezoid",
+        "roundrect",
+        "chamfered_rect",
+        "custom"
+      ],
+      "type": "string"
+    },
+    "PointMm": {
+      "description": "A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
     },
     "TrackEdit": {
       "anyOf": [

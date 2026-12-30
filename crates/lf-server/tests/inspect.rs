@@ -700,6 +700,7 @@ async fn old_clients_unchanged() {
                 "approximate",
                 "net_classes",
                 "copper_layers",
+                "padstack",
             ] {
                 value.as_object_mut().unwrap().remove(key);
             }

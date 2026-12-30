@@ -15,7 +15,7 @@ use lf_inspect::{Area, Frame};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::result::FootprintModel;
+use crate::result::{FootprintModel, PadStack};
 
 /// One command of the public interface, tagged by `command`.
 /// The most commands a `batch` may hold.
@@ -322,6 +322,19 @@ pub enum Command {
         id: String,
         /// The whole list, in order; empty removes every model.
         models: Vec<FootprintModel>,
+    },
+    /// Replace a pad's layers and copper shapes, as the pad dialog's OK does. `id` is a UUID or
+    /// `REF.PAD`. A locked pad, or one of a locked footprint, needs `include_locked`. KiCad's
+    /// pad checks apply. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`,
+    /// `revision_mismatch`.
+    SetPadPadstack {
+        /// The pad: a UUID, or `REF.PAD` such as `U3.2`.
+        id: String,
+        /// The whole padstack, as `get_item` gives it.
+        padstack: PadStack,
+        /// Change a locked pad. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
     },
     /// Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it,
     /// each item once. Errors: `invalid_argument` (a locked item, a footprint's child),
@@ -1430,6 +1443,7 @@ impl Command {
             Command::AddItems { .. } => "add_items",
             Command::DeleteItems { .. } => "delete_items",
             Command::SetFootprintModels { .. } => "set_footprint_models",
+            Command::SetPadPadstack { .. } => "set_pad_padstack",
             Command::MoveItems { .. } => "move_items",
             Command::MoveItemsTo { .. } => "move_items_to",
             Command::RotateItems { .. } => "rotate_items",
@@ -1477,6 +1491,7 @@ impl Command {
                 | Command::AddItems { .. }
                 | Command::DeleteItems { .. }
                 | Command::SetFootprintModels { .. }
+                | Command::SetPadPadstack { .. }
                 | Command::MoveItems { .. }
                 | Command::MoveItemsTo { .. }
                 | Command::RotateItems { .. }
@@ -1613,6 +1628,16 @@ pub enum BatchStep {
         id: String,
         /// The whole list, in order; empty removes every model.
         models: Vec<FootprintModel>,
+    },
+    /// As the `set_pad_padstack` command: a pad's layers and copper shapes replaced.
+    SetPadPadstack {
+        /// The pad: a UUID, or `REF.PAD` such as `U3.2`.
+        id: String,
+        /// The whole padstack, as `get_item` gives it.
+        padstack: PadStack,
+        /// Change a locked pad. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
     },
     /// As the `move_items` command: items by (`dx`, `dy`) millimetres.
     MoveItems {

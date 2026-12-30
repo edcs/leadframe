@@ -379,6 +379,86 @@ pub struct PropertyInfo {
     pub dynamic: bool,
 }
 
+/// How a padstack's copper shapes differ between layers: KiCad's `PadStackType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PadStackMode {
+    /// One shape on every copper layer, given as the `F.Cu` entry.
+    Normal,
+    /// A shape each for `F.Cu`, the inner layers (given as `In1.Cu`) and `B.Cu`.
+    FrontInnerBack,
+    /// Any copper layer can have its own shape; a layer without an entry takes `F.Cu`'s.
+    Custom,
+}
+
+/// A pad's shape on one copper layer: KiCad's `PadStackShape`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PadStackShape {
+    Circle,
+    Rectangle,
+    Oval,
+    Trapezoid,
+    Roundrect,
+    ChamferedRect,
+    Custom,
+}
+
+/// The corners a `chamfered_rect` has cut off, as the pad lies before it turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChamferedCorners {
+    #[serde(default)]
+    pub top_left: bool,
+    #[serde(default)]
+    pub top_right: bool,
+    #[serde(default)]
+    pub bottom_left: bool,
+    #[serde(default)]
+    pub bottom_right: bool,
+}
+
+/// One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_pad_padstack`, a
+/// value left out stays as the layer had it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PadStackLayer {
+    /// The copper layer, such as `F.Cu`.
+    pub layer: String,
+    pub shape: PadStackShape,
+    /// The shape's size, or the anchor's for a `custom` shape, in millimetres.
+    pub size_mm: PointMm,
+    /// The corner radius as a fraction of the shorter side, 0 to 0.5, for `roundrect` and
+    /// `chamfered_rect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_rounding_ratio: Option<f64>,
+    /// The chamfer as a fraction of the shorter side, 0 to 0.5, for `chamfered_rect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chamfer_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chamfered_corners: Option<ChamferedCorners>,
+    /// The shape's centre from the pad's position (its hole), in the pad's own axes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_mm: Option<PointMm>,
+    /// A `trapezoid`'s difference between its sides, on one axis: the other is 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trapezoid_delta_mm: Option<PointMm>,
+    /// The anchor of a `custom` shape: `circle` or `rectangle`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_anchor_shape: Option<PadStackShape>,
+}
+
+/// A pad's padstack, as `get_item` gives it and `set_pad_padstack` takes it: KiCad's
+/// `PadStack`, without the hole and the settings the pad's properties hold.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PadStack {
+    pub mode: PadStackMode,
+    /// The board layers the pad is on. `*.Cu` stands for every copper layer.
+    pub layers: Vec<String>,
+    pub copper_layers: Vec<PadStackLayer>,
+}
+
 /// The result of `describe_properties`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PropertyList {
@@ -410,6 +490,9 @@ pub struct ItemDetail {
     pub footprint: Option<FootprintDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad: Option<PadInfo>,
+    /// A pad's layers and copper shapes, as `set_pad_padstack` takes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padstack: Option<PadStack>,
     /// The item's exact shape, in the frame. Lengths are in millimetres, angles in degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Geometry>,

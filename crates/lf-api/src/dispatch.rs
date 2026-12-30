@@ -54,6 +54,7 @@ use crate::result::{
 };
 use crate::setup;
 use crate::tools::models::stage_set_footprint_models;
+use crate::tools::padstack::{pad_stack, stage_set_pad_padstack};
 use crate::tools::{
     StagedCleanup, StagedGraphicEdit, StagedNetEdit, StagedTrackChange, StagedTrackEdit,
     StagedUnusedPads, is_net_command, stage_change_track_layer, stage_change_track_width,
@@ -630,6 +631,12 @@ impl Document {
                 let changes = stage_set_footprint_models(&self.board, &command)?;
                 let (mutation, set) =
                     self.commit("set_footprint_models", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::SetPadPadstack { .. } => {
+                let changes = stage_set_pad_padstack(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("set_pad_padstack", changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
             command @ (Command::MoveItems { .. }
@@ -1735,6 +1742,10 @@ impl Document {
             },
             Command::SetFootprintModels { .. } => stage_set_footprint_models(&self.board, command)
                 .map(|changes| (changes, Vec::new())),
+            Command::SetPadPadstack { .. } => {
+                stage_set_pad_padstack(&self.board, command, &at.resolved)
+                    .map(|changes| (changes, Vec::new()))
+            }
             Command::DuplicateItems { .. } => {
                 let fonts = self.fonts().cloned();
                 stage_duplicate(&mut self.board, command, &at.resolved, fonts.as_deref())
@@ -2094,6 +2105,7 @@ impl Document {
             sexpr,
             footprint: None,
             pad: None,
+            padstack: None,
             geometry: self.inspector().geometry(
                 &self.board,
                 &key,
@@ -2129,6 +2141,7 @@ impl Document {
                     _ => None,
                 });
                 detail.pad = Some(view::pad_info(&key, pad, transform.as_ref(), &at.resolved));
+                detail.padstack = Some(pad_stack(pad, transform.as_ref()));
             }
             _ => {}
         }

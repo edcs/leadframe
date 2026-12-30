@@ -3080,3 +3080,41 @@ fn the_replica_follows_a_new_field_and_a_model_change() {
             .any(|p| p["name"] == "MPN" && p["value"] == "a")
     );
 }
+
+/// A new padstack reaches the replica through its change set, and the replica gives it as the
+/// server does, so a dialog can read it locally.
+#[test]
+fn the_replica_follows_a_new_padstack() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let pad = "9a28a224-d529-43c3-a5a2-2254f4c1c34e";
+    let command = |value: Value| serde_json::from_value::<Envelope>(value).unwrap().command;
+    let server = |pair: &mut Pair, value: Value| {
+        pair.ws
+            .execute(Envelope::new(command(value)), agent())
+            .unwrap()
+            .0
+    };
+    let get = json!({"command": "get_item", "id": pad});
+    let mut wanted = server(&mut pair, get.clone())["padstack"].clone();
+    wanted["mode"] = json!("custom");
+    let mut back = wanted["copper_layers"][0].clone();
+    back["layer"] = json!("B.Cu");
+    back["shape"] = json!("rectangle");
+    wanted["copper_layers"].as_array_mut().unwrap().push(back);
+    for step in [
+        json!({"command": "set_pad_padstack", "id": pad, "padstack": wanted}),
+        json!({"command": "undo"}),
+        json!({"command": "redo"}),
+    ] {
+        pair.edit(command(step.clone()))
+            .expect("the server takes it");
+        let theirs = server(&mut pair, get.clone());
+        let mine = lf_wasm::inspect::describe(&pair.replica, pad, "").unwrap();
+        assert_eq!(mine["padstack"], theirs["padstack"], "{step}");
+    }
+    let mine = lf_wasm::inspect::describe(&pair.replica, pad, "").unwrap();
+    assert_eq!(mine["padstack"]["mode"], "custom");
+}

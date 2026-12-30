@@ -1,0 +1,23 @@
+# A round pad made a rounded rectangle.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.UpdateItems"
+header = { container = { value = "00000000-0000-0000-0000-000054032b86" } }
+
+[[kicad.items]]
+"@type" = "type.googleapis.com/kiapi.board.types.Pad"
+id = { value = "9a28a224-d529-43c3-a5a2-2254f4c1c34e" }
+
+[[kicad.items.pad_stack.copper_layers]]
+layer = "BL_F_Cu"
+shape = "PSS_ROUNDRECT"
+size = { x_nm = 2400000, y_nm = 2400000 }
+corner_rounding_ratio = 0.2
+
+[[leadframe]]
+command = "set_properties"
+ids = ["9a28a224-d529-43c3-a5a2-2254f4c1c34e"]
+properties = { "Pad Shape" = "Rounded rectangle", "Corner Radius Ratio" = 0.2 }

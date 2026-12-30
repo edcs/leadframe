@@ -476,6 +476,38 @@ impl Padstack {
         self.mode = mode;
     }
 
+    /// Sets the mode and the copper layers' shapes, leaving no other entry. An entry keeps
+    /// what else it had (its clearance, thermal settings and primitives). A new one starts, as
+    /// the pad dialog starts it on a change of mode, from what the inner layers or F.Cu read.
+    pub fn replace_copper_layers(
+        &mut self,
+        mode: PadstackMode,
+        shapes: impl IntoIterator<Item = (PcbLayerId, ShapeProps)>,
+    ) {
+        let copper = shapes
+            .into_iter()
+            .map(|(layer, shape)| {
+                let inner = layer != PcbLayerId::F_CU
+                    && layer != PcbLayerId::B_CU
+                    && layer != Self::INNER_LAYERS;
+                let from = self.copper_props.get(&layer).unwrap_or_else(|| {
+                    self.copper_layer(if inner {
+                        Self::INNER_LAYERS
+                    } else {
+                        PcbLayerId::F_CU
+                    })
+                });
+                let props = CopperLayerProps {
+                    shape,
+                    ..from.clone()
+                };
+                (layer, props)
+            })
+            .collect();
+        self.mode = mode;
+        self.copper_props = copper;
+    }
+
     /// `PADSTACK::CopperLayer( aLayer ) const`: the entry a layer reads.
     pub fn copper_layer(&self, layer: PcbLayerId) -> &CopperLayerProps {
         let props = &self.copper_props;

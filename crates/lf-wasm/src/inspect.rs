@@ -300,6 +300,14 @@ pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, Strin
     if let Some(net) = item_net(item) {
         map.insert("net_classes".into(), json!(inspector.net_classes(net)));
     }
+    if let BoardItem::Pad(pad) = item {
+        let transform = inspector.owner(&key).and_then(|o| match board.item(o) {
+            Some(BoardItem::Footprint(fp)) => Some(fp.transform),
+            _ => None,
+        });
+        let stack = lf_api::tools::pad_stack(pad, transform.as_ref());
+        map.insert("padstack".into(), to_value(&stack)?);
+    }
     if matches!(item, BoardItem::Pad(_) | BoardItem::Via(_)) {
         let layers = replica
             .connectivity()

@@ -254,6 +254,20 @@ export type BatchStep = {
    */
   models: FootprintModel[];
 } | {
+  command: "set_pad_padstack";
+  /**
+   * The pad: a UUID, or `REF.PAD` such as `U3.2`.
+   */
+  id: string;
+  /**
+   * Change a locked pad. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The whole padstack, as `get_item` gives it.
+   */
+  padstack: PadStack;
+} | {
   command: "move_items";
   /**
    * The shift along X in millimetres, in the request's frame.
@@ -870,6 +884,16 @@ export type BoxMm = {
 };
 
 /**
+ * The corners a `chamfered_rect` has cut off, as the pad lies before it turns.
+ */
+export type ChamferedCorners = {
+  bottom_left?: boolean;
+  bottom_right?: boolean;
+  top_left?: boolean;
+  top_right?: boolean;
+};
+
+/**
  * What changed in one step, sent to every client of the board so it can update its copy.
  */
 export type ChangeSet = {
@@ -1097,7 +1121,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetFootprintModelsCommand | SetLibraryTableCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetFootprintModelsCommand | SetLibraryTableCommand | SetPadPadstackCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -1798,6 +1822,20 @@ export type Envelope = ({
    * The whole list, in order; empty removes every model.
    */
   models: FootprintModel[];
+} | {
+  command: "set_pad_padstack";
+  /**
+   * The pad: a UUID, or `REF.PAD` such as `U3.2`.
+   */
+  id: string;
+  /**
+   * Change a locked pad. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The whole padstack, as `get_item` gives it.
+   */
+  padstack: PadStack;
 } | {
   command: "move_items";
   /**
@@ -3235,6 +3273,10 @@ export type ItemDetail = {
   owner?: string | null;
   pad?: PadInfo | null;
   /**
+   * A pad's layers and copper shapes, as `set_pad_padstack` takes them.
+   */
+  padstack?: PadStack | null;
+  /**
    * The item's properties, as KiCad's Properties panel lists them, in its order.
    */
   properties?: Property[] | null;
@@ -4160,6 +4202,64 @@ export type PadLayerShape = {
 };
 
 /**
+ * A pad's padstack, as `get_item` gives it and `set_pad_padstack` takes it: KiCad's `PadStack`, without the hole and the settings the pad's properties hold.
+ */
+export type PadStack = {
+  copper_layers: PadStackLayer[];
+  /**
+   * The board layers the pad is on. `*.Cu` stands for every copper layer.
+   */
+  layers: string[];
+  mode: PadStackMode;
+};
+
+/**
+ * One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_pad_padstack`, a value left out stays as the layer had it.
+ */
+export type PadStackLayer = {
+  /**
+   * The chamfer as a fraction of the shorter side, 0 to 0.5, for `chamfered_rect`.
+   */
+  chamfer_ratio?: number | null;
+  chamfered_corners?: ChamferedCorners | null;
+  /**
+   * The corner radius as a fraction of the shorter side, 0 to 0.5, for `roundrect` and `chamfered_rect`.
+   */
+  corner_rounding_ratio?: number | null;
+  /**
+   * The anchor of a `custom` shape: `circle` or `rectangle`.
+   */
+  custom_anchor_shape?: PadStackShape | null;
+  /**
+   * The copper layer, such as `F.Cu`.
+   */
+  layer: string;
+  /**
+   * The shape's centre from the pad's position (its hole), in the pad's own axes.
+   */
+  offset_mm?: PointMm | null;
+  shape: PadStackShape;
+  /**
+   * The shape's size, or the anchor's for a `custom` shape, in millimetres.
+   */
+  size_mm: PointMm;
+  /**
+   * A `trapezoid`'s difference between its sides, on one axis: the other is 0.
+   */
+  trapezoid_delta_mm?: PointMm | null;
+};
+
+/**
+ * How a padstack's copper shapes differ between layers: KiCad's `PadStackType`.
+ */
+export type PadStackMode = "normal" | "front_inner_back" | "custom";
+
+/**
+ * A pad's shape on one copper layer: KiCad's `PadStackShape`.
+ */
+export type PadStackShape = "circle" | "rectangle" | "oval" | "trapezoid" | "roundrect" | "chamfered_rect" | "custom";
+
+/**
  * Paste clipboard text as KiCad's Paste does, the copy's origin at (`x`, `y`) in the frame. Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added; zone names are made unique; footprints lose their paths. `references` is `"unique"` (default: a reference the board has takes the next free number), `"keep"` or `"remove"` (`REF**`); `clear_nets` pastes without nets, as Paste Special does. A drill map on a layer that has one is left out, and a paste left empty changes nothing. Gives the new items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard, an item on a layer the board lacks), `unsupported`, `revision_mismatch`.
  */
 export type PasteCommand = {
@@ -4856,6 +4956,33 @@ export type SetLibraryTableCommand = {
    * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
    */
   row?: LibraryTableRow | null;
+};
+
+/**
+ * Replace a pad's layers and copper shapes, as the pad dialog's OK does. `id` is a UUID or `REF.PAD`. A locked pad, or one of a locked footprint, needs `include_locked`. KiCad's pad checks apply. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type SetPadPadstackCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_pad_padstack";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The pad: a UUID, or `REF.PAD` such as `U3.2`.
+   */
+  id: string;
+  /**
+   * Change a locked pad. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The whole padstack, as `get_item` gives it.
+   */
+  padstack: PadStack;
 };
 
 /**
