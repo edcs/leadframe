@@ -10,6 +10,7 @@
 //! from the top-left corner.
 
 pub mod drag_origin;
+pub mod ghost;
 pub mod inspect;
 pub mod replica;
 
@@ -270,6 +271,41 @@ impl Viewer {
     /// The IDs a group or generator holds itself; none for any other item.
     pub fn group_members(&self, id: &str) -> Result<Vec<String>, JsValue> {
         inspect::group_members(&self.replica, id).map_err(js_error)
+    }
+
+    /// Reads clipboard or footprint text into a scratch board outside the replica, and draws
+    /// its items over the board with their origin at `(0, 0)`: the ghost a paste follows the
+    /// pointer with. Gives the ghost's box, `[x_min, y_min, x_max, y_max]` in mm. Throws,
+    /// drawing nothing, for text it can't read.
+    pub fn show_ghost(&mut self, text: &str) -> Result<JsValue, JsValue> {
+        let bounds = self.replica.show_ghost(text).map_err(js_error)?;
+        to_js(&bounds)
+    }
+
+    /// Puts the ghost's origin at `(x, y)` mm, its items turned `angle` degrees
+    /// counter-clockwise about it and then, with `flip_left_right`, flipped left to right.
+    pub fn move_ghost(
+        &mut self,
+        x: f64,
+        y: f64,
+        angle: f64,
+        flip_left_right: bool,
+    ) -> Result<(), JsValue> {
+        self.replica
+            .move_ghost(x, y, angle, flip_left_right)
+            .map_err(js_error)
+    }
+
+    /// `[x, y]` in mm: the middle of the ghost as it is placed, which KiCad's Flip turns
+    /// several items about; empty when it flips about the point they are held by.
+    pub fn ghost_flip_pivot(&self) -> Result<Vec<f64>, JsValue> {
+        let pivot = self.replica.ghost_flip_pivot().map_err(js_error)?;
+        Ok(pivot.map_or_else(Vec::new, |p| p.to_vec()))
+    }
+
+    /// Removes the ghost.
+    pub fn end_ghost(&mut self) {
+        self.replica.end_ghost();
     }
 
     /// Ends the preview: the board is drawn as it is.

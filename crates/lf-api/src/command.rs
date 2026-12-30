@@ -598,6 +598,12 @@ pub enum Command {
         /// Paste every item without a net. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear_nets: Option<bool>,
+        /// Turn the pasted items about (`x`, `y`), in degrees counter-clockwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
+        /// Then flip them left to right about (`x`, `y`). Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flip: Option<bool>,
     },
     /// Edit tracks, arcs and vias across the board as KiCad's Edit Track & Via Properties
     /// dialog does. `filter` picks them (all by default); `set` is `"net_class"` (each takes
@@ -1843,6 +1849,12 @@ pub enum BatchStep {
         /// Paste without nets. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear_nets: Option<bool>,
+        /// Turn about (`x`, `y`), in degrees counter-clockwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
+        /// Then flip left to right about (`x`, `y`). Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flip: Option<bool>,
     },
     /// As the `edit_tracks_and_vias` command: tracks, arcs and vias edited across the board.
     EditTracksAndVias {

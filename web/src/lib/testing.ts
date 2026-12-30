@@ -319,6 +319,24 @@ export class FakeViewer {
   end_preview() {
     this.calls.push('end_preview');
   }
+  /** Every `move_ghost` call, and what `ghost_flip_pivot` answers. */
+  ghosts: [number, number, number, boolean][] = [];
+  ghostPivot: number[] = [];
+  /** As the wasm viewer, it refuses text that isn't an S-expression. */
+  show_ghost(text: string): [number, number, number, number] {
+    if (!text.trimStart().startsWith('(')) throw 'the text isn’t KiCad’s clipboard text';
+    this.calls.push('show_ghost');
+    return [-1, -1, 1, 1];
+  }
+  move_ghost(x: number, y: number, angle: number, flip: boolean) {
+    this.ghosts.push([x, y, angle, flip]);
+  }
+  ghost_flip_pivot() {
+    return this.ghostPivot;
+  }
+  end_ghost() {
+    this.calls.push('end_ghost');
+  }
   is_stale() {
     return this.stale;
   }

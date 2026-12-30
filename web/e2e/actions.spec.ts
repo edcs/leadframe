@@ -53,6 +53,10 @@ test('the_edit_menu_lists_undo_redo_and_the_actions_with_their_keys', async ({ p
   await expect(menu.getByRole('menuitem')).toHaveText([
     /Undo\s*Ctrl\+Z/,
     /Redo\s*Ctrl\+Shift\+Z/,
+    /Cut\s*Ctrl\+X/,
+    /Copy\s*Ctrl\+C/,
+    /Paste\s*Ctrl\+V/,
+    /Paste Special…\s*Ctrl\+Shift\+V/,
     /Delete\s*Del/,
     /Duplicate\s*Ctrl\+D/,
     /Select All\s*Ctrl\+A/,

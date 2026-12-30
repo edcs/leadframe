@@ -214,7 +214,7 @@
   <div
     class="surface"
     role="img"
-    aria-label="Board view. Click an item to select it, with Shift to add, Ctrl to toggle or Ctrl+Shift to remove; drag from empty board to select with a box; drag an item or the selection to move it, or press M and click where it goes; R turns and F flips the selection, or what is being moved; a right click opens the edit menu; Home fits the board. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
+    aria-label="Board view. Click an item to select it, with Shift to add, Ctrl to toggle or Ctrl+Shift to remove; drag from empty board to select with a box; drag an item or the selection to move it, or press M and click where it goes; R turns and F flips the selection, or what is being moved; Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste, and a click puts down what is pasted; a right click opens the edit menu; Home fits the board. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
   >
     <canvas
       bind:this={canvas}

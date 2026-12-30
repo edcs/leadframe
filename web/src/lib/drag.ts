@@ -1,14 +1,14 @@
-// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea; RequestSelection's hover selection for a move with nothing selected; Main: a double click opens the properties), pcbnew/tools/edit_tool_move_fct.cpp (doMoveSelection: what a move takes, the anchor it follows the pointer by, turns and flips while moving, the click that drops it, and the locked items it leaves), pcbnew/tools/edit_tool.cpp (Rotate and Flip during a move) @ 97647cd
-// Deliberate differences: a drag moves the selection when the press is on one of its items, not anywhere in its bounding box, and a drag on an item outside the selection moves that item, where KiCad draws a box. A drag of tracks and vias moves them, where KiCad's drag starts the router. A footprint's field or drawing named on its own isn't drawn under the pointer and is refused at the drop, where KiCad moves it inside its footprint. There is no grid, so the pointer isn't snapped to one, and it isn't snapped to other items' anchors. There is no Override locks. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
+// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea; RequestSelection's hover selection for a move with nothing selected; Main: a double click opens the properties), pcbnew/tools/edit_tool_move_fct.cpp (doMoveSelection: what a move takes, the anchor it follows the pointer by, turns and flips while moving, the click that drops it, and the locked items it leaves), pcbnew/tools/edit_tool.cpp (Rotate and Flip during a move), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::Paste and placeBoardItems: what is pasted follows the pointer until a click) @ 97647cd
+// Deliberate differences: a drag moves the selection when the press is on one of its items, not anywhere in its bounding box, and a drag on an item outside the selection moves that item, where KiCad draws a box. A drag of tracks and vias moves them, where KiCad's drag starts the router. A footprint's field or drawing named on its own isn't drawn under the pointer and is refused at the drop, where KiCad moves it inside its footprint. There is no grid, so the pointer isn't snapped to one, and it isn't snapped to other items' anchors. There is no Override locks. What is pasted is drawn from the clipboard's text and reaches the board at the click, with no ratsnest lines before it; Esc leaves nothing to take back. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pointer handling for the board: select any item, by click or by box, move any selection by
 // drag or with the move tool (a pad of a footprint moves its footprint, as KiCad promotes it),
-// pan and zoom.
+// place what is pasted, pan and zoom.
 import { get } from 'svelte/store';
 
 import { openItemDialog } from './actions';
 import { footprintOf, isCrossing, LOCKED, type Candidates, type HitSummary, type SelectMode } from './selection';
-import type { BoardStore, Mover, Pick, Turn, ViewerLike } from './stores';
+import type { BoardStore, Mover, PasteOptions, Pick, Turn, ViewerLike } from './stores';
 
 /** Pixels the pointer must travel before a press becomes a drag. */
 const DRAG_THRESHOLD = 3;
@@ -55,6 +55,29 @@ type Mode =
   /** A press with the local ratsnest tool on: a release without a drag is its click. */
   | { kind: 'localRatsnest'; startPx: { x: number; y: number }; dragging: boolean };
 
+/** What a paste holds until a click puts it on the board. */
+interface Pasting {
+  text: string;
+  options: PasteOptions;
+  /** Degrees counter-clockwise about the copy's origin, made before the flip. */
+  angle: number;
+  flip: boolean;
+  /** How far the copy's origin is from the pointer, in mm: nothing until a turn or a flip
+   * about another point moves it. */
+  shift: { x: number; y: number };
+  /** The board point under the pointer, in page mm; null until it is over the board. */
+  at: { x: number; y: number } | null;
+}
+
+/** A point turned counter-clockwise on screen, with Y down, about the origin. */
+function turned(p: { x: number; y: number }, degrees: number): { x: number; y: number } {
+  const a = (degrees * Math.PI) / 180;
+  return {
+    x: p.x * Math.cos(a) + p.y * Math.sin(a),
+    y: p.y * Math.cos(a) - p.x * Math.sin(a),
+  };
+}
+
 /** Rounds to 0.001 mm (a micrometre), which is finer than any grid and drops float noise. */
 const round = (v: number) => Math.round(v * 1000) / 1000;
 
@@ -85,6 +108,7 @@ interface Moving {
 export class PointerController implements Mover {
   private mode: Mode = { kind: 'idle' };
   private held: Moving | null = null;
+  private pasting: Pasting | null = null;
   /** Where the pointer last was, in canvas pixels. */
   private last: Pixel | null = null;
   private readonly unsubscribe: () => void;
@@ -101,6 +125,7 @@ export class PointerController implements Mover {
 
   /** Stops following the board. */
   dispose(): void {
+    this.endPaste();
     this.store.selectionBox.set(null);
     if (this.store.mover === this) this.store.mover = null;
     this.unsubscribe();
@@ -124,6 +149,12 @@ export class PointerController implements Mover {
     if (pick) {
       this.mode = { kind: 'idle' };
       if (!choosing) this.pick(pick, e);
+      return;
+    }
+    // A click puts down what is pasted, and does nothing else.
+    if (this.pasting) {
+      this.mode = { kind: 'idle' };
+      void this.dropPaste(e);
       return;
     }
     // A click drops what the move tool holds, and does nothing else.
@@ -172,7 +203,7 @@ export class PointerController implements Mover {
   /** KiCad's double click: the properties of the one item its clicks selected. A tool that
    * takes clicks, a move and a modifier keep it from opening. */
   doubleClick(e: { button: number; mode?: SelectMode }): void {
-    if (e.button !== 0 || (e.mode ?? 'replace') !== 'replace' || this.held) return;
+    if (e.button !== 0 || (e.mode ?? 'replace') !== 'replace' || this.moving()) return;
     if (get(this.store.picking) || get(this.store.dialog)) return;
     if (get(this.store.measure.active) || get(this.store.localRatsnest.active)) return;
     const [id, ...more] = get(this.store.selection);
@@ -219,9 +250,13 @@ export class PointerController implements Mover {
     }
   }
 
-  /** Whether items are being moved, by a drag or the move tool. */
+  /** Whether items are being moved, by a drag or the move tool, or pasted. */
   moving(): boolean {
-    return this.held !== null;
+    return this.held !== null || this.pasting !== null;
+  }
+
+  pointer(): Pixel | null {
+    return this.store.hoverAt ?? this.last;
   }
 
   /** KiCad's Move: the selection follows the pointer from the anchor of it nearest the
@@ -248,7 +283,75 @@ export class PointerController implements Mover {
   }
 
   private free(): boolean {
-    return !this.held && (this.mode.kind === 'idle' || this.mode.kind === 'pan');
+    return !this.moving() && (this.mode.kind === 'idle' || this.mode.kind === 'pan');
+  }
+
+  /** KiCad's Paste: the items follow the pointer from the copy's origin. The selection is
+   * cleared, as KiCad's paste clears it. */
+  startPaste(text: string, options: PasteOptions): boolean {
+    if (!this.free()) return false;
+    try {
+      this.viewer.show_ghost(text);
+    } catch (e) {
+      this.store.say(String(e));
+      return false;
+    }
+    this.store.closeChoices();
+    this.store.measure.leave();
+    this.store.localRatsnest.end();
+    this.store.select([]);
+    this.pasting = { text, options, angle: 0, flip: false, shift: { x: 0, y: 0 }, at: null };
+    const at = this.pointer();
+    if (at) this.place(at);
+    this.store.invalidate();
+    return true;
+  }
+
+  endPaste(): void {
+    if (!this.pasting) return;
+    this.pasting = null;
+    this.viewer.end_ghost();
+    this.store.invalidate();
+  }
+
+  /** Draws what is pasted with the pointer at a pixel. */
+  private place(at: Pixel): void {
+    if (!this.pasting) return;
+    this.pasting.at = this.toMm(at.x, at.y);
+    this.drawPaste();
+  }
+
+  private drawPaste(): boolean {
+    const p = this.pasting;
+    if (!p?.at) return true;
+    try {
+      this.viewer.move_ghost(round(p.at.x + p.shift.x), round(p.at.y + p.shift.y), p.angle, p.flip);
+    } catch {
+      return false;
+    }
+    this.store.invalidate();
+    return true;
+  }
+
+  /** Sends the paste where the pointer is, and selects what it adds, as KiCad leaves it. */
+  private async dropPaste(at: Pixel): Promise<void> {
+    this.place(at);
+    const p = this.pasting;
+    if (!p?.at) return;
+    this.endPaste();
+    const result = await this.store.edit({
+      command: 'paste',
+      text: p.text,
+      x: round(p.at.x + p.shift.x),
+      y: round(p.at.y + p.shift.y),
+      references: p.options.references,
+      ...(p.options.clearNets ? { clear_nets: true } : {}),
+      ...(p.angle !== 0 ? { angle: p.angle } : {}),
+      ...(p.flip ? { flip: true } : {}),
+    });
+    if (result === null) return;
+    await this.store.settled();
+    if (!this.moving()) this.store.select((result.added as string[] | undefined) ?? []);
   }
 
   /** Picks up what was under the pointer, at `at`, with nothing selected. */
@@ -393,19 +496,37 @@ export class PointerController implements Mover {
     this.rollBack();
   }
 
-  /** KiCad's Rotate during a move: 90 degrees about the anchor, the other way seen from the
-   * back, so it turns that way on screen. */
+  /** KiCad's Rotate during a move: 90 degrees about the anchor, or about the pointer for a
+   * paste, the other way seen from the back, so it turns that way on screen. */
   turn(clockwise: boolean): void {
-    const held = this.held;
-    if (!held) return;
     const back = this.viewer.view_options().from_back;
     const degrees = clockwise !== back ? -90 : 90;
+    const p = this.pasting;
+    if (p) {
+      // The turn comes after the flip made already, so it goes the other way before it.
+      p.angle = (p.angle + (p.flip ? -degrees : degrees) + 360) % 360;
+      p.shift = turned(p.shift, degrees);
+      this.drawPaste();
+      return;
+    }
+    const held = this.held;
+    if (!held) return;
     this.transform({ rotate: { degrees, about: [held.origin.x, held.origin.y] } });
   }
 
   /** KiCad's Flip during a move: a lone item about the anchor, several about the middle of
    * their box (`flip_pivot`). */
   flip(): void {
+    const p = this.pasting;
+    if (p) {
+      // Several items flip about their middle, which moves them off the pointer.
+      const pivot = this.viewer.ghost_flip_pivot();
+      const about = pivot.length === 2 && p.at ? pivot[0] - p.at.x : 0;
+      p.shift = { x: 2 * about - p.shift.x, y: p.shift.y };
+      p.flip = !p.flip;
+      this.drawPaste();
+      return;
+    }
     const held = this.held;
     if (!held) return;
     let pivot: ArrayLike<number>;
@@ -446,6 +567,7 @@ export class PointerController implements Mover {
       m.x = e.x;
       m.y = e.y;
       this.follow(e);
+      this.place(e);
       this.store.invalidate();
     } else if (m.kind === 'item') {
       if (!m.dragging) {
@@ -465,8 +587,9 @@ export class PointerController implements Mover {
     } else if (m.kind === 'measure' || m.kind === 'localRatsnest') {
       if (Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) >= DRAG_THRESHOLD) m.dragging = true;
     } else {
-      // The move tool's items follow the pointer with no button held.
+      // The move tool's items, and what is pasted, follow the pointer with no button held.
       this.follow(e);
+      this.place(e);
     }
   }
 
@@ -534,6 +657,7 @@ export class PointerController implements Mover {
 
   /** Abandons a move or a box, as when the pointer is cancelled. */
   cancel(): void {
+    this.endPaste();
     if (this.held) this.abandon();
     this.store.selectionBox.set(null);
     this.mode = { kind: 'idle' };
@@ -543,7 +667,7 @@ export class PointerController implements Mover {
    * there was one. Without either the key is left to the rest of the app. */
   escape(): boolean {
     const boxing = this.mode.kind === 'box' && this.mode.dragging;
-    if (!boxing && !this.held) return false;
+    if (!boxing && !this.moving()) return false;
     const abandoned = this.held?.abandoned;
     this.cancel();
     abandoned?.();

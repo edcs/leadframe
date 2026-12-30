@@ -321,6 +321,51 @@ fn clear_nets_pastes_without_nets() {
     assert!(board.find_net("LONELY").is_none());
 }
 
+/// `angle` and `flip` do what `rotate_items` and then `flip_items` about the point would.
+#[test]
+fn paste_turns_and_flips_about_the_point() {
+    let (mut one, mut two) = (workspace("turned"), workspace("turned-after"));
+    let text = copy(&mut one, SOURCE, &[R1, POUR]);
+    let turned = run(
+        &mut one,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 150, "y": 60, "angle": 90, "flip": true}),
+    )
+    .unwrap();
+    let plain = run(
+        &mut two,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 150, "y": 60}),
+    )
+    .unwrap();
+    let ids = &plain["added"];
+    run(
+        &mut two,
+        Some(DEMO),
+        json!({"command": "rotate_items", "ids": ids, "angle": 90, "about": {"x": 150, "y": 60}}),
+    )
+    .unwrap();
+    run(
+        &mut two,
+        Some(DEMO),
+        json!({"command": "flip_items", "ids": ids, "about": {"x": 150, "y": 60}}),
+    )
+    .unwrap();
+    // New UUIDs differ between the two pastes, so they are matched in order.
+    let (a, b) = (added(&turned), added(&plain));
+    let (board_a, board_b) = (demo(&one), demo(&two));
+    let written = |board: &Board, id: &ItemId| {
+        let text = lf_pcb_io::item_to_sexpr_in(board, id).unwrap();
+        text.lines()
+            .filter(|l| !l.contains("(uuid "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for (a, b) in a.iter().zip(&b) {
+        assert_eq!(written(board_a, a), written(board_b, b));
+    }
+}
+
 #[test]
 fn paste_goes_in_a_batch() {
     let mut ws = workspace("batch");

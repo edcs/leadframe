@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the default hotkeys) @ 97647cd
-// Deliberate differences: Cmd+0 fits only with Cmd, as Ctrl+0 is the browser's zoom reset. Redo has no Ctrl+Y. No key acts on the board while a dialog is open, Position Relative To's too, which KiCad leaves open beside the board.
+// Deliberate differences: Cmd+0 fits only with Cmd, as Ctrl+0 is the browser's zoom reset. Redo has no Ctrl+Y. Ctrl+C and Ctrl+X are the browser's while nothing is selected or text of the page is. No key acts on the board while a dialog is open, Position Relative To's too, which KiCad leaves open beside the board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keyboard shortcuts.
 import { get } from 'svelte/store';
@@ -114,6 +114,19 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     if (key === 'a') {
       e.preventDefault();
       void (e.shiftKey ? actions.unselectAll : actions.selectAll)(store);
+      return true;
+    }
+    if (key === 'c' || key === 'x') {
+      // With nothing selected, or text of the page selected, the key is the browser's.
+      const text = globalThis.getSelection?.()?.toString() ?? '';
+      if (e.shiftKey || get(store.selection).length === 0 || text !== '') return false;
+      e.preventDefault();
+      if (!e.repeat) void (key === 'c' ? actions.copy : actions.cut)(store);
+      return true;
+    }
+    if (key === 'v') {
+      e.preventDefault();
+      if (!e.repeat) void (e.shiftKey ? actions.pasteSpecial : actions.paste)(store);
       return true;
     }
     if (key === '0' && e.metaKey && !e.shiftKey) {

@@ -14,8 +14,8 @@ use lf_board::outline_text::{needs_layout, text_of};
 use lf_board::padstack::is_back_layer;
 use lf_board::{
     Arc, Board, BoardChild, BoardItem, EdaText, Field, FieldId, FontResolver, Footprint,
-    GeneratorKind, HorizAlign, ItemId, Kiid, LAYER_CLASS_COUNT, LayerClass, NetClass, PcbLayerId,
-    ProjectSettings, Shape, Text, Track, VertAlign, Via, ViaType,
+    GeneratorKind, HorizAlign, ItemId, ItemTransform, Kiid, LAYER_CLASS_COUNT, LayerClass,
+    NetClass, PcbLayerId, ProjectSettings, Shape, Text, Track, VertAlign, Via, ViaType,
 };
 use lf_commit::{Change, Commit};
 use lf_geom::{Vector2I, iu_to_mm, ki_round, mm_to_iu};
@@ -1301,8 +1301,37 @@ pub(crate) fn move_new(
     if offset == Vector2I::default() {
         return Ok(());
     }
-    // The new items on a board of their own, so the move tool's `Move` can take them.
+    let (scratch, tops) = new_alone(board, changes)?;
+    let moved = scratch
+        .moved_copies(&tops, offset)
+        .map_err(|e| board_error(&e))?;
+    take_copies(changes, moved);
+    Ok(())
+}
+
+/// Turns and flips new items, staged as `changes`, by `turns` in order, as the move tool's
+/// Rotate and Flip do to what a paste holds.
+pub(crate) fn turn_new(
+    board: &Board,
+    changes: &mut [Change],
+    turns: &[ItemTransform],
+) -> Result<(), ApiError> {
+    if turns.is_empty() {
+        return Ok(());
+    }
+    let (scratch, tops) = new_alone(board, changes)?;
+    let turned = scratch
+        .previewed_copies(&tops, turns, Vector2I::default())
+        .map_err(|e| board_error(&e))?;
+    take_copies(changes, turned);
+    Ok(())
+}
+
+/// The new items on a board of their own, so the move tool can take them, and the top-level
+/// ones among them.
+fn new_alone(board: &Board, changes: &[Change]) -> Result<(Board, Vec<ItemId>), ApiError> {
     let mut scratch = Board::new(board.header.clone());
+    scratch.layers = board.layers.clone();
     let owned: HashSet<ItemId> = changes
         .iter()
         .filter_map(|c| c.after.as_ref())
@@ -1329,17 +1358,17 @@ pub(crate) fn move_new(
         .filter(|c| c.after.is_some() && !owned.contains(&c.id))
         .map(|c| c.id)
         .collect();
-    let moved: HashMap<ItemId, BoardItem> = scratch
-        .moved_copies(&tops, offset)
-        .map_err(|e| board_error(&e))?
-        .into_iter()
-        .collect();
+    Ok((scratch, tops))
+}
+
+/// Gives each change the state its item has among `copies`.
+fn take_copies(changes: &mut [Change], copies: Vec<(ItemId, BoardItem)>) {
+    let copies: HashMap<ItemId, BoardItem> = copies.into_iter().collect();
     for change in changes.iter_mut() {
-        if let Some(item) = moved.get(&change.id) {
+        if let Some(item) = copies.get(&change.id) {
             change.after = Some(item.clone());
         }
     }
-    Ok(())
 }
 
 /// Old UUIDs, as text in their usual form, with the new UUID each takes: `None` for one given

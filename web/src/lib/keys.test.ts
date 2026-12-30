@@ -39,6 +39,9 @@ function fakeMover(over: Partial<Mover>): Mover {
     turn() {},
     flip() {},
     escape: () => false,
+    pointer: () => null,
+    startPaste: () => false,
+    endPaste() {},
     ...over,
   };
 }
@@ -472,5 +475,25 @@ describe('keys on a checkbox', () => {
     store.measure.start();
     handleKey(key('Escape', { target: { tagName: 'INPUT', type: 'search' } }), store);
     expect(get(store.measure.active)).toBe(true);
+  });
+});
+
+describe('clipboard keys', () => {
+  it('copy and cut only with a selection, and leave the browser the key without one', async () => {
+    const e = key('c', { ctrlKey: true });
+    expect(handleKey(e, store)).toBe(false);
+    store.select(['a']);
+    link.reply = async () => ({ text: '(kicad_pcb)' });
+    expect(handleKey(key('c', { ctrlKey: true }), store)).toBe(true);
+    await settle();
+    expect(link.commands.at(-1)).toMatchObject({ command: 'copy_items', ids: ['a'] });
+  });
+
+  it('a field keeps the clipboard keys', () => {
+    store.select(['a']);
+    for (const k of ['c', 'x', 'v']) {
+      expect(handleKey(key(k, { ctrlKey: true, target: { tagName: 'INPUT' } }), store)).toBe(false);
+    }
+    expect(link.commands).toEqual([]);
   });
 });

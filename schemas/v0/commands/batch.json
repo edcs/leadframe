@@ -849,6 +849,14 @@
         {
           "description": "As the `paste` command: clipboard text pasted with its origin at (`x`, `y`).",
           "properties": {
+            "angle": {
+              "description": "Turn about (`x`, `y`), in degrees counter-clockwise.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "clear_nets": {
               "description": "Paste without nets. Default false.",
               "type": [
@@ -859,6 +867,13 @@
             "command": {
               "const": "paste",
               "type": "string"
+            },
+            "flip": {
+              "description": "Then flip left to right about (`x`, `y`). Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "references": {
               "description": "`\"unique\"` (default), `\"keep\"` or `\"remove\"`.",

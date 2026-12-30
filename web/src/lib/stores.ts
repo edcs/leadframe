@@ -190,6 +190,16 @@ export interface ViewerLike {
   /** The items a group holds itself; none for anything else. */
   group_members(id: string): string[];
   end_preview(): void;
+  /** Draws the items of clipboard or footprint text over the board, their origin at (0, 0),
+   * and gives their box in mm. Throws, drawing nothing, for text it can't read. */
+  show_ghost(text: string): [number, number, number, number];
+  /** Puts the ghost's origin at a page point, turned by `angle` degrees counter-clockwise
+   * about it and then flipped left to right. */
+  move_ghost(x: number, y: number, angle: number, flip: boolean): void;
+  /** `[x, y]`: the middle of the ghost, which Flip turns several items about; empty when it
+   * flips about the point they are held by. */
+  ghost_flip_pivot(): ArrayLike<number>;
+  end_ghost(): void;
   pan(dx: number, dy: number): void;
   zoom_at(px: number, py: number, factor: number): void;
   fit(): void;
@@ -215,8 +225,22 @@ export interface Mover {
   turn(clockwise: boolean): void;
   /** Flips what is being moved about that point. */
   flip(): void;
-  /** Puts what is being moved back; false when there is nothing to abandon. */
+  /** Puts what is being moved back, or drops what is being pasted; false when there is
+   * nothing to abandon. */
   escape(): boolean;
+  /** The pointer over the board, or where it last was, in canvas pixels. */
+  pointer(): { x: number; y: number } | null;
+  /** KiCad's Paste: the items of the clipboard's text follow the pointer until a click puts
+   * them on the board. `moving` holds meanwhile. False, saying why, for text it can't read. */
+  startPaste(text: string, options: PasteOptions): boolean;
+  /** Drops what is being pasted, if anything is. */
+  endPaste(): void;
+}
+
+/** Paste Special's choices. */
+export interface PasteOptions {
+  references: 'unique' | 'keep' | 'remove';
+  clearNets: boolean;
 }
 
 /** Items selected together, and the summed length of their tracks and arcs, in mm. */
@@ -368,7 +392,12 @@ export class BoardStore {
   /** What the open dialog waits for a click to give; the dialog is hidden meanwhile. */
   readonly picking = writable<Pick | null>(null);
   /** What the dialogs keep for the session. */
-  readonly dialogMemory: DialogMemory = { boards: 0, moveExact: {}, footprintPage: 0 };
+  readonly dialogMemory: DialogMemory = {
+    boards: 0,
+    moveExact: {},
+    footprintPage: 0,
+    pasteClearNets: false,
+  };
   private dialogs = 0;
   /** KiCad's Local Ratsnest tool. One tool is on at a time: starting one ends the other. */
   readonly localRatsnest: LocalRatsnestTool;
@@ -679,6 +708,7 @@ export class BoardStore {
     this.dialogMemory.boards++;
     this.closeDialog();
     this.closeChoices();
+    this.mover?.endPaste();
     this.measure.leave();
     this.localRatsnest.leave();
     // The local origin is a point on the board left; its frame goes with it.
@@ -1581,6 +1611,18 @@ export class BoardStore {
   async edit(fields: Fields): Promise<Record<string, unknown> | null> {
     try {
       return ((await this.send(fields, true)) ?? {}) as Record<string, unknown>;
+    } catch (e) {
+      this.fail(e, fields.ids as string[] | undefined);
+      return null;
+    }
+  }
+
+  /** Sends a command that changes nothing, once the edits before it are answered. Null, with
+   * the reason shown, when it fails. */
+  async read(fields: Fields): Promise<Record<string, unknown> | null> {
+    try {
+      const answer = await this.serial(() => this.transmit(fields, undefined));
+      return (answer ?? {}) as Record<string, unknown>;
     } catch (e) {
       this.fail(e, fields.ids as string[] | undefined);
       return null;

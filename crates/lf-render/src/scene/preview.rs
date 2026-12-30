@@ -1,4 +1,4 @@
-// Ported from KiCad: none (Leadframe's drag preview; KiCad's move tool moves, turns and flips the items in its view and redraws them)
+// Ported from KiCad: none (Leadframe's drag preview; KiCad's move tool moves, turns and flips the items in its view and redraws them, a paste's before they are on the board too)
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,10 +6,12 @@
 //! functions into meshes of their own, and the runs of the scene's indices the items drew,
 //! which the renderer blanks on the GPU while the preview lasts. The board and the scene's
 //! meshes stay as they are. A drag of the same items only shifts the copies, which the renderer
-//! does on the GPU, until it rests, when they are drawn again where they are.
+//! does on the GPU, until it rests, when they are drawn again where they are. A ghost is the
+//! same for items of another board, which are drawn over the scene and hide nothing.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 
 use lf_board::{Board, BoardItem, ItemId, ItemTransform};
 use lf_geom::Vector2I;
@@ -36,6 +38,8 @@ pub struct Preview {
     hidden: Vec<(RenderLayer, Range<u32>)>,
     /// The moved copies' reference images.
     images: Vec<SceneImage>,
+    /// The board a ghost's items are on; `None` when they are the scene's board's.
+    source: Option<Arc<Board>>,
     /// The items asked for.
     ids: Vec<ItemId>,
     /// The turns and flips made before the move, in order.
@@ -78,9 +82,14 @@ impl Preview {
     }
 
     /// Whether the preview moves `id`: an item asked for, a member of a group asked for, or a
-    /// child of a footprint that moves.
+    /// child of a footprint that moves. A ghost moves none of the scene's items.
     pub fn moves(&self, id: &ItemId) -> bool {
-        self.copies.contains_key(id)
+        self.source.is_none() && self.copies.contains_key(id)
+    }
+
+    /// Whether these are another board's items ([`Scene::set_ghost`]).
+    pub fn is_ghost(&self) -> bool {
+        self.source.is_some()
     }
 
     /// The items asked for.
@@ -363,6 +372,7 @@ impl Scene {
             return;
         }
         if let Some(p) = &mut self.preview
+            && p.source.is_none()
             && p.ids == ids
             && p.turns == turns
         {
@@ -377,6 +387,50 @@ impl Scene {
             layers: BTreeMap::new(),
             hidden: Vec::new(),
             images: Vec::new(),
+            source: None,
+            ids: ids.to_vec(),
+            turns: turns.to_vec(),
+            offset,
+            drawn_offset: offset,
+            set_at: crate::clock::now_ms(),
+            copies: HashMap::new(),
+            owners: Vec::new(),
+            names: Vec::new(),
+            stamp: 0,
+            hidden_stamp: 0,
+        });
+        if !self.rebuild_preview(board, offset) {
+            self.preview = previous;
+        }
+    }
+
+    /// Draws the items `ids` of another board, turned by `turns` and then moved by `offset`,
+    /// over the scene: what a paste would add. They stay until [`Scene::clear_preview`] or a
+    /// preview of the scene's own items. A call with the items and turns of the ghost set
+    /// only shifts it, as a drag's does. A move the board refuses leaves what was there.
+    pub fn set_ghost(
+        &mut self,
+        board: &Board,
+        ghost: &Arc<Board>,
+        ids: &[ItemId],
+        turns: &[ItemTransform],
+        offset: Vector2I,
+    ) {
+        if let Some(p) = &mut self.preview
+            && p.source.as_ref().is_some_and(|s| Arc::ptr_eq(s, ghost))
+            && p.ids == ids
+            && p.turns == turns
+        {
+            p.offset = offset;
+            p.set_at = crate::clock::now_ms();
+            return;
+        }
+        let previous = self.preview.take();
+        self.preview = Some(Preview {
+            layers: BTreeMap::new(),
+            hidden: Vec::new(),
+            images: Vec::new(),
+            source: Some(ghost.clone()),
             ids: ids.to_vec(),
             turns: turns.to_vec(),
             offset,
@@ -400,14 +454,34 @@ impl Scene {
         let Some(p) = &self.preview else {
             return false;
         };
-        let moved = match board.previewed_copies(&p.ids, &p.turns, offset) {
+        let source = p.source.clone();
+        let from = source.as_deref().unwrap_or(board);
+        // A ghost not yet turned or moved draws its board's items as they are: a move by
+        // nothing gives no copies.
+        let as_is = source.is_some() && p.turns.is_empty() && offset == Vector2I::default();
+        let moved = if as_is {
+            Ok(from.items().map(|(id, item)| (*id, item.clone())).collect())
+        } else {
+            from.previewed_copies(&p.ids, &p.turns, offset)
+        };
+        let moved = match moved {
             Ok(moved) if !moved.is_empty() => moved,
             _ => return false,
+        };
+        let owned: BTreeSet<ItemId> = match source {
+            Some(_) => moved
+                .iter()
+                .flat_map(|(_, item)| Board::referenced_ids(item))
+                .collect(),
+            None => BTreeSet::new(),
         };
         let owners: Vec<ItemId> = moved
             .iter()
             .map(|(id, _)| *id)
-            .filter(|id| !self.parents.contains_key(id))
+            .filter(|id| match source {
+                Some(_) => !owned.contains(id),
+                None => !self.parents.contains_key(id),
+            })
             .collect();
         let Some(p) = &mut self.preview else {
             return false;
@@ -493,9 +567,17 @@ impl Scene {
         self.preview_draws += 1;
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
-        let options = self.options.clone();
+        let mut options = self.options.clone();
+        let source = p.source.clone();
+        // What the scene knows of its own board's nets says nothing of a ghost's items.
+        if source.is_some() {
+            Arc::make_mut(&mut options).flashing = Default::default();
+        }
+        let board = source.as_deref().unwrap_or(board);
         let mut ctx = Context::new(board, &vars, &drill, &options);
-        if let Some(display) = self.names.take_display() {
+        if source.is_none()
+            && let Some(display) = self.names.take_display()
+        {
             let _ = ctx.display_names.set(display);
         }
         let Preview {
@@ -531,7 +613,9 @@ impl Scene {
             names.append(&mut sink.names);
         }
         self.names.draw_shown(&ctx, names, layers);
-        if let Some(display) = ctx.display_names.into_inner() {
+        if source.is_none()
+            && let Some(display) = ctx.display_names.into_inner()
+        {
             self.names.keep_display(display);
         }
         for mesh in layers.values_mut() {
@@ -547,6 +631,12 @@ impl Scene {
         let Some(p) = &mut self.preview else {
             return;
         };
+        if p.source.is_some() {
+            if p.hidden_stamp == 0 {
+                p.hidden_stamp = next_stamp();
+            }
+            return;
+        }
         let layers: BTreeSet<RenderLayer> = p
             .owners
             .iter()

@@ -96,6 +96,9 @@ describe('turns and flips', () => {
       turn: (cw: boolean) => turns.push(`turn ${cw}`),
       flip: () => turns.push('flip'),
       escape: () => false,
+      pointer: () => null,
+      startPaste: () => false,
+      endPaste() {},
     } satisfies Mover;
     for (const action of all) await action(store);
     expect(turns).toEqual(['turn false', 'turn true', 'flip']);
@@ -172,6 +175,9 @@ describe('duplicate', () => {
     turn() {},
     flip() {},
     escape: () => false,
+    pointer: () => null,
+    startPaste: () => false,
+    endPaste() {},
     ...over,
   });
 
@@ -289,6 +295,23 @@ describe('arranging', () => {
   });
 });
 
+describe('cut', () => {
+  it('copies, then deletes in a second command', async () => {
+    link.reply = async () => ({ text: '(kicad_pcb)', revision: 8, changed: [] });
+    store.select(['a']);
+    expect(await actions.cut(store)).toBe(true);
+    expect(link.commands.map((c) => c.command)).toEqual(['copy_items', 'delete_items']);
+  });
+
+  it('leaves a locked selection on the board and the clipboard alone', async () => {
+    viewer.locked = ['a'];
+    store.select(['a']);
+    expect(await actions.cut(store)).toBe(false);
+    expect(link.commands).toEqual([]);
+    expect(get(store.notice)?.text).toBe('Selection contains locked items.');
+  });
+});
+
 describe('menu entries', () => {
   const labels = (entries: actions.MenuEntry[]) =>
     entries.flatMap((e) => (e === 'separator' ? [] : [e.label]));
@@ -298,6 +321,10 @@ describe('menu entries', () => {
     expect(edit.flatMap((e) => (e === 'separator' ? [] : [[e.label, e.key, e.enabled]]))).toEqual([
       ['Undo', 'Ctrl+Z', true],
       ['Redo', 'Ctrl+Shift+Z', true],
+      ['Cut', 'Ctrl+X', false],
+      ['Copy', 'Ctrl+C', false],
+      ['Paste', 'Ctrl+V', true],
+      ['Paste Special…', 'Ctrl+Shift+V', true],
       ['Delete', 'Del', false],
       ['Duplicate', 'Ctrl+D', false],
       ['Select All', 'Ctrl+A', true],

@@ -507,10 +507,18 @@ export type BatchStep = {
   justify: string;
 } | {
   /**
+   * Turn about (`x`, `y`), in degrees counter-clockwise.
+   */
+  angle?: number | null;
+  /**
    * Paste without nets. Default false.
    */
   clear_nets?: boolean | null;
   command: "paste";
+  /**
+   * Then flip left to right about (`x`, `y`). Default false.
+   */
+  flip?: boolean | null;
   /**
    * `"unique"` (default), `"keep"` or `"remove"`.
    */
@@ -2104,10 +2112,18 @@ export type Envelope = ({
   y?: number | null;
 } | {
   /**
+   * Turn the pasted items about (`x`, `y`), in degrees counter-clockwise.
+   */
+  angle?: number | null;
+  /**
    * Paste every item without a net. Default false.
    */
   clear_nets?: boolean | null;
   command: "paste";
+  /**
+   * Then flip them left to right about (`x`, `y`). Default false.
+   */
+  flip?: boolean | null;
   /**
    * `"unique"` (default), `"keep"` or `"remove"`.
    */
@@ -4308,6 +4324,10 @@ export type PadVectorMm = {
  */
 export type PasteCommand = {
   /**
+   * Turn the pasted items about (`x`, `y`), in degrees counter-clockwise.
+   */
+  angle?: number | null;
+  /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
    */
   board?: string | null;
@@ -4320,6 +4340,10 @@ export type PasteCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * Then flip them left to right about (`x`, `y`). Default false.
+   */
+  flip?: boolean | null;
   /**
    * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
    */

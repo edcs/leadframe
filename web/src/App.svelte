@@ -12,6 +12,7 @@
   import TextBoxProperties from './components/dialogs/TextBoxProperties.svelte';
   import TextProperties from './components/dialogs/TextProperties.svelte';
   import MoveExact from './components/dialogs/MoveExact.svelte';
+  import PasteSpecial from './components/dialogs/PasteSpecial.svelte';
   import PositionRelative from './components/dialogs/PositionRelative.svelte';
   import ItemBrowser from './components/ItemBrowser.svelte';
   import LayerList from './components/LayerList.svelte';
@@ -239,6 +240,8 @@
   {#key $dialog.key}
     {#if $dialog.name === 'moveExact'}
       <MoveExact {store} ids={$dialog.props.ids as string[]} />
+    {:else if $dialog.name === 'pasteSpecial'}
+      <PasteSpecial {store} text={$dialog.props.text as string} />
     {:else if $dialog.name === 'positionRelative'}
       <PositionRelative {store} ids={$dialog.props.ids as string[]} />
     {:else if $dialog.name === 'padProperties'}

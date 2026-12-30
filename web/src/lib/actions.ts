@@ -1,10 +1,11 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/tools/edit_tool.cpp (MoveExact, makePositioningToolsMenu), pcbnew/tools/position_relative_tool.cpp (PositionRelative: what it takes), pcbnew/tools/edit_tool.cpp (Properties) and pcbnew/edit.cpp (PCB_EDIT_FRAME::OnEditItemRequest: the dialog of each kind), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
-// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. A footprint's field or drawing named on its own is refused for Move, Rotate, Flip, Mirror and Distribute, and a pad for Distribute, where KiCad edits it inside its footprint; a pad is its footprint for the rest. There is no Override locks, so locks are treated as KiCad treats them with it off. Align refuses a group holding a locked item, as the server does, where KiCad moves the group. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. Move Exactly, Position Relative To and Properties open only while nothing is moving. Properties opens for a footprint, a footprint's pad and field, a text, a text box, a dimension, a zone, and any number of tracks and vias together: every other kind has no dialog yet. A menu has no submenus, and the menus hold only the entries that work here.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/tools/edit_tool.cpp (MoveExact, makePositioningToolsMenu), pcbnew/tools/position_relative_tool.cpp (PositionRelative: what it takes), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::copyToClipboard and cutToClipboard), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::Paste), pcbnew/tools/edit_tool.cpp (Properties) and pcbnew/edit.cpp (PCB_EDIT_FRAME::OnEditItemRequest: the dialog of each kind), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
+// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. A footprint's field or drawing named on its own is refused for Move, Rotate, Flip, Mirror and Distribute, and a pad for Distribute, where KiCad edits it inside its footprint; a pad is its footprint for the rest. There is no Override locks, so locks are treated as KiCad treats them with it off. Align refuses a group holding a locked item, as the server does, where KiCad moves the group. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. A footprint's pad, field or drawing on its own can't be copied, so it can't be cut either. Copy takes its origin from where the pointer last was over the board, and the selection's centre when it never was. Move Exactly, Position Relative To, Paste Special and Properties open only while nothing is moving. Properties opens for a footprint, a footprint's pad and field, a text, a text box, a dimension, a zone, and any number of tracks and vias together: every other kind has no dialog yet. A menu has no submenus, and the menus hold only the entries that work here.
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The edit actions the keys and menus run, each one command on the selection, and the menus'
-// entries.
+// The edit actions the keys and menus run, each a command on the selection or two, and the
+// menus' entries.
 import { get } from 'svelte/store';
 
+import { readClipboard, writeClipboard } from './clipboard';
 import { footprintOf, LOCKED } from './selection';
 import type { BoardStore } from './stores';
 import { isTrackOrVia } from './trackvia';
@@ -101,6 +102,75 @@ export const deleteSelection: Action = async (store) => {
     return false;
   }
   return (await store.edit({ command: 'delete_items', ids: withMembers(store, ids) })) !== null;
+};
+
+/** Copies the items as KiCad's clipboard text, its origin at the anchor of them nearest the
+ * pointer, KiCad's `BestDragOrigin`. */
+async function copyItems(store: BoardStore, ids: string[]): Promise<boolean> {
+  let origin: { x: number; y: number } | undefined;
+  const at = store.mover?.pointer();
+  if (at) {
+    try {
+      const [x, y] = Array.from(store.viewer.drag_origin(JSON.stringify(ids), at.x, at.y));
+      origin = { x, y };
+    } catch {
+      // Gone since it was selected: the server says so.
+    }
+  }
+  const result = await store.read({ command: 'copy_items', ids, ...origin });
+  if (result === null) return false;
+  await writeClipboard(result.text as string, (text) => store.say(text));
+  return true;
+}
+
+export const copy: Action = async (store) => {
+  const ids = selected(store);
+  return ids.length > 0 && copyItems(store, ids);
+};
+
+/** KiCad's Cut: the copy, then the delete as its own step. A locked item leaves the board and
+ * the clipboard as they were. */
+export const cut: Action = async (store) => {
+  const ids = selected(store);
+  if (ids.length === 0) return false;
+  if (store.viewer.holds_locked(JSON.stringify(ids))) {
+    store.say(LOCKED);
+    return false;
+  }
+  // Read before the copy's wait, which the selection can change during.
+  const gone = withMembers(store, ids);
+  if (!(await copyItems(store, ids))) return false;
+  return (await store.edit({ command: 'delete_items', ids: gone })) !== null;
+};
+
+/** The clipboard's text, or null for an empty clipboard. */
+async function clipboardText(store: BoardStore): Promise<string | null> {
+  const { text } = await readClipboard((said) => store.say(said));
+  return text.trim() === '' ? null : text;
+}
+
+/** KiCad's Paste (`Ctrl+V`), which keeps every reference. */
+export const paste: Action = async (store) => {
+  if (store.mover?.moving()) return false;
+  const text = await clipboardText(store);
+  if (text === null) return false;
+  return store.mover?.startPaste(text, { references: 'keep', clearNets: false }) ?? false;
+};
+
+/** KiCad's Paste Special, which asks once the clipboard has something it can paste. */
+export const pasteSpecial: Action = async (store) => {
+  if (store.mover?.moving()) return false;
+  const text = await clipboardText(store);
+  if (text === null || store.mover?.moving()) return false;
+  try {
+    store.viewer.show_ghost(text);
+  } catch (e) {
+    store.say(String(e));
+    return false;
+  }
+  store.viewer.end_ghost();
+  store.openDialog('pasteSpecial', { text });
+  return true;
 };
 
 /** KiCad's Duplicate: the copies are selected and follow the pointer, and abandoning that
@@ -301,6 +371,10 @@ export function editMenu(store: BoardStore, mac: boolean): MenuEntry[] {
     entry('Undo', () => store.undo(), `${mod}+Z`),
     entry('Redo', () => store.redo(), `${mod}+Shift+Z`),
     'separator',
+    entry('Cut', () => cut(store), `${mod}+X`, some),
+    entry('Copy', () => copy(store), `${mod}+C`, some),
+    entry('Paste', () => paste(store), `${mod}+V`),
+    entry('Paste Special…', () => pasteSpecial(store), `${mod}+Shift+V`),
     entry('Delete', () => deleteSelection(store), 'Del', some),
     entry('Duplicate', () => duplicate(store), `${mod}+D`, some),
     'separator',
@@ -374,6 +448,10 @@ export function contextMenu(store: BoardStore, mac: boolean): MenuEntry[] {
     action('Distribute Vertically by Centers', distribute('vertical_centers'), three),
     action('Distribute Vertically with Even Gaps', distribute('vertical_gaps'), three),
     'separator',
+    action('Cut', cut, some, `${mod}+X`),
+    action('Copy', copy, some, `${mod}+C`),
+    action('Paste', paste, true, `${mod}+V`),
+    action('Paste Special…', pasteSpecial, true, `${mod}+Shift+V`),
     action('Duplicate', duplicate, some, `${mod}+D`),
     action('Delete', deleteSelection, some, 'Del'),
     'separator',

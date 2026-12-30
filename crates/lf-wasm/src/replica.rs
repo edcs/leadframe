@@ -23,7 +23,7 @@ use lf_render::{
 use serde::{Deserialize, Serialize};
 
 /// Millimetres in a board unit's reciprocal: 1 mm is a million units.
-const IU_PER_MM: f64 = 1_000_000.0;
+pub(crate) const IU_PER_MM: f64 = 1_000_000.0;
 
 /// The most and fewest board units a pixel may cover: a tenth of a micrometre up to a metre.
 const MIN_IU_PER_PX: f64 = 100.0;
@@ -131,8 +131,8 @@ const NETNAME_LAYERS: [(&str, RenderLayer); 4] = [
 
 /// The board, its drawing, the camera and the previews.
 pub struct Replica {
-    board: Board,
-    scene: Scene,
+    pub(crate) board: Board,
+    pub(crate) scene: Scene,
     revision: u64,
     text_variables: BTreeMap<String, String>,
     net_settings: NetSettings,
@@ -162,6 +162,8 @@ pub struct Replica {
     ratsnest: Ratsnest,
     ratsnest_generation: u64,
     dynamic_generation: u64,
+    /// What a paste would add, drawn over the board: see [`crate::ghost`].
+    pub(crate) ghost: Option<crate::ghost::Ghost>,
     /// The lines that follow the preview, made for its items.
     local: Option<Local>,
     /// The pads the local ratsnest tool switched from the ratsnest's own setting: their lines
@@ -254,6 +256,7 @@ impl Replica {
             ratsnest: Ratsnest::default(),
             ratsnest_generation: 0,
             dynamic_generation: 0,
+            ghost: None,
             local: None,
             switched: HashSet::new(),
             lines_ms: 0.0,
@@ -510,6 +513,7 @@ impl Replica {
         // The new scene has no preview, so the drag's lines go too.
         self.refresh_lines();
         self.refresh_mask();
+        self.place_ghost();
         if !self.loaded {
             self.loaded = true;
             self.fit();
@@ -726,6 +730,7 @@ impl Replica {
         self.prune_switched();
         self.refresh_lines();
         self.refresh_mask();
+        self.place_ghost();
         self.scene.lay_out_now(
             &self.board,
             self.camera.viewport(self.viewport),
@@ -790,7 +795,8 @@ impl Replica {
     /// lines with them.
     fn refresh_lines(&mut self) {
         let start = now_ms();
-        self.local = self.scene.preview().map(|p| {
+        // A ghost's items aren't in the connectivity, so it has no lines.
+        self.local = self.scene.preview().filter(|p| !p.is_ghost()).map(|p| {
             let mut ratsnest = self.connectivity.local(&self.board, p.ids());
             for turn in p.turns() {
                 ratsnest.map_moving(&|at| turn.point(at));
@@ -808,8 +814,9 @@ impl Replica {
 
     /// Follows the scene's preview after it was set or ended: the drag's lines move with it,
     /// and are made again for other items.
-    fn follow_preview(&mut self) {
-        let same = match (self.scene.preview(), &self.local) {
+    pub(crate) fn follow_preview(&mut self) {
+        let preview = self.scene.preview().filter(|p| !p.is_ghost());
+        let same = match (preview, &self.local) {
             (Some(p), Some(l)) => p.ids() == l.ids.as_slice() && p.turns() == l.turns.as_slice(),
             (None, None) => true,
             _ => false,
@@ -1089,8 +1096,11 @@ impl Replica {
         }
     }
 
-    /// Ends the preview: the board is drawn as it is.
+    /// Ends the preview: the board is drawn as it is. A ghost stays.
     pub fn end_preview(&mut self) {
+        if self.scene.preview().is_some_and(|p| p.is_ghost()) {
+            return;
+        }
         self.scene.clear_preview();
         self.follow_preview();
     }
@@ -1308,7 +1318,7 @@ pub fn missing_by_net(connectivity: &Connectivity) -> BTreeMap<NetCode, Vec<Unco
 }
 
 /// A millimetre value in board units, with `KiROUND`.
-fn to_iu(mm: f64) -> Result<i32, String> {
+pub(crate) fn to_iu(mm: f64) -> Result<i32, String> {
     let iu = mm * IU_PER_MM;
     if !iu.is_finite() || iu.abs() > f64::from(i32::MAX) / 2.0 {
         return Err(format!("{mm} mm is off the board"));

@@ -902,3 +902,89 @@ describe('a double click', () => {
     expect(get(store.dialog)).toMatchObject({ name: 'footprintProperties', props: { id: 'a' } });
   });
 });
+
+describe('pasting', () => {
+  const options = { references: 'keep', clearNets: false } as const;
+  const hover = (x: number, y: number) => {
+    pointer.move({ x, y });
+    store.hoverAt = { x, y };
+  };
+
+  it('follows the pointer and sends one paste at the click, with what R and F made', async () => {
+    store.select(['a']);
+    hover(100, 200);
+    expect(pointer.startPaste('(kicad_pcb)', options)).toBe(true);
+    expect(pointer.moving()).toBe(true);
+    expect(get(store.selection)).toEqual([]);
+    expect(viewer.ghosts.at(-1)).toEqual([10, 20, 0, false]);
+    pointer.turn(false);
+    pointer.flip();
+    // A turn after a flip goes the other way before it.
+    pointer.turn(false);
+    expect(viewer.ghosts.at(-1)).toEqual([10, 20, 0, true]);
+    pointer.turn(false);
+    pointer.down({ x: 150, y: 230, button: 0, space: false });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(pointer.moving()).toBe(false);
+    expect(link.commands).toEqual([
+      {
+        board: 'b',
+        expected_revision: 7,
+        command: 'paste',
+        text: '(kicad_pcb)',
+        x: 15,
+        y: 23,
+        references: 'keep',
+        angle: 270,
+        flip: true,
+      },
+    ]);
+  });
+
+  it('flips several items about their middle, moving the origin off the pointer', () => {
+    hover(100, 200);
+    pointer.startPaste('(kicad_pcb)', options);
+    viewer.ghostPivot = [13, 20];
+    pointer.flip();
+    expect(viewer.ghosts.at(-1)).toEqual([16, 20, 0, true]);
+    // The offset turns with the items, about the pointer.
+    pointer.turn(false);
+    expect(viewer.ghosts.at(-1)).toEqual([10, 14, 270, true]);
+  });
+
+  it('Esc drops it and sends nothing', async () => {
+    hover(100, 200);
+    pointer.startPaste('(kicad_pcb)', options);
+    expect(pointer.escape()).toBe(true);
+    expect(viewer.calls.at(-1)).toBe('end_ghost');
+    expect(pointer.moving()).toBe(false);
+    await settle();
+    expect(link.commands).toEqual([]);
+  });
+
+  it('text the viewer refuses says why and draws nothing', () => {
+    expect(pointer.startPaste('hello', options)).toBe(false);
+    expect(pointer.moving()).toBe(false);
+    expect(get(store.notice)?.text).toMatch(/clipboard/);
+  });
+
+  it('a paste the server refuses shows its message and leaves no ghost', async () => {
+    link.reply = async () => {
+      throw new CommandError({ code: 'invalid_argument', message: 'a pasted pad is on no layer' });
+    };
+    hover(100, 200);
+    pointer.startPaste('(kicad_pcb)', options);
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    await settle();
+    expect(pointer.moving()).toBe(false);
+    expect(get(store.notice)?.text).toBe('a pasted pad is on no layer');
+  });
+
+  it('another board drops it', () => {
+    hover(100, 200);
+    pointer.startPaste('(kicad_pcb)', options);
+    store.openBoard('c');
+    expect(pointer.moving()).toBe(false);
+  });
+});
