@@ -168,7 +168,7 @@ impl TextBox {
                 .collect(),
             _ => vec![map(self.shape.start), map(self.shape.end)],
         };
-        eda_shape_corners_in_sequence(&points, angle)
+        eda_shape_corners_in_sequence(&points, self.shape.width(t) / 2, angle)
     }
 
     /// `GetCorners`: the corners in the sequence of the draw angle.
@@ -323,9 +323,10 @@ impl TextBox {
 }
 
 /// `EDA_SHAPE::GetCornersInSequence` for a shape that isn't a text box's rectangle, from its
-/// points in the board frame: at a cardinal angle the corners of the box round them, starting
-/// where the turned text starts; otherwise the extreme points, in an order set by the angle.
-fn eda_shape_corners_in_sequence(points: &[Vector2I], angle: EdaAngle) -> Vec<Vector2I> {
+/// points in the board frame: at a cardinal angle the corners of `getBoundingBox`, the box
+/// round them grown by `grow` (half the shape's width), starting where the turned text starts;
+/// otherwise the extreme points, in an order set by the angle.
+fn eda_shape_corners_in_sequence(points: &[Vector2I], grow: i32, angle: EdaAngle) -> Vec<Vector2I> {
     let Some(first) = points.first() else {
         return Vec::new();
     };
@@ -338,6 +339,8 @@ fn eda_shape_corners_in_sequence(points: &[Vector2I], angle: EdaAngle) -> Vec<Ve
             top = top.min(p.y);
             bottom = bottom.max(p.y);
         }
+        let (left, top) = (left.saturating_sub(grow), top.saturating_sub(grow));
+        let (right, bottom) = (right.saturating_add(grow), bottom.saturating_add(grow));
         return if angle == EdaAngle::ANGLE_90 {
             vec![
                 v(left, bottom),
@@ -412,6 +415,31 @@ mod tests {
         tb.shape.end = Vector2I::new(20 * MM, 10 * MM);
         tb.shape.stroke.width = 0;
         tb
+    }
+
+    /// A polygon box at a cardinal angle takes the corners of `EDA_SHAPE::getBoundingBox`,
+    /// which grows the box round its points by half the border's width, so its border is drawn
+    /// outside the points (issue25889's text box).
+    #[test]
+    fn a_polygon_box_takes_corners_half_its_border_outside_its_points() {
+        let mut tb = TextBox::default();
+        tb.shape.kind = ShapeKind::Poly;
+        tb.shape.stroke.width = MM / 5;
+        let pts = [(0, 0), (10, 0), (10, 5)].map(|(x, y)| Vector2I::new(x * MM, y * MM));
+        tb.shape
+            .poly
+            .add_outline(lf_geom::ShapeLineChain::from_points(pts.to_vec(), true));
+        let tenth = MM / 10;
+        assert_eq!(
+            tb.corners(None),
+            [
+                (-tenth, -tenth),
+                (10 * MM + tenth, -tenth),
+                (10 * MM + tenth, 5 * MM + tenth),
+                (-tenth, 5 * MM + tenth),
+            ]
+            .map(|(x, y)| Vector2I::new(x, y))
+        );
     }
 
     /// The rectangle stays square to the axes and its turn lives in the text angle: at 90
