@@ -254,13 +254,13 @@ export type BatchStep = {
    */
   models: FootprintModel[];
 } | {
-  command: "set_pad_padstack";
+  command: "set_padstack";
   /**
-   * The pad: a UUID, or `REF.PAD` such as `U3.2`.
+   * The pad or via: a UUID, or `REF.PAD` such as `U3.2`.
    */
   id: string;
   /**
-   * Change a locked pad. Default false.
+   * Change a locked item. Default false.
    */
   include_locked?: boolean | null;
   /**
@@ -1121,7 +1121,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetFootprintModelsCommand | SetLibraryTableCommand | SetPadPadstackCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetFootprintModelsCommand | SetLibraryTableCommand | SetPadstackCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -1823,13 +1823,13 @@ export type Envelope = ({
    */
   models: FootprintModel[];
 } | {
-  command: "set_pad_padstack";
+  command: "set_padstack";
   /**
-   * The pad: a UUID, or `REF.PAD` such as `U3.2`.
+   * The pad or via: a UUID, or `REF.PAD` such as `U3.2`.
    */
   id: string;
   /**
-   * Change a locked pad. Default false.
+   * Change a locked item. Default false.
    */
   include_locked?: boolean | null;
   /**
@@ -3273,7 +3273,7 @@ export type ItemDetail = {
   owner?: string | null;
   pad?: PadInfo | null;
   /**
-   * A pad's layers and copper shapes, as `set_pad_padstack` takes them.
+   * A pad's layers and copper shapes, or a via's diameters, as `set_padstack` takes them.
    */
   padstack?: PadStack | null;
   /**
@@ -4202,19 +4202,23 @@ export type PadLayerShape = {
 };
 
 /**
- * A pad's padstack, as `get_item` gives it and `set_pad_padstack` takes it: KiCad's `PadStack`, without the hole and the settings the pad's properties hold.
+ * A pad's or a via's padstack, as `get_item` gives it and `set_padstack` takes it: KiCad's `PadStack`, without the hole and the settings the item's properties hold.
  */
 export type PadStack = {
   copper_layers: PadStackLayer[];
   /**
-   * The board layers the pad is on. `*.Cu` stands for every copper layer.
+   * The board layers the pad is on. `*.Cu` stands for every copper layer. Empty for a via.
    */
   layers: string[];
   mode: PadStackMode;
+  /**
+   * A via's annular rings; a pad's are its `Copper Layers` property. Left out, the via keeps its own.
+   */
+  unconnected_layers?: UnconnectedLayers | null;
 };
 
 /**
- * One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_pad_padstack`, a value left out stays as the layer had it.
+ * One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_padstack`, a value left out stays as the layer had it.
  */
 export type PadStackLayer = {
   /**
@@ -4967,24 +4971,24 @@ export type SetLibraryTableCommand = {
 };
 
 /**
- * Replace a pad's layers and copper shapes, as the pad dialog's OK does. `id` is a UUID or `REF.PAD`. A locked pad, or one of a locked footprint, needs `include_locked`. KiCad's pad checks apply. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ * Replace a pad's layers and copper shapes, or a via's diameters, as their dialogs' OK does. `id` is a UUID or `REF.PAD`. A locked item, or a pad of a locked footprint, needs `include_locked`. KiCad's pad and via checks apply. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
  */
-export type SetPadPadstackCommand = {
+export type SetPadstackCommand = {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
    */
   board?: string | null;
-  command: "set_pad_padstack";
+  command: "set_padstack";
   /**
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
   /**
-   * The pad: a UUID, or `REF.PAD` such as `U3.2`.
+   * The pad or via: a UUID, or `REF.PAD` such as `U3.2`.
    */
   id: string;
   /**
-   * Change a locked pad. Default false.
+   * Change a locked item. Default false.
    */
   include_locked?: boolean | null;
   /**
@@ -5321,6 +5325,11 @@ export type UnconnectedItem = {
   net: string;
   to: UnconnectedEnd;
 };
+
+/**
+ * Which annular rings a via keeps on layers it isn't connected on: KiCad's `UNCONNECTED_LAYER_MODE`.
+ */
+export type UnconnectedLayers = "keep_all" | "remove_except_start_and_end" | "remove_all" | "start_end_only";
 
 /**
  * The result of `list_unconnected`.

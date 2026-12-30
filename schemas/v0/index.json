@@ -146,10 +146,10 @@
       "schema": "commands/set_footprint_models.json"
     },
     {
-      "description": "Replace a pad's layers and copper shapes, as the pad dialog's OK does. `id` is a UUID or `REF.PAD`. A locked pad, or one of a locked footprint, needs `include_locked`. KiCad's pad checks apply. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
-      "name": "set_pad_padstack",
+      "description": "Replace a pad's layers and copper shapes, or a via's diameters, as their dialogs' OK does. `id` is a UUID or `REF.PAD`. A locked item, or a pad of a locked footprint, needs `include_locked`. KiCad's pad and via checks apply. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "set_padstack",
       "result": "results/mutation.json",
-      "schema": "commands/set_pad_padstack.json"
+      "schema": "commands/set_padstack.json"
     },
     {
       "description": "Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it, each item once. Errors: `invalid_argument` (a locked item, a footprint's child), `not_found`, `ambiguous_ref`, `revision_mismatch`.",

@@ -844,7 +844,7 @@
     },
     "PadStack": {
       "additionalProperties": false,
-      "description": "A pad's padstack, as `get_item` gives it and `set_pad_padstack` takes it: KiCad's `PadStack`, without the hole and the settings the pad's properties hold.",
+      "description": "A pad's or a via's padstack, as `get_item` gives it and `set_padstack` takes it: KiCad's `PadStack`, without the hole and the settings the item's properties hold.",
       "properties": {
         "copper_layers": {
           "items": {
@@ -853,7 +853,7 @@
           "type": "array"
         },
         "layers": {
-          "description": "The board layers the pad is on. `*.Cu` stands for every copper layer.",
+          "description": "The board layers the pad is on. `*.Cu` stands for every copper layer. Empty for a via.",
           "items": {
             "type": "string"
           },
@@ -861,6 +861,17 @@
         },
         "mode": {
           "$ref": "#/$defs/PadStackMode"
+        },
+        "unconnected_layers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnconnectedLayers"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A via's annular rings; a pad's are its `Copper Layers` property. Left out, the via keeps its own."
         }
       },
       "required": [
@@ -872,7 +883,7 @@
     },
     "PadStackLayer": {
       "additionalProperties": false,
-      "description": "One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_pad_padstack`, a value left out stays as the layer had it.",
+      "description": "One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_padstack`, a value left out stays as the layer had it.",
       "properties": {
         "chamfer_ratio": {
           "description": "The chamfer as a fraction of the shorter side, 0 to 0.5, for `chamfered_rect`.",
@@ -1067,6 +1078,16 @@
         "value"
       ],
       "type": "object"
+    },
+    "UnconnectedLayers": {
+      "description": "Which annular rings a via keeps on layers it isn't connected on: KiCad's `UNCONNECTED_LAYER_MODE`.",
+      "enum": [
+        "keep_all",
+        "remove_except_start_and_end",
+        "remove_all",
+        "start_end_only"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1171,7 +1192,7 @@
           "type": "null"
         }
       ],
-      "description": "A pad's layers and copper shapes, as `set_pad_padstack` takes them."
+      "description": "A pad's layers and copper shapes, or a via's diameters, as `set_padstack` takes them."
     },
     "properties": {
       "description": "The item's properties, as KiCad's Properties panel lists them, in its order.",

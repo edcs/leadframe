@@ -428,7 +428,7 @@ function layerSet(form: PadForm): string[] {
   return [...copper[form.type], ...tech];
 }
 
-/** One layer's shape as `set_pad_padstack` takes it; the text of a refused number instead. */
+/** One layer's shape as `set_padstack` takes it; the text of a refused number instead. */
 function layerEntry(layer: string, shape: ShapeForm): PadStackLayer | string {
   let refused: string | null = null;
   const value = (text: string) => {
@@ -568,7 +568,7 @@ export function padCommands(was: PadForm, form: PadForm): Fields[] | Problem {
   }
   // A new type gives the pad its own layers, which the form's replace.
   if (retyped || JSON.stringify(stack) !== JSON.stringify(old)) {
-    commands.push({ command: 'set_pad_padstack', id, padstack: stack, include_locked: true });
+    commands.push({ command: 'set_padstack', id, padstack: stack, include_locked: true });
   }
   return commands;
 }

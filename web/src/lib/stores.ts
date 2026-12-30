@@ -126,7 +126,7 @@ export interface ViewerLike {
    * and can be written. Throws for an item the board doesn't have. */
   describe_properties(id: string, frameJson: string): PropertyList;
   /** A pad's copper shapes as a `PadStack` (JSON) would give them, for the pad dialog's
-   * preview. Throws for a padstack `set_pad_padstack` can't read. */
+   * preview. Throws for a padstack `set_padstack` can't read. */
   preview_pad(id: string, stackJson: string): PadPreviewShapes;
   set_selection(idsJson: string): void;
   /** KiCad's Select Connection on the selected items (a JSON array of IDs): the items selected

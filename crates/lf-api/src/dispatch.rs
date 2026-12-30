@@ -54,7 +54,7 @@ use crate::result::{
 };
 use crate::setup;
 use crate::tools::models::stage_set_footprint_models;
-use crate::tools::padstack::{pad_stack, stage_set_pad_padstack};
+use crate::tools::padstack::{pad_stack, stage_set_padstack, via_stack};
 use crate::tools::{
     StagedCleanup, StagedGraphicEdit, StagedNetEdit, StagedTrackChange, StagedTrackEdit,
     StagedUnusedPads, is_net_command, stage_change_track_layer, stage_change_track_width,
@@ -633,10 +633,10 @@ impl Document {
                     self.commit("set_footprint_models", changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
-            command @ Command::SetPadPadstack { .. } => {
-                let changes = stage_set_pad_padstack(&self.board, &command, &at.resolved)?;
+            command @ Command::SetPadstack { .. } => {
+                let changes = stage_set_padstack(&self.board, &command, &at.resolved)?;
                 let (mutation, set) =
-                    self.commit("set_pad_padstack", changes, Vec::new(), origin, &at)?;
+                    self.commit("set_padstack", changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
             command @ (Command::MoveItems { .. }
@@ -1742,10 +1742,8 @@ impl Document {
             },
             Command::SetFootprintModels { .. } => stage_set_footprint_models(&self.board, command)
                 .map(|changes| (changes, Vec::new())),
-            Command::SetPadPadstack { .. } => {
-                stage_set_pad_padstack(&self.board, command, &at.resolved)
-                    .map(|changes| (changes, Vec::new()))
-            }
+            Command::SetPadstack { .. } => stage_set_padstack(&self.board, command, &at.resolved)
+                .map(|changes| (changes, Vec::new())),
             Command::DuplicateItems { .. } => {
                 let fonts = self.fonts().cloned();
                 stage_duplicate(&mut self.board, command, &at.resolved, fonts.as_deref())
@@ -2131,6 +2129,7 @@ impl Document {
             frame: at.echo,
         };
         match item {
+            BoardItem::Via(via) => detail.padstack = Some(via_stack(via)),
             BoardItem::Footprint(fp) => {
                 detail.footprint =
                     Some(view::footprint_detail(&self.board, &key, fp, &at.resolved));

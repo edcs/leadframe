@@ -3105,7 +3105,7 @@ fn the_replica_follows_a_new_padstack() {
     back["shape"] = json!("rectangle");
     wanted["copper_layers"].as_array_mut().unwrap().push(back);
     for step in [
-        json!({"command": "set_pad_padstack", "id": pad, "padstack": wanted}),
+        json!({"command": "set_padstack", "id": pad, "padstack": wanted}),
         json!({"command": "undo"}),
         json!({"command": "redo"}),
     ] {

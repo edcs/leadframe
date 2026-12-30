@@ -1,19 +1,19 @@
-// Ported from KiCad: pcbnew/dialogs/dialog_pad_properties.cpp (DIALOG_PAD_PROPERTIES::transferDataToPad, padValuesOK, TransferDataFromWindow), pcbnew/padstack.cpp (PADSTACK::Serialize, Deserialize: the fields of KiCad's API message) @ 97647cd
-// Deliberate differences: the message holds the mode, the layers and the copper shapes; the hole, the clearances and the other settings are pad properties, and a custom shape's primitives are kept as they are. Sizes and offsets are on the board, where KiCad's API gives the library's. A value left out of a layer keeps what the layer had, where KiCad's API reads it as zero. The dialog's own tidying (no offset on a circle, no chamfer on a plain rectangle) is the caller's.
+// Ported from KiCad: pcbnew/dialogs/dialog_pad_properties.cpp (DIALOG_PAD_PROPERTIES::transferDataToPad, padValuesOK, TransferDataFromWindow), pcbnew/dialogs/dialog_track_via_properties.cpp (DIALOG_TRACK_VIA_PROPERTIES::TransferDataFromWindow: a via's padstack), pcbnew/padstack.cpp (PADSTACK::Serialize, Deserialize: the fields of KiCad's API message) @ 97647cd
+// Deliberate differences: the message holds the mode, the layers and the copper shapes; the hole, the clearances and the other settings are pad properties, and a custom shape's primitives are kept as they are. Sizes and offsets are on the board, where KiCad's API gives the library's. A value left out of a layer keeps what the layer had, where KiCad's API reads it as zero. The dialog's own tidying (no offset on a circle, no chamfer on a plain rectangle) is the caller's. A via takes only the mode, the unconnected layers and a diameter for each shape; its layers are its `Layer Top` and `Layer Bottom` properties.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `set_pad_padstack`: a pad's layers and copper shapes, replaced as one change.
+//! `set_padstack`: a pad's layers and copper shapes, or a via's diameters, replaced as one change.
 
 use lf_board::padstack::{
-    PadShape, PadstackMode, RECT_CHAMFER_BOTTOM_LEFT, RECT_CHAMFER_BOTTOM_RIGHT,
-    RECT_CHAMFER_TOP_LEFT, RECT_CHAMFER_TOP_RIGHT, ShapeProps,
+    PadShape, Padstack, PadstackMode, RECT_CHAMFER_BOTTOM_LEFT, RECT_CHAMFER_BOTTOM_RIGHT,
+    RECT_CHAMFER_TOP_LEFT, RECT_CHAMFER_TOP_RIGHT, ShapeProps, UnconnectedLayerMode,
 };
-use lf_board::{Board, BoardItem, ItemId, LayerSet, Pad, PcbLayerId};
+use lf_board::{Board, BoardItem, ItemId, LayerSet, Pad, PcbLayerId, Via};
 use lf_commit::Change;
 use lf_geom::{IU_PER_MM, TransformTrs, Vector2I, ki_round};
 
 use lf_inspect::{ResolvedFrame, pad_by_ref};
-use lf_props::check_pad;
+use lf_props::{check_pad, check_via_diameter};
 
 use crate::command::Command;
 use crate::dispatch::resolve;
@@ -21,6 +21,7 @@ use crate::edit::{is_locked, locked_refusal};
 use crate::error::ApiError;
 use crate::result::{
     ChamferedCorners, PadStack, PadStackLayer, PadStackMode, PadStackShape, PadVectorMm,
+    UnconnectedLayers,
 };
 
 /// Every copper layer, as a board file writes it.
@@ -41,6 +42,68 @@ const MODES: [(PadstackMode, PadStackMode); 3] = [
     (PadstackMode::FrontInnerBack, PadStackMode::FrontInnerBack),
     (PadstackMode::Custom, PadStackMode::Custom),
 ];
+
+const UNCONNECTED: [(UnconnectedLayerMode, UnconnectedLayers); 4] = [
+    (UnconnectedLayerMode::KeepAll, UnconnectedLayers::KeepAll),
+    (
+        UnconnectedLayerMode::RemoveExceptStartAndEnd,
+        UnconnectedLayers::RemoveExceptStartAndEnd,
+    ),
+    (
+        UnconnectedLayerMode::RemoveAll,
+        UnconnectedLayers::RemoveAll,
+    ),
+    (
+        UnconnectedLayerMode::StartEndOnly,
+        UnconnectedLayers::StartEndOnly,
+    ),
+];
+
+fn mode_out(mode: PadstackMode) -> PadStackMode {
+    MODES
+        .iter()
+        .find(|(m, _)| *m == mode)
+        .map_or(PadStackMode::Normal, |(_, m)| *m)
+}
+
+fn mode_in(mode: PadStackMode) -> PadstackMode {
+    MODES
+        .iter()
+        .find(|(_, m)| *m == mode)
+        .map_or(PadstackMode::Normal, |(m, _)| *m)
+}
+
+/// The via's padstack: its mode, its unconnected layers and a circle for each shape.
+pub fn via_stack(via: &Via) -> PadStack {
+    let stack = &via.padstack;
+    let copper_layers = stack
+        .unique_layers()
+        .into_iter()
+        .map(|layer| {
+            let width = via.width(layer);
+            PadStackLayer {
+                layer: layer.name(),
+                shape: PadStackShape::Circle,
+                size_mm: mm(Vector2I::new(width, width)),
+                corner_rounding_ratio: None,
+                chamfer_ratio: None,
+                chamfered_corners: None,
+                offset_mm: None,
+                trapezoid_delta_mm: None,
+                custom_anchor_shape: None,
+            }
+        })
+        .collect();
+    PadStack {
+        mode: mode_out(stack.mode()),
+        layers: Vec::new(),
+        copper_layers,
+        unconnected_layers: UNCONNECTED
+            .iter()
+            .find(|(m, _)| *m == stack.unconnected_layer_mode)
+            .map(|(_, u)| *u),
+    }
+}
 
 fn shape_out(shape: PadShape) -> PadStackShape {
     SHAPES
@@ -117,12 +180,10 @@ pub fn pad_stack(pad: &Pad, fp: Option<&TransformTrs>) -> PadStack {
         })
         .collect();
     PadStack {
-        mode: MODES
-            .iter()
-            .find(|(m, _)| *m == stack.mode())
-            .map_or(PadStackMode::Normal, |(_, m)| *m),
+        mode: mode_out(stack.mode()),
         layers: layer_names(pad.layer_set()),
         copper_layers,
+        unconnected_layers: None,
     }
 }
 
@@ -165,7 +226,11 @@ fn ratio(what: &str, given: Option<f64>, had: f64) -> Result<f64, ApiError> {
 }
 
 /// The copper layers the padstack's mode takes, checked against those given.
-fn copper_layers(board: &Board, pad: &Pad, stack: &PadStack) -> Result<Vec<PcbLayerId>, ApiError> {
+fn copper_layers(
+    board: &Board,
+    old: &Padstack,
+    stack: &PadStack,
+) -> Result<Vec<PcbLayerId>, ApiError> {
     let mut layers = Vec::with_capacity(stack.copper_layers.len());
     for entry in &stack.copper_layers {
         let name = &entry.layer;
@@ -190,8 +255,7 @@ fn copper_layers(board: &Board, pad: &Pad, stack: &PadStack) -> Result<Vec<PcbLa
         .ok_or("F.Cu, In1.Cu (the inner layers) and B.Cu"),
         PadStackMode::Custom => {
             if let Some(layer) = layers.iter().find(|l| {
-                !board.layers.is_enabled(**l)
-                    && !pad.padstack.has_explicit_definition_for_layer(**l)
+                !board.layers.is_enabled(**l) && !old.has_explicit_definition_for_layer(**l)
             }) {
                 return Err(ApiError::invalid(format!(
                     "the board has no layer {}",
@@ -218,11 +282,13 @@ fn with_stack(
     fp: Option<&TransformTrs>,
     stack: &PadStack,
 ) -> Result<Pad, ApiError> {
-    let layers = copper_layers(board, pad, stack)?;
-    let mode = MODES
-        .iter()
-        .find(|(_, m)| *m == stack.mode)
-        .map_or(PadstackMode::Normal, |(m, _)| *m);
+    if stack.unconnected_layers.is_some() {
+        return Err(ApiError::invalid(
+            "a pad takes no unconnected_layers: set its Copper Layers property",
+        ));
+    }
+    let layers = copper_layers(board, &pad.padstack, stack)?;
+    let mode = mode_in(stack.mode);
     let old = &pad.padstack;
     let mut shapes = Vec::with_capacity(layers.len());
     for (layer, entry) in layers.iter().copied().zip(&stack.copper_layers) {
@@ -299,27 +365,81 @@ fn with_stack(
     Ok(after)
 }
 
-/// A pad by UUID or `REF.PAD`, with its footprint's transform.
-fn find_pad<'a>(
-    board: &'a Board,
-    id: &str,
-) -> Result<(ItemId, &'a BoardItem, &'a Pad, Option<TransformTrs>), ApiError> {
+/// The via with `stack` for its padstack.
+fn via_with_stack(board: &Board, via: &Via, stack: &PadStack) -> Result<Via, ApiError> {
+    if !stack.layers.is_empty() {
+        return Err(ApiError::invalid(
+            "a via's padstack takes empty layers: set its Layer Top and Layer Bottom properties",
+        ));
+    }
+    let layers = copper_layers(board, &via.padstack, stack)?;
+    let mut shapes = Vec::with_capacity(layers.len());
+    for (layer, entry) in layers.iter().copied().zip(&stack.copper_layers) {
+        let what = |field: &str| format!("{}: {field}", entry.layer);
+        if entry.shape != PadStackShape::Circle {
+            return Err(ApiError::invalid(what("a via's shape is circle")));
+        }
+        let other = entry.corner_rounding_ratio.is_some()
+            || entry.chamfer_ratio.is_some()
+            || entry.chamfered_corners.is_some()
+            || entry.offset_mm.is_some()
+            || entry.trapezoid_delta_mm.is_some()
+            || entry.custom_anchor_shape.is_some();
+        if other {
+            return Err(ApiError::invalid(what(
+                "a via's shape takes only layer, shape and size_mm",
+            )));
+        }
+        if entry.size_mm.x != entry.size_mm.y {
+            return Err(ApiError::invalid(what(
+                "a via's size_mm is its diameter, so x and y are equal",
+            )));
+        }
+        // What the layer had: its own entry, or the one it read.
+        shapes.push((layer, via.padstack.copper_layer(layer).shape));
+    }
+    let mut after = via.clone();
+    after
+        .padstack
+        .replace_copper_layers(mode_in(stack.mode), shapes);
+    for (layer, entry) in layers.iter().copied().zip(&stack.copper_layers) {
+        let size = point(&format!("{}: size_mm", entry.layer), entry.size_mm)?;
+        if size.x != via.width(layer) {
+            check_via_diameter(board, &after, size.x)
+                .map_err(|e| ApiError::invalid(format!("{}: {e}", entry.layer)))?;
+        }
+        after.set_width(layer, size.x);
+    }
+    if let Some(wanted) = stack.unconnected_layers
+        && let Some((mode, _)) = UNCONNECTED.iter().find(|(_, u)| *u == wanted)
+    {
+        after.padstack.unconnected_layer_mode = *mode;
+    }
+    Ok(after)
+}
+
+/// An item by UUID or `REF.PAD`.
+fn find<'a>(board: &'a Board, id: &str) -> Result<(ItemId, &'a BoardItem), ApiError> {
     let key = match pad_by_ref(board, id).map_err(|e| crate::dispatch::connection_error(&e))? {
         Some(pad) => pad,
         None => resolve(board, id)?,
     };
-    let Some(item @ BoardItem::Pad(pad)) = board.item(&key) else {
-        return Err(ApiError::invalid(format!("{id} isn't a pad")));
-    };
-    let fp = board
+    let item = board
+        .item(&key)
+        .ok_or_else(|| ApiError::internal(format!("{id} has no item")))?;
+    Ok((key, item))
+}
+
+/// The transform of the footprint that holds a pad.
+fn footprint_transform(board: &Board, pad: &ItemId) -> Option<TransformTrs> {
+    board
         .index()
-        .listed_by(&key)
+        .listed_by(pad)
         .first()
         .and_then(|o| match board.item(o) {
             Some(BoardItem::Footprint(fp)) => Some(fp.transform),
             _ => None,
-        });
-    Ok((key, item, pad, fp))
+        })
 }
 
 /// The pad as `stack` would leave it, for a dialog's preview, with its footprint's transform.
@@ -329,37 +449,55 @@ pub fn preview_pad(
     id: &str,
     stack: &PadStack,
 ) -> Result<(Pad, Option<TransformTrs>), ApiError> {
-    let (_, _, pad, fp) = find_pad(board, id)?;
+    let (key, item) = find(board, id)?;
+    let BoardItem::Pad(pad) = item else {
+        return Err(ApiError::invalid(format!("{id} isn't a pad")));
+    };
+    let fp = footprint_transform(board, &key);
     Ok((with_stack(board, pad, fp.as_ref(), stack)?, fp))
 }
 
-/// The change `set_pad_padstack` makes, staged off the board; none when the padstack is the
-/// pad's already.
-pub fn stage_set_pad_padstack(
+/// The change `set_padstack` makes, staged off the board; none when the padstack is the
+/// item's already.
+pub fn stage_set_padstack(
     board: &Board,
     command: &Command,
     frame: &ResolvedFrame,
 ) -> Result<Vec<Change>, ApiError> {
-    let Command::SetPadPadstack {
+    let Command::SetPadstack {
         id,
         padstack,
         include_locked,
     } = command
     else {
-        return Err(ApiError::internal("not set_pad_padstack"));
+        return Err(ApiError::internal("not set_padstack"));
     };
-    let (key, before, pad, fp) = find_pad(board, id)?;
-    if *padstack == pad_stack(pad, fp.as_ref()) {
-        return Ok(Vec::new());
-    }
-    let after = BoardItem::Pad(Box::new(with_stack(board, pad, fp.as_ref(), padstack)?));
+    let (key, before) = find(board, id)?;
+    let after = match before {
+        BoardItem::Pad(pad) => {
+            let fp = footprint_transform(board, &key);
+            if *padstack == pad_stack(pad, fp.as_ref()) {
+                return Ok(Vec::new());
+            }
+            BoardItem::Pad(Box::new(with_stack(board, pad, fp.as_ref(), padstack)?))
+        }
+        BoardItem::Via(via) => {
+            if *padstack == via_stack(via) {
+                return Ok(Vec::new());
+            }
+            BoardItem::Via(Box::new(via_with_stack(board, via, padstack)?))
+        }
+        _ => return Err(ApiError::invalid(format!("{id} isn't a pad or a via"))),
+    };
     if after == *before {
         return Ok(Vec::new());
     }
     if !include_locked.unwrap_or(false) && is_locked(board, &key, before, frame) {
         return Err(locked_refusal(id, "its padstack can't change"));
     }
-    check_pad(board, &key, &after).map_err(|e| ApiError::invalid(format!("{id}: {e}")))?;
+    if matches!(after, BoardItem::Pad(_)) {
+        check_pad(board, &key, &after).map_err(|e| ApiError::invalid(format!("{id}: {e}")))?;
+    }
     Ok(vec![Change {
         id: key,
         before: Some(before.clone()),

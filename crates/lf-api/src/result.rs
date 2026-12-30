@@ -426,7 +426,7 @@ pub struct PadVectorMm {
     pub y: f64,
 }
 
-/// One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_pad_padstack`, a
+/// One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_padstack`, a
 /// value left out stays as the layer had it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -456,15 +456,30 @@ pub struct PadStackLayer {
     pub custom_anchor_shape: Option<PadStackShape>,
 }
 
-/// A pad's padstack, as `get_item` gives it and `set_pad_padstack` takes it: KiCad's
-/// `PadStack`, without the hole and the settings the pad's properties hold.
+/// Which annular rings a via keeps on layers it isn't connected on: KiCad's
+/// `UNCONNECTED_LAYER_MODE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnconnectedLayers {
+    KeepAll,
+    RemoveExceptStartAndEnd,
+    RemoveAll,
+    StartEndOnly,
+}
+
+/// A pad's or a via's padstack, as `get_item` gives it and `set_padstack` takes it: KiCad's
+/// `PadStack`, without the hole and the settings the item's properties hold.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PadStack {
     pub mode: PadStackMode,
-    /// The board layers the pad is on. `*.Cu` stands for every copper layer.
+    /// The board layers the pad is on. `*.Cu` stands for every copper layer. Empty for a via.
     pub layers: Vec<String>,
     pub copper_layers: Vec<PadStackLayer>,
+    /// A via's annular rings; a pad's are its `Copper Layers` property. Left out, the via
+    /// keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unconnected_layers: Option<UnconnectedLayers>,
 }
 
 /// The result of `describe_properties`.
@@ -498,7 +513,7 @@ pub struct ItemDetail {
     pub footprint: Option<FootprintDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad: Option<PadInfo>,
-    /// A pad's layers and copper shapes, as `set_pad_padstack` takes them.
+    /// A pad's layers and copper shapes, or a via's diameters, as `set_padstack` takes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub padstack: Option<PadStack>,
     /// The item's exact shape, in the frame. Lengths are in millimetres, angles in degrees.

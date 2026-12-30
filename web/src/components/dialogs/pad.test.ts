@@ -86,7 +86,7 @@ const commandsOf = (change: (form: PadForm) => void) => {
   return commands as unknown as Record<string, any>[];
 };
 const stackOf = (change: (form: PadForm) => void) =>
-  commandsOf(change).find((c) => c.command === 'set_pad_padstack')!.padstack as PadStack;
+  commandsOf(change).find((c) => c.command === 'set_padstack')!.padstack as PadStack;
 
 describe('the pad properties dialog', () => {
   it('e_on_a_pad_opens_its_dialog', async () => {
@@ -111,7 +111,7 @@ describe('the pad properties dialog', () => {
     const commands = padCommands(read(), form);
     expect(commands).toMatchObject([
       {
-        command: 'set_pad_padstack',
+        command: 'set_padstack',
         padstack: {
           mode: 'front_inner_back',
           copper_layers: [
@@ -132,7 +132,7 @@ describe('the pad properties dialog', () => {
 
   it('changing_the_pad_type_to_smd_sets_kicads_smd_layer_set', () => {
     const commands = commandsOf((form) => setType(form, 'smd', read()));
-    expect(commands.map((c) => c.command)).toEqual(['set_properties', 'set_pad_padstack']);
+    expect(commands.map((c) => c.command)).toEqual(['set_properties', 'set_padstack']);
     expect(commands[0].properties).toEqual({ 'Pad Type': 'SMD' });
     expect(commands[1].padstack).toMatchObject({
       mode: 'normal',

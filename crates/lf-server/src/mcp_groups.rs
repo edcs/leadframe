@@ -93,7 +93,7 @@ pub const GROUPS: &[ToolGroup] = &[
             values or \"net_class\" and \"layer_defaults\" in turn); `cleanup_tracks_and_vias` \
             (delete_*, merge_segments, `dry_run`; refuses stale fills); `remove_unused_pads` (`mode`); \
             `change_track_width`, `change_track_layer` (`ids`, `direction`); `rename_net` \
-            (`net`, `name`), `delete_net` (`net`); `set_pad_padstack` (`id`, `padstack`). \
+            (`net`, `name`), `delete_net` (`net`); `set_padstack` (`id`, `padstack`). \
             Locked: renames take, cleanup keeps, deletes, track/pad edits refuse, others \
             skip unless `include_locked`. Errors: `invalid_argument`, `not_found`, \
             `ambiguous_ref`, `revision_mismatch`.",
@@ -106,7 +106,7 @@ pub const GROUPS: &[ToolGroup] = &[
             "change_track_layer",
             "rename_net",
             "delete_net",
-            "set_pad_padstack",
+            "set_padstack",
         ],
     },
     ToolGroup {

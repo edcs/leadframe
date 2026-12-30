@@ -18,7 +18,7 @@ pad_stack = { type = "PST_FRONT_INNER_BACK", copper_layers = [
 ] }
 
 [[leadframe]]
-command = "set_pad_padstack"
+command = "set_padstack"
 id = "9a28a224-d529-43c3-a5a2-2254f4c1c34e"
 
 [leadframe.padstack]

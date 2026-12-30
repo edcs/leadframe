@@ -137,6 +137,22 @@ fn validate(
     Ok(())
 }
 
+/// The check `viaDiameterPropertyValidator` makes of a diameter, which the via dialog makes
+/// of each shape it edits.
+pub fn check_via_diameter(board: &Board, via: &Via, diameter: i32) -> Result<(), PropError> {
+    validate(
+        board,
+        diameter,
+        drill_value(board, via),
+        (
+            defined(via.padstack.drill.start),
+            defined(via.padstack.drill.end),
+        ),
+        None,
+        None,
+    )
+}
+
 fn get_auto_net(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {
     read(item, |v| PropValue::Bool(!v.is_free))
 }

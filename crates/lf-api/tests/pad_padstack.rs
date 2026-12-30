@@ -51,7 +51,7 @@ fn stack(ws: &mut Workspace) -> Value {
 fn set(ws: &mut Workspace, padstack: &Value) -> Result<Value, ApiError> {
     run(
         ws,
-        json!({"command": "set_pad_padstack", "id": PAD, "padstack": padstack}),
+        json!({"command": "set_padstack", "id": PAD, "padstack": padstack}),
     )
 }
 
@@ -170,7 +170,7 @@ fn a_padstack_that_doesnt_fit_its_mode_is_refused() {
     }
     let error = run(
         &mut ws,
-        json!({"command": "set_pad_padstack", "id": "C1", "padstack": good}),
+        json!({"command": "set_padstack", "id": "C1", "padstack": good}),
     )
     .unwrap_err();
     assert!(error.message.contains("isn't a pad"), "{}", error.message);
@@ -195,7 +195,7 @@ fn a_pad_of_a_locked_footprint_needs_include_locked() {
     );
     ok(
         &mut ws,
-        json!({"command": "set_pad_padstack", "id": PAD, "padstack": wanted,
+        json!({"command": "set_padstack", "id": PAD, "padstack": wanted,
                "include_locked": true}),
     );
     assert_eq!(stack(&mut ws)["copper_layers"][0]["shape"], "rectangle");
@@ -212,7 +212,7 @@ fn a_batch_sets_the_pad_type_and_then_its_padstack() {
         &mut ws,
         json!({"command": "batch", "commands": [
             {"command": "set_properties", "ids": [PAD], "properties": {"Pad Type": "SMD"}},
-            {"command": "set_pad_padstack", "id": PAD, "padstack": wanted},
+            {"command": "set_padstack", "id": PAD, "padstack": wanted},
         ]}),
     );
     assert_eq!(out["revision"], 1);
@@ -224,4 +224,84 @@ fn a_batch_sets_the_pad_type_and_then_its_padstack() {
         );
     }
     assert_eq!(layers.as_array().unwrap().len(), 3, "{layers}");
+}
+
+/// A through via of 0.8 mm with a 0.4 mm drill, clear of the board.
+fn added_via(ws: &mut Workspace) -> String {
+    let out = ok(
+        ws,
+        json!({"command": "add_items", "items": [{"kind": "via", "properties": {
+            "Position X": 20, "Position Y": 20, "Diameter": 0.8, "Hole": 0.4}}]}),
+    );
+    out["added"][0].as_str().unwrap().to_string()
+}
+
+fn via_stack(ws: &mut Workspace, id: &str) -> Value {
+    ok(ws, json!({"command": "get_item", "id": id}))["padstack"].clone()
+}
+
+#[test]
+fn a_vias_padstack_is_read_and_set() {
+    let Some(mut ws) = opened("via") else { return };
+    let via = added_via(&mut ws);
+    let mut wanted = via_stack(&mut ws, &via);
+    assert_eq!(
+        wanted,
+        json!({"mode": "normal", "layers": [], "unconnected_layers": "keep_all",
+               "copper_layers": [{"layer": "F.Cu", "shape": "circle",
+                                  "size_mm": {"x": 0.8, "y": 0.8}}]})
+    );
+    wanted["mode"] = json!("front_inner_back");
+    wanted["unconnected_layers"] = json!("remove_all");
+    wanted["copper_layers"] = json!([
+        {"layer": "F.Cu", "shape": "circle", "size_mm": {"x": 1.0, "y": 1.0}},
+        {"layer": "In1.Cu", "shape": "circle", "size_mm": {"x": 0.7, "y": 0.7}},
+        {"layer": "B.Cu", "shape": "circle", "size_mm": {"x": 0.9, "y": 0.9}},
+    ]);
+    ok(
+        &mut ws,
+        json!({"command": "set_padstack", "id": via, "padstack": wanted}),
+    );
+    assert_eq!(via_stack(&mut ws, &via), wanted);
+}
+
+#[test]
+fn a_vias_padstack_refuses_what_a_via_lacks() {
+    let Some(mut ws) = opened("via-refused") else {
+        return;
+    };
+    let via = added_via(&mut ws);
+    let good = via_stack(&mut ws, &via);
+    let entry = |field: &str, value: Value| {
+        let mut stack = good.clone();
+        stack["copper_layers"][0][field] = value;
+        stack
+    };
+    let mut layered = good.clone();
+    layered["layers"] = json!(["F.Cu"]);
+    for (bad, says) in [
+        (layered, "empty layers"),
+        (entry("shape", json!("rectangle")), "circle"),
+        (
+            entry("offset_mm", json!({"x": 0.0, "y": 0.0})),
+            "only layer, shape and size_mm",
+        ),
+        (entry("size_mm", json!({"x": 1.0, "y": 0.9})), "diameter"),
+        (
+            entry("size_mm", json!({"x": 0.3, "y": 0.3})),
+            "smaller than via diameter",
+        ),
+    ] {
+        let error = run(
+            &mut ws,
+            json!({"command": "set_padstack", "id": via, "padstack": bad}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains(says), "{says}: {}", error.message);
+    }
+    let mut pad = stack(&mut ws);
+    pad["unconnected_layers"] = json!("keep_all");
+    let error = set(&mut ws, &pad).unwrap_err();
+    assert!(error.message.contains("Copper Layers"), "{}", error.message);
 }
