@@ -2404,6 +2404,10 @@ export type ExchangeFootprintsCommand = {
  */
 export type ExchangeReport = {
   /**
+   * Each face that outline-font text the call laid out again asked for, and the font it was laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was laid out in another font, the regular style's font is named. Left out when the call laid no text out.
+   */
+  fonts_used?: Record<string, unknown>;
+  /**
    * The footprints taken, the board's last first, as KiCad goes through them.
    */
   footprints: ExchangedFootprint[];

@@ -765,6 +765,7 @@ fn stage_add(
         create_nets: request.create_nets,
         keep_paths: false,
         fonts,
+        check_text: true,
     };
     stage_entries(board, entries, how, Some(defaults), frame)
 }
@@ -798,6 +799,9 @@ pub(crate) struct Placing<'f> {
     /// outline-font text and no render cache is refused when there is no lookup or it finds
     /// no font for the text's face.
     pub fonts: Option<&'f dyn FontResolver>,
+    /// Refuse that text here. `exchange_footprints` doesn't: it checks the changes it makes
+    /// from the items, as it may give their text the board's font in place of the library's.
+    pub check_text: bool,
 }
 
 /// The items `entries` stand for, staged off the board: the board is left as it was, but for
@@ -932,7 +936,10 @@ pub(crate) fn stage_entries(
                      table cells aren't laid out again"
                 )));
             }
-            if let Some(reason) = layout_refusal(None, &item, how.fonts, &cx.board.embedded_files) {
+            if how.check_text
+                && let Some(reason) =
+                    layout_refusal(None, &item, how.fonts, &cx.board.embedded_files)
+            {
                 return Err(ApiError::unsupported(format!("{given}: {reason}")));
             }
             // A key another item holds, as its key or as its UUID, can't be written for a

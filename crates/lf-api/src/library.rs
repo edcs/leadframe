@@ -291,7 +291,7 @@ impl Document {
             nickname: library.clone(),
             item_name: name.clone(),
         };
-        let mut changes = self.staged_library_footprint(&sexpr, &lib_id, frame)?;
+        let mut changes = self.staged_library_footprint(&sexpr, &lib_id, frame, true)?;
         let fp = changes
             .first()
             .map(|c| c.id)
@@ -330,12 +330,14 @@ impl Document {
     }
 
     /// The footprint of a `.kicad_mod` file's text, `lib_id`, with no nets and a new UUID for
-    /// every item, staged off the board as additions: the footprint's first.
+    /// every item, staged off the board as additions: the footprint's first. `check_text`
+    /// refuses outline-font text that can't be laid out (see [`Placing::check_text`]).
     pub(crate) fn staged_library_footprint(
         &mut self,
         sexpr: &str,
         lib_id: &LibId,
         frame: &ResolvedFrame,
+        check_text: bool,
     ) -> Result<Vec<Change>, ApiError> {
         let name = &lib_id.item_name;
         let (mut scratch, id) = read_library_footprint(sexpr, name)?;
@@ -357,6 +359,7 @@ impl Document {
             create_nets: false,
             keep_paths: false,
             fonts: fonts.as_deref(),
+            check_text,
         };
         let staged = stage_entries(&mut self.board, vec![entry], how, None, frame)?;
         Ok(staged.changes)

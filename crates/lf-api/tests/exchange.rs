@@ -507,3 +507,124 @@ fn the_shift_turns_with_a_rotated_footprint() {
     assert_eq!(fp["position_mm"], json!({"x": 100.0, "y": 101.0}));
     assert_eq!(fp["rotation_deg"], 90.0);
 }
+
+/// `R_A` with a silkscreen text in Lato that has no glyphs, as `R_Logo`.
+fn logo_footprint() -> String {
+    footprint_text(
+        "R_Logo",
+        "REF**",
+        (-1.0, 0.0),
+        (1.0, 0.0),
+        None,
+        false,
+        "\t(fp_text user \"LOGO\" (at 0 1 0) (layer \"F.SilkS\")\n\t\t(effects (font (face \"Lato\") (size 1 1) (thickness 0.15))))\n",
+    )
+}
+
+/// A lookup that finds nothing, as the server's does where fontconfig can't be opened.
+struct NoFonts;
+
+impl lf_board::FontResolver for NoFonts {
+    fn resolve(
+        &self,
+        _: &str,
+        _: bool,
+        _: bool,
+        _: &lf_board::EmbeddedFiles,
+    ) -> Option<Arc<lf_board::DynOutlineFont>> {
+        None
+    }
+}
+
+/// A library footprint whose outline-font text has no glyphs is refused without a font for
+/// it, as `place_footprint` refuses it, and the board is left as it was. It isn't reported
+/// `not_found`.
+#[test]
+fn without_a_font_an_exchange_bringing_outline_text_without_glyphs_is_refused() {
+    let lookups: [(&str, Option<Arc<dyn lf_board::FontResolver>>); 2] = [
+        ("logo-no-lookup", None),
+        ("logo-none-found", Some(Arc::new(NoFonts))),
+    ];
+    for (name, fonts) in lookups {
+        let (mut ws, dir) = opened(name);
+        std::fs::write(dir.join("fix.pretty/R_Logo.kicad_mod"), logo_footprint()).unwrap();
+        if let Some(fonts) = fonts {
+            ws.set_fonts(fonts);
+        }
+        let before = ws.documents()[0].revision();
+        let text = saved(&ws);
+        let e = exchange(
+            &mut ws,
+            json!({"mode": "change", "match": {"ids": ["R1"]}, "new_lib_id": "Fix:R_Logo"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unsupported, "{name}: {e:?}");
+        assert!(e.message.contains("\"Lato\""), "{name}: {e:?}");
+        assert_eq!(ws.documents()[0].revision(), before, "{name}");
+        assert_eq!(saved(&ws), text, "{name}");
+    }
+}
+
+/// A library Value in Lato without glyphs needs no font when the exchange keeps the board's
+/// text effects: the Value takes the board's stroke font, so the exchange goes through.
+#[test]
+fn without_fonts_an_exchange_keeping_the_boards_text_effects_goes_through() {
+    let (mut ws, dir) = opened("lato-value-kept");
+    let lato = footprint_text(
+        "R_LatoValue",
+        "REF**",
+        (-1.0, 0.0),
+        (1.0, 0.0),
+        None,
+        false,
+        "",
+    )
+    .replace(
+        "\"R_LatoValue\" (at 0 2 0) (layer \"F.Fab\")\n\t\t(effects (font (size",
+        "\"R_LatoValue\" (at 0 2 0) (layer \"F.Fab\")\n\t\t(effects (font (face \"Lato\") (size",
+    );
+    assert!(lato.contains("Lato"));
+    std::fs::write(dir.join("fix.pretty/R_LatoValue.kicad_mod"), lato).unwrap();
+    let r = exchange(
+        &mut ws,
+        json!({
+            "mode": "change",
+            "match": {"ids": ["R1"]},
+            "new_lib_id": "Fix:R_LatoValue",
+            "reset_text_effects": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(r["footprints"][0]["status"], "updated", "{r}");
+    assert!(r.get("fonts_used").is_none(), "{r}");
+    assert!(!saved(&ws).contains("(face \"Lato\")"));
+}
+
+/// With fonts, the library's outline-font text is laid out in the exchange's commit and the
+/// report names the font.
+#[test]
+fn an_exchange_lays_out_the_library_footprints_outline_text() {
+    if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+        eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+        return;
+    }
+    let (mut ws, dir) = opened("logo-fonts");
+    std::fs::write(dir.join("fix.pretty/R_Logo.kicad_mod"), logo_footprint()).unwrap();
+    ws.set_fonts(Arc::new(lf_font::SystemFonts::new()));
+    let r = exchange(
+        &mut ws,
+        json!({"mode": "change", "match": {"ids": ["R1"]}, "new_lib_id": "Fix:R_Logo"}),
+    )
+    .unwrap();
+    assert_eq!(r["footprints"][0]["status"], "updated", "{r}");
+    assert_eq!(r["fonts_used"]["Lato"], "Lato", "{r}");
+    let board = &ws.documents()[0].board;
+    let logo = board
+        .items()
+        .find_map(|(_, item)| match item {
+            BoardItem::Text(t) if t.text.text == "LOGO" => Some(t.clone()),
+            _ => None,
+        })
+        .expect("the logo text");
+    assert!(logo.text.render_cache.is_some());
+}
