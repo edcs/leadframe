@@ -366,6 +366,47 @@ fn paste_turns_and_flips_about_the_point() {
     }
 }
 
+/// KiCad reannotates before the move that R and F are made in, so they don't change which
+/// footprint takes which number.
+#[test]
+fn flip_doesnt_change_the_numbers_unique_gives() {
+    let numbers = |name: &str, flip: bool| {
+        let mut ws = workspace(name);
+        // A second R1 beside the first, level with it, so their x decides the order.
+        let one = run(
+            &mut ws,
+            Some(SOURCE),
+            json!({"command": "copy_items", "ids": [R1], "x": 20, "y": 20}),
+        )
+        .unwrap();
+        let second = run(
+            &mut ws,
+            Some(SOURCE),
+            json!({"command": "paste", "text": one["text"], "x": 30, "y": 20,
+                   "references": "keep"}),
+        )
+        .unwrap();
+        let second = added(&second)[0].to_string();
+        let text = copy(&mut ws, SOURCE, &[R1, &second]);
+        let result = run(
+            &mut ws,
+            Some(DEMO),
+            json!({"command": "paste", "text": text, "x": 100, "y": 100,
+                   "references": "unique", "flip": flip}),
+        )
+        .unwrap();
+        let board = demo(&ws);
+        let new = added(&result);
+        new.iter()
+            .map(|id| reference(board, id))
+            .collect::<Vec<_>>()
+    };
+    let plain = numbers("numbered", false);
+    assert_eq!(plain.len(), 2);
+    assert_ne!(plain[0], plain[1]);
+    assert_eq!(numbers("numbered-flipped", true), plain);
+}
+
 #[test]
 fn paste_goes_in_a_batch() {
     let mut ws = workspace("batch");
