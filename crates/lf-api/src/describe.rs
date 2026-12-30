@@ -86,6 +86,7 @@ pub fn describe_properties(board: &Board, target: Target) -> Result<PropertyList
                 },
                 shown_when: d.shown_when.map(str::to_string),
                 shown: item.map(|(id, item)| (d.available)(board, id, item)),
+                dynamic: false,
             }
         })
         .collect();
@@ -103,6 +104,7 @@ pub fn describe_properties(board: &Board, target: Target) -> Result<PropertyList
                 read_only: false,
                 shown_when: None,
                 shown: Some(true),
+                dynamic: true,
             });
         properties.splice(at..at, users);
     }

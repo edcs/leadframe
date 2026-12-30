@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked), pcbnew/footprint.cpp (FOOTPRINT::GetDynamicProperties: a footprint's user fields are its properties), pcbnew/dialogs/dialog_footprint_properties.cpp (OnAddField: a new field's settings; TransferDataFromWindow: the next field id and the name check; OnGridCellChanging: a name already in use), common/template_fieldnames.cpp (FieldNamesAreDuplicates), common/gr_text.cpp (ClampTextPenSize) @ 97647cd
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is laid out by the commit (`crate::text_layout`), and is `unsupported` where the server has no font for it; a table cell in an outline font without its cache is `unsupported`, as table cells aren't laid out again. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router. `add_items` refuses a mandatory field's name in any case, whether or not the footprint has the field, and `ki_fp_filters`, which the reader drops; a thickness the dialog would clamp is refused; a `${REF:FIELD}` cross reference is kept as sent, where the dialog rewrites it to the footprint's id.
+// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked), pcbnew/footprint.cpp (FOOTPRINT::GetDynamicProperties: a footprint's user fields are its properties), pcbnew/dialogs/dialog_footprint_properties.cpp (OnAddField: a new field's settings; TransferDataFromWindow: the next field id and the name check; OnGridCellChanging: a name already in use), common/template_fieldnames.cpp (FieldNamesAreDuplicates), common/validators.cpp (FIELD_VALIDATOR), pcbnew/pcb_fields_grid_table.cpp (SetValue trims a name), common/widgets/properties_panel.cpp (a dynamic property yields to one of its name), common/gr_text.cpp (ClampTextPenSize) @ 97647cd
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is laid out by the commit (`crate::text_layout`), and is `unsupported` where the server has no font for it; a table cell in an outline font without its cache is `unsupported`, as table cells aren't laid out again. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router. `add_items` refuses a mandatory field's name in any case, whether or not the footprint has the field, and `ki_fp_filters`, which the reader drops; a thickness the dialog would clamp is refused; a `${REF:FIELD}` cross reference is kept as sent, where the dialog rewrites it to the footprint's id. A name that is a property of any item `set_properties` names keeps that meaning, and footprints' user fields of that name are skipped, where KiCad's panel shows no row for such a selection.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `set_properties`, `add_items` and `delete_items`: the changes that setting properties on
@@ -162,6 +162,14 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
         )));
     }
 
+    // A name that is a property of any target keeps that meaning for the whole call, so a
+    // footprint's user field of the same name is skipped.
+    let properties: HashSet<&str> = targets
+        .iter()
+        .filter_map(|(_, id)| board.item(id))
+        .flat_map(|item| table_of(item).iter().map(|d| d.name))
+        .collect();
+
     let mut staged = Staged::default();
     // `work` holds the new state of every item the call changes so far, the item being set
     // aside.
@@ -181,7 +189,8 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
         // have moved it already.
         let unset = item.clone();
         let table = table_of(&item);
-        let users = user_fields(cx.board, &item);
+        let mut users = user_fields(cx.board, &item);
+        users.retain(|(name, _)| !properties.contains(name.as_str()));
         for name in request.properties.keys() {
             if !table.iter().any(|d| d.name == name) && !users.iter().any(|(n, _)| n == name) {
                 staged.skipped.push(Skipped {
@@ -906,15 +915,7 @@ fn add_field(
     let Some(BoardItem::Footprint(fp)) = board.item(parent) else {
         return Err(ApiError::internal(format!("{given}: no footprint")));
     };
-    let name = match field.properties.get("Name") {
-        Some(Value::String(name)) if !name.is_empty() => name.clone(),
-        None | Some(Value::String(_)) => {
-            return Err(ApiError::invalid(format!(
-                "{given}: Fields must have a name."
-            )));
-        }
-        Some(_) => return Err(ApiError::invalid(format!("{given}: Name takes text"))),
-    };
+    let name = field_name(given, field.properties.get("Name"))?;
     let mut ordinal = 42;
     let mut taken = RESERVED_FIELD_NAMES
         .iter()
@@ -1008,6 +1009,40 @@ fn add_field(
         return Err(ApiError::unsupported(format!("{given}: {reason}")));
     }
     Ok(())
+}
+
+/// A new field's name as KiCad's fields grid takes it: its `FIELD_VALIDATOR` refuses a line
+/// break or a tab, and `SetValue` trims the rest.
+fn field_name(given: &str, raw: Option<&Value>) -> Result<String, ApiError> {
+    let name = match raw {
+        Some(Value::String(name)) => name.as_str(),
+        None => "",
+        Some(_) => return Err(ApiError::invalid(format!("{given}: Name takes text"))),
+    };
+    let bad: Vec<&str> = [
+        ('\r', "carriage return"),
+        ('\n', "line feed"),
+        ('\t', "tab"),
+    ]
+    .into_iter()
+    .filter_map(|(c, called)| name.contains(c).then_some(called))
+    .collect();
+    if !bad.is_empty() {
+        // `GetFieldValidationErrorMessage` joins two with "or" and three with commas.
+        let joint = if bad.len() == 2 { " or " } else { ", " };
+        return Err(ApiError::invalid(format!(
+            "{given}: The field cannot contain {} character(s).",
+            bad.join(joint)
+        )));
+    }
+    // `wxString::Trim`: the ASCII white space at either end.
+    let name = name.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+    if name.is_empty() {
+        return Err(ApiError::invalid(format!(
+            "{given}: Fields must have a name."
+        )));
+    }
+    Ok(name.to_string())
 }
 
 /// The names KiCad's dialog keeps for its mandatory fields (`MANDATORY_FIELDS`), whatever their

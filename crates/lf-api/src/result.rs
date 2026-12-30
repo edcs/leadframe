@@ -373,6 +373,10 @@ pub struct PropertyInfo {
     /// For an item: whether the item shows the property now. Left out for a kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<bool>,
+    /// True for a footprint's user field, whose name `set_properties` reads as another item's
+    /// property when an item it names has that property. Left out otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic: bool,
 }
 
 /// The result of `describe_properties`.

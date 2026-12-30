@@ -207,6 +207,121 @@ fn added_ids_follow_the_order_of_the_items() {
 }
 
 #[test]
+fn a_field_name_is_trimmed_and_takes_no_line_breaks_or_tabs() {
+    let (mut ws, _) = opened("trim");
+    let refused = |ws: &mut Workspace, name: &str, message: &str| {
+        let e = add(ws, "U2", json!({"Name": name})).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+        assert!(e.message.contains(message), "{name:?}: {}", e.message);
+    };
+    refused(&mut ws, "   ", "Fields must have a name.");
+    refused(&mut ws, " Value ", "Field name 'Value' already in use.");
+    refused(
+        &mut ws,
+        "A\nB",
+        "The field cannot contain line feed character(s).",
+    );
+    refused(
+        &mut ws,
+        "MPN\t",
+        "The field cannot contain tab character(s).",
+    );
+    refused(
+        &mut ws,
+        "A\r\nB",
+        "The field cannot contain carriage return or line feed character(s).",
+    );
+    refused(
+        &mut ws,
+        "\r\n\t",
+        "The field cannot contain carriage return, line feed, tab character(s).",
+    );
+    add(&mut ws, "U2", json!({"Name": "  MPN ", "Text": " a "})).unwrap();
+    refused(&mut ws, "MPN ", "Field name 'MPN' already in use.");
+    let item = ok(&mut ws, json!({"command": "get_item", "id": "U2"}));
+    assert_eq!(property(&item, "MPN"), Some(&json!(" a ")));
+}
+
+/// Adds a footprint field named `Width`, a track and a text; gives the last two's ids.
+fn width_field(ws: &mut Workspace) -> (Value, Value) {
+    add(ws, "U2", json!({"Name": "Width", "Text": "wide"})).unwrap();
+    let added = ok(
+        ws,
+        json!({"command": "add_items", "items": [
+            {"kind": "track", "properties": {
+                "Start X": 100, "Start Y": 100, "End X": 105, "End Y": 100
+            }},
+            {"kind": "text", "properties": {
+                "Text": "x", "Position X": 100, "Position Y": 110
+            }},
+        ]}),
+    );
+    (added["added"][0].clone(), added["added"][1].clone())
+}
+
+fn field_width(ws: &mut Workspace) -> Value {
+    let item = ok(ws, json!({"command": "get_item", "id": "U2"}));
+    property(&item, "Width").cloned().unwrap()
+}
+
+#[test]
+fn another_targets_property_keeps_its_meaning_over_a_field_of_its_name() {
+    let (mut ws, _) = opened("static-wins");
+    let (track, text) = width_field(&mut ws);
+    for (other, value) in [(&track, json!(0.5)), (&text, json!("2"))] {
+        let set = ok(
+            &mut ws,
+            json!({"command": "set_properties", "ids": ["U2", other],
+                   "properties": {"Width": value}}),
+        );
+        assert_eq!(set["skipped"][0]["property"], "Width", "{set}");
+        assert_eq!(set["skipped"].as_array().unwrap().len(), 1);
+        let item = ok(&mut ws, json!({"command": "get_item", "id": other}));
+        let width: f64 = property(&item, "Width")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(width == 0.5 || width == 2.0, "{width}");
+        assert_eq!(field_width(&mut ws), "wide");
+    }
+    // A string the property doesn't take is refused for the item that has it.
+    let e = run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["U2", track],
+               "properties": {"Width": "narrow"}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert_eq!(field_width(&mut ws), "wide");
+}
+
+#[test]
+fn a_footprint_alone_sets_its_field_named_as_another_kinds_property() {
+    let (mut ws, _) = opened("field-alone");
+    width_field(&mut ws);
+    ok(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["U2", "C1"],
+               "properties": {"Width": "narrow"}}),
+    );
+    assert_eq!(field_width(&mut ws), "narrow");
+    let described = ok(
+        &mut ws,
+        json!({"command": "describe_properties", "id": "U2"}),
+    );
+    let dynamic: Vec<&Value> = described["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["dynamic"] == true)
+        .map(|p| &p["name"])
+        .collect();
+    assert_eq!(dynamic, ["Width"]);
+}
+
+#[test]
 fn a_field_needs_a_footprint_parent() {
     let (mut ws, _) = opened("parent");
     for command in [

@@ -4362,6 +4362,10 @@ export type PropertyInfo = {
    */
   choices: string[];
   /**
+   * True for a footprint's user field, whose name `set_properties` reads as another item's property when an item it names has that property. Left out otherwise.
+   */
+  dynamic?: boolean;
+  /**
    * KiCad's group, such as `Basic Properties`.
    */
   group: string;

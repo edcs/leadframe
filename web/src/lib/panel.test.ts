@@ -113,6 +113,17 @@ describe('panelRows', () => {
     expect(row([on('F.Cu'), other], 'Layer')).toBeUndefined();
   });
 
+  it('drops_a_name_that_is_a_user_field_on_one_item_and_a_property_of_another', () => {
+    const field = info('Text', 'text', { dynamic: true });
+    const own = info('Text', 'text');
+    const footprint = item('footprint', [[field, 'a']]);
+    const text = item('text', [[own, 'a']]);
+    expect(row([footprint], 'Text')?.value).toBe('a');
+    expect(row([footprint, footprint], 'Text')?.value).toBe('a');
+    expect(row([footprint, text], 'Text')).toBeUndefined();
+    expect(row([text, footprint], 'Text')).toBeUndefined();
+  });
+
   it('gives_one_track_its_segment_length_after_the_width', () => {
     const geometry = { type: 'segment', length_mm: 2.5 } as Described['geometry'];
     const one = item('track', [[width, '0.25'], [net, 'GND']], geometry);

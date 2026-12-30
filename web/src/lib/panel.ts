@@ -1,5 +1,5 @@
 // Ported from KiCad: common/widgets/properties_panel.cpp (PROPERTIES_PANEL::rebuildProperties: only the properties every selected item has and shows, grouped; extractValueAndWritability: a property is dropped where the items' choices differ, read-only where one item's is, and unspecified where the values differ), and pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: with free pads off, the default, a pad's Position X or Y moves its footprint, one selected pad after another) @ 97647cd
-// Deliberate differences: groups and properties are in the order of the item selected first, where KiCad takes the type with the lowest type hash. A property whose type differs between the items is dropped, lengths and coordinates aside. KiCad's category buttons (add a field or a custom property), its dynamic properties and the empty Custom Properties group aren't ported, nor is the leaving out of a via stitch's read-only vias. A track on its own gets its Segment Length after its width, which is Leadframe's own.
+// Deliberate differences: groups and properties are in the order of the item selected first, where KiCad takes the type with the lowest type hash. A property whose type differs between the items is dropped, lengths and coordinates aside. A footprint's user fields show as KiCad's dynamic properties do; its custom properties, category buttons (add a field or a custom property) and empty Custom Properties group aren't ported, nor is the leaving out of a via stitch's read-only vias. A track on its own gets its Segment Length after its width, which is Leadframe's own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the Properties panel shows of the selected items.
 import type { PropertyInfo, PropertyList } from './api';
@@ -51,7 +51,9 @@ function rowOf(first: PropertyInfo, items: Read[]): PanelRow | null {
   let readOnly = false;
   for (const [i, item] of items.entries()) {
     const info = item.infos.get(first.name);
-    if (!info || info.shown === false || !sameKind(first, info)) return null;
+    // A user field and another item's property of its name aren't one: `set_properties` would
+    // skip the field.
+    if (!info || info.shown === false || !info.dynamic !== !first.dynamic || !sameKind(first, info)) return null;
     readOnly ||= info.read_only;
     const own = item.values.get(first.name);
     if (i === 0) value = own;

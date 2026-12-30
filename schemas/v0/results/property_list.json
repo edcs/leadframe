@@ -10,6 +10,10 @@
           },
           "type": "array"
         },
+        "dynamic": {
+          "description": "True for a footprint's user field, whose name `set_properties` reads as another item's property when an item it names has that property. Left out otherwise.",
+          "type": "boolean"
+        },
         "group": {
           "description": "KiCad's group, such as `Basic Properties`.",
           "type": "string"
