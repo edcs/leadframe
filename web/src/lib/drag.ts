@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea), pcbnew/tools/edit_tool_move_fct.cpp (doMoveSelection: what a move takes, the anchor it follows the pointer by, turns and flips while moving, the click that drops it, and the locked items it leaves), pcbnew/tools/edit_tool.cpp (Rotate and Flip during a move) @ 97647cd
-// Deliberate differences: a drag moves the selection when the press is on one of its items, not anywhere in its bounding box, and a drag on an item outside the selection moves that item, where KiCad draws a box. A drag of tracks and vias moves them, where KiCad's drag starts the router. A footprint's field or drawing moves its footprint, not itself. M with nothing selected does nothing, where KiCad picks what is under the pointer. F while moving flips about the point the items were picked up by, where KiCad flips several items about the middle of their box and a lone rectangle or table about its own. There is no grid, so the pointer isn't snapped to one, and it isn't snapped to other items' anchors. There is no Override locks. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
+// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea; RequestSelection's hover selection for a move with nothing selected), pcbnew/tools/edit_tool_move_fct.cpp (doMoveSelection: what a move takes, the anchor it follows the pointer by, turns and flips while moving, the click that drops it, and the locked items it leaves), pcbnew/tools/edit_tool.cpp (Rotate and Flip during a move) @ 97647cd
+// Deliberate differences: a drag moves the selection when the press is on one of its items, not anywhere in its bounding box, and a drag on an item outside the selection moves that item, where KiCad draws a box. A drag of tracks and vias moves them, where KiCad's drag starts the router. A footprint's field or drawing moves its footprint, not itself. There is no grid, so the pointer isn't snapped to one, and it isn't snapped to other items' anchors. There is no Override locks. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pointer handling for the board: select any item, by click or by box, move any selection by
 // drag or with the move tool (a pad or other child of a footprint moves its footprint, as KiCad
@@ -71,6 +71,9 @@ interface Moving {
   /** The item dragged from outside the selection, which the drop selects; a move abandoned
    * leaves the selection as it was, as KiCad's does. */
   select: HitSummary | null;
+  /** Picked from under the pointer with nothing selected: it is selected only while it moves,
+   * as KiCad's hover selection is. */
+  hover: boolean;
   /** Where the board has the lone selected footprint, read once: the list of footprints is
    * too big to read on every pointer move. */
   mark?: { id: string; x: number; y: number };
@@ -183,16 +186,36 @@ export class PointerController implements Mover {
   }
 
   /** KiCad's Move: the selection follows the pointer from the anchor of it nearest the
-   * pointer, until a click drops it. Does nothing with nothing selected, or a button held. */
+   * pointer, until a click drops it. With nothing selected it takes what is under the pointer,
+   * asking where a click would; with nothing there, or a button held, it does nothing. */
   startMoveTool(): void {
-    if (this.held || (this.mode.kind !== 'idle' && this.mode.kind !== 'pan')) return;
+    if (!this.free()) return;
     const at = this.store.hoverAt ?? this.last;
+    if (!at) return;
     const ids = this.store.moveTargets();
-    if (!at || ids.length === 0) return;
+    const found = ids.length === 0 ? this.viewer.move_candidates(at.x, at.y) : null;
+    if (found?.items.length === 0) return;
     this.store.closeChoices();
     this.store.measure.leave();
     this.store.localRatsnest.end();
-    if (this.pickUp(ids, at, this.store.pressRevision())) this.follow(at);
+    const revision = this.store.pressRevision();
+    if (!found) {
+      if (this.pickUp(ids, at, revision)) this.follow(at);
+    } else if (found.items.length === 1) this.moveHovered(found.items[0].id, at, revision);
+    else this.store.offerChoices(found, at, 'replace', (id) => this.moveHovered(id, at, revision));
+  }
+
+  private free(): boolean {
+    return !this.held && (this.mode.kind === 'idle' || this.mode.kind === 'pan');
+  }
+
+  /** Picks up what was under the pointer, at `at`, with nothing selected. */
+  private moveHovered(id: string, at: Pixel, revision: number): void {
+    const target = footprintOf(this.viewer, id) ?? id;
+    if (!this.free() || !this.pickUp([target], at, revision)) return;
+    this.held!.hover = true;
+    this.store.select([target]);
+    this.follow(this.store.hoverAt ?? at);
   }
 
   /** Picks the items up by their anchor nearest a pixel. False, saying why, when a lock keeps
@@ -219,6 +242,7 @@ export class PointerController implements Mover {
       turns: [],
       delta: { x: 0, y: 0 },
       select,
+      hover: false,
     };
     return true;
   }
@@ -255,12 +279,12 @@ export class PointerController implements Mover {
   private draw(): boolean {
     const held = this.held;
     if (!held) return true;
-    const { origin, delta, turns } = held;
+    const { delta, turns } = held;
     const ids = JSON.stringify(held.ids);
     try {
       if (turns.length === 0) this.viewer.preview_items(ids, delta.x, delta.y);
       else {
-        this.viewer.preview_turned(ids, JSON.stringify(turns), origin.x, origin.y, delta.x, delta.y);
+        this.viewer.preview_turned(ids, JSON.stringify(turns), delta.x, delta.y);
       }
     } catch {
       return false;
@@ -280,20 +304,20 @@ export class PointerController implements Mover {
       held.mark = { id: found.id, x: found.x, y: found.y };
     }
     const fp = held.mark;
-    let x = fp.x - held.origin.x;
-    let y = fp.y - held.origin.y;
+    let { x, y } = fp;
     for (const turn of held.turns) {
-      if (turn === 'flip') x = -x;
+      if ('flip' in turn) x = 2 * turn.flip.about[0] - x;
       else {
         // Counter-clockwise on screen, with Y down.
-        const a = (turn.rotate * Math.PI) / 180;
-        [x, y] = [x * Math.cos(a) + y * Math.sin(a), y * Math.cos(a) - x * Math.sin(a)];
+        const [cx, cy] = turn.rotate.about;
+        const a = (turn.rotate.degrees * Math.PI) / 180;
+        [x, y] = [
+          cx + (x - cx) * Math.cos(a) + (y - cy) * Math.sin(a),
+          cy + (y - cy) * Math.cos(a) - (x - cx) * Math.sin(a),
+        ];
       }
     }
-    this.store.setPreview(
-      round(x + held.origin.x + held.delta.x),
-      round(y + held.origin.y + held.delta.y),
-    );
+    this.store.setPreview(round(x + held.delta.x), round(y + held.delta.y));
   }
 
   /** What is held can't be drawn: an item was deleted under the move (by an agent, or a
@@ -307,6 +331,7 @@ export class PointerController implements Mover {
   }
 
   private abandon(): void {
+    if (this.held?.hover) this.store.select([]);
     this.held = null;
     this.mode = { kind: 'idle' };
     this.rollBack();
@@ -315,13 +340,27 @@ export class PointerController implements Mover {
   /** KiCad's Rotate during a move: 90 degrees about the anchor, the other way seen from the
    * back, so it turns that way on screen. */
   turn(clockwise: boolean): void {
+    const held = this.held;
+    if (!held) return;
     const back = this.viewer.view_options().from_back;
-    this.transform({ rotate: clockwise !== back ? -90 : 90 });
+    const degrees = clockwise !== back ? -90 : 90;
+    this.transform({ rotate: { degrees, about: [held.origin.x, held.origin.y] } });
   }
 
-  /** KiCad's Flip during a move, about the anchor. */
+  /** KiCad's Flip during a move: a lone item about the anchor, several about the middle of
+   * their box (`flip_pivot`). */
   flip(): void {
-    this.transform('flip');
+    const held = this.held;
+    if (!held) return;
+    let pivot: ArrayLike<number>;
+    try {
+      const { ids, turns, origin } = held;
+      pivot = this.viewer.flip_pivot(JSON.stringify(ids), JSON.stringify(turns), origin.x, origin.y);
+    } catch {
+      this.lost();
+      return;
+    }
+    this.transform({ flip: { about: [pivot[0], pivot[1]] } });
   }
 
   private transform(turn: Turn): void {
@@ -417,6 +456,7 @@ export class PointerController implements Mover {
     // Put down where it was picked up: there is nothing to do.
     if (held.turns.length === 0 && held.delta.x === 0 && held.delta.y === 0) this.rollBack();
     else void this.commit(held);
+    if (held.hover) this.store.select([]);
   }
 
   /** A click selects the one item KiCad would, or opens the pick list where it would ask; the
@@ -453,11 +493,11 @@ export class PointerController implements Mover {
   }
 
   private async commit(held: Moving): Promise<void> {
-    const { ids, turns, origin, delta, revision } = held;
+    const { ids, turns, delta, revision } = held;
     try {
       // A turn sent before the drag made a revision of this client's own: the drop expects it.
       const expected = await this.store.revisionAfterOwn(revision);
-      const result = (await this.store.commitMove(ids, turns, origin, delta.x, delta.y, expected)) as
+      const result = (await this.store.commitMove(ids, turns, delta.x, delta.y, expected)) as
         | { revision?: number; changed?: unknown[] }
         | undefined;
       // A move that changed nothing sends no change set to supersede the preview.

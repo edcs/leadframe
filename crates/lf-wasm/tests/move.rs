@@ -10,7 +10,12 @@ use std::path::Path;
 use lf_board::{Board, BoardItem, ItemId, ItemTransform};
 use lf_geom::{EdaAngle, FlipDirection, Vector2I};
 use lf_wasm::drag_origin::{drag_origin, holds_locked};
+use lf_wasm::inspect::move_candidates;
 use lf_wasm::replica::Replica;
+
+const TURN: &str = r#"[{"rotate": {"degrees": 90, "about": [100, 100]}}]"#;
+const TURN_AND_FLIP: &str =
+    r#"[{"rotate": {"degrees": 90, "about": [100, 100]}}, {"flip": {"about": [100, 100]}}]"#;
 
 fn text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -104,24 +109,16 @@ fn a_turned_preview_draws_with_no_offset_and_follows_the_turns() {
     let mut replica = loaded(&text());
     let id = first(replica.board(), |i| matches!(i, BoardItem::Footprint(_)));
     let ids = json(&[id]);
-    replica
-        .preview_turned(&ids, r#"[{"rotate": 90}]"#, (100.0, 100.0), 0.0, 0.0)
-        .unwrap();
+    replica.preview_turned(&ids, TURN, 0.0, 0.0).unwrap();
     let turns = |r: &Replica| r.scene().preview().unwrap().turns().len();
     assert_eq!(turns(&replica), 1);
     replica
-        .preview_turned(
-            &ids,
-            r#"[{"rotate": 90}, "flip"]"#,
-            (100.0, 100.0),
-            1.0,
-            0.0,
-        )
+        .preview_turned(&ids, TURN_AND_FLIP, 1.0, 0.0)
         .unwrap();
     assert_eq!(turns(&replica), 2);
     assert!(
         replica
-            .preview_turned(&ids, r#"[{"spin": 1}]"#, (0.0, 0.0), 0.0, 0.0)
+            .preview_turned(&ids, r#"[{"spin": 1}]"#, 0.0, 0.0)
             .is_err()
     );
     replica.end_preview();
@@ -167,4 +164,70 @@ fn a_move_leaves_a_locked_footprint_its_pads_and_nothing_else() {
     assert!(holds_locked(&locked, &json(&[track, pad])).unwrap());
     assert!(!holds_locked(&locked, &json(&[track])).unwrap());
     assert!(!holds_locked(&plain, &json(&[fp, pad])).unwrap());
+}
+
+/// `EDIT_TOOL::Flip` during a move: a lone item flips about the point it was picked up by,
+/// several about the middle of their box as it is after the turns so far.
+#[test]
+fn a_flip_during_a_move_goes_about_kicads_pivot() {
+    let replica = loaded(&text());
+    let board = replica.board();
+    let fp = first(board, |i| matches!(i, BoardItem::Footprint(_)));
+    let track = first(board, |i| matches!(i, BoardItem::Track(_)));
+    let grab = (12.5, 34.0);
+    assert_eq!(
+        replica.flip_pivot(&json(&[fp]), "[]", grab).unwrap(),
+        [grab.0, grab.1]
+    );
+
+    let inspector = replica.scene().inspector(board);
+    let boxes = [fp, track].map(|id| inspector.fresh_bounding_box(board, &id).unwrap());
+    let middle = |axis: usize| {
+        let low = boxes[0][axis].min(boxes[1][axis]);
+        let high = boxes[0][axis + 2].max(boxes[1][axis + 2]);
+        (low + high) / 2.0 / 1e6
+    };
+    let both = json(&[fp, track]);
+    let got = replica.flip_pivot(&both, "[]", grab).unwrap();
+    assert!((got[0] - middle(0)).abs() < 2e-6, "{got:?}");
+    assert!((got[1] - middle(1)).abs() < 2e-6, "{got:?}");
+
+    // A half turn about (100, 100) puts the middle opposite it.
+    let half = r#"[{"rotate": {"degrees": 180, "about": [100, 100]}}]"#;
+    let turned = replica.flip_pivot(&both, half, grab).unwrap();
+    assert!((turned[0] - (200.0 - got[0])).abs() < 0.01, "{turned:?}");
+    assert!((turned[1] - (200.0 - got[1])).abs() < 0.01, "{turned:?}");
+}
+
+/// With nothing selected, M takes a pad's footprint, and nothing where only a locked item is.
+#[test]
+fn m_with_nothing_selected_takes_a_pads_footprint_unless_it_is_locked() {
+    let plain = loaded(&text());
+    let fp = first(plain.board(), |i| matches!(i, BoardItem::Footprint(_)));
+    let uuid = format!("(uuid \"{fp}\")");
+    let locked = loaded(&text().replacen(&uuid, &format!("(locked yes)\n\t\t{uuid}"), 1));
+    let Some(BoardItem::Footprint(f)) = plain.board().item(&fp) else {
+        panic!("a footprint");
+    };
+    let Some(BoardItem::Pad(pad)) = plain.board().item(&f.pads[0]) else {
+        panic!("a pad");
+    };
+    let at = pad.position(Some(&f.transform));
+    let taken = |replica: &Replica| {
+        let (px, py) = pixel(replica, at);
+        let found = move_candidates(replica, px, py).unwrap();
+        found["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(found["more"].as_array().unwrap())
+            .map(|c| c["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let got = taken(&plain);
+    assert!(got.contains(&fp.to_string()), "{got:?}");
+    assert!(!got.contains(&f.pads[0].to_string()), "{got:?}");
+    let got = taken(&locked);
+    assert!(!got.contains(&fp.to_string()), "{got:?}");
+    assert!(!got.contains(&f.pads[0].to_string()), "{got:?}");
 }

@@ -14,7 +14,7 @@ use lf_board::{
     PcbLayerId,
 };
 use lf_connectivity::{Connectivity, LocalRatsnest, NetCode, Unconnected};
-use lf_geom::{EdaAngle, FlipDirection, Vector2I, ki_round};
+use lf_geom::{Box2I, EdaAngle, FlipDirection, Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
     Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, Ratsnest, RatsnestLine, RenderLayer,
@@ -181,6 +181,34 @@ pub struct Replica {
 pub struct UnconnectedChanges {
     pub total: usize,
     pub nets: BTreeMap<String, usize>,
+}
+
+/// The turns and flips of a move, from their JSON ([`Replica::preview_turned`]).
+fn turns_from(json: &str) -> Result<Vec<ItemTransform>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Turn {
+        Rotate { degrees: f64, about: (f64, f64) },
+        Flip { about: (f64, f64) },
+    }
+    let point = |(x, y): (f64, f64)| Ok::<_, String>(Vector2I::new(to_iu(x)?, to_iu(y)?));
+    serde_json::from_str::<Vec<Turn>>(json)
+        .map_err(|e| format!("the turns are an array: {e}"))?
+        .into_iter()
+        .map(|turn| match turn {
+            Turn::Rotate { degrees, about } => {
+                finite(&[degrees])?;
+                Ok(ItemTransform::Rotate {
+                    centre: point(about)?,
+                    angle: EdaAngle::from_degrees(degrees),
+                })
+            }
+            Turn::Flip { about } => Ok(ItemTransform::Flip {
+                centre: point(about)?,
+                direction: FlipDirection::LeftRight,
+            }),
+        })
+        .collect()
 }
 
 /// The lines that follow a preview, and the items they were made for.
@@ -956,48 +984,77 @@ impl Replica {
         self.set_preview(&ids, &[], offset)
     }
 
-    /// Draws the items turned or flipped about `(about_x_mm, about_y_mm)`, then moved by
-    /// `(dx_mm, dy_mm)`, as a move shows them after R or F, without touching the board or its
-    /// revision: what `rotate_items` or `flip_items` about that point, then `move_items`,
-    /// would do. `turns_json` is the turns and flips in order, such as `[{"rotate": 90},
-    /// "flip"]`: a turn in degrees counter-clockwise, a flip left to right.
+    /// Draws the items turned and flipped by `turns_json`, then moved by `(dx_mm, dy_mm)`, as
+    /// a move shows them after R or F, without touching the board or its revision: what each
+    /// turn's `rotate_items` or `flip_items`, then `move_items`, would do. `turns_json` is the
+    /// turns and flips in order, such as `[{"rotate": {"degrees": 90, "about": [10, 20]}},
+    /// {"flip": {"about": [10, 20]}}]`: a turn in degrees counter-clockwise, a flip left to
+    /// right, each about a point in mm.
     pub fn preview_turned(
         &mut self,
         ids_json: &str,
         turns_json: &str,
-        (about_x_mm, about_y_mm): (f64, f64),
         dx_mm: f64,
         dy_mm: f64,
     ) -> Result<(), String> {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        enum Turn {
-            Rotate(f64),
-            Flip,
-        }
-        let ids = self.ids_from(ids_json)?;
-        // As the commands take the items: a named group's members come with it.
-        let ids = lf_board::selection::selection(&self.board, &ids);
-        let centre = Vector2I::new(to_iu(about_x_mm)?, to_iu(about_y_mm)?);
-        let turns = serde_json::from_str::<Vec<Turn>>(turns_json)
-            .map_err(|e| format!("the turns are an array: {e}"))?
-            .into_iter()
-            .map(|turn| match turn {
-                Turn::Rotate(degrees) => {
-                    finite(&[degrees])?;
-                    Ok(ItemTransform::Rotate {
-                        centre,
-                        angle: EdaAngle::from_degrees(degrees),
-                    })
-                }
-                Turn::Flip => Ok(ItemTransform::Flip {
-                    centre,
-                    direction: FlipDirection::LeftRight,
-                }),
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let ids = self.moving_ids(ids_json)?;
+        let turns = turns_from(turns_json)?;
         let offset = Vector2I::new(to_iu(dx_mm)?, to_iu(dy_mm)?);
         self.set_preview(&ids, &turns, offset)
+    }
+
+    /// `[x, y]` in mm: the point F flips the items about during a move that has made
+    /// `turns_json` so far, as it is before the move's offset. As `EDIT_TOOL::Flip` has it,
+    /// that is the point they were picked up by, `grab`, for a lone item, and the middle of
+    /// the box around them for several, and for a lone rectangle, rectangular text box or
+    /// table.
+    pub fn flip_pivot(
+        &self,
+        ids_json: &str,
+        turns_json: &str,
+        (grab_x_mm, grab_y_mm): (f64, f64),
+    ) -> Result<[f64; 2], String> {
+        let ids = self.moving_ids(ids_json)?;
+        if let [one] = ids[..]
+            && !lf_board::selection::flips_about_centre(&self.board, &one)
+        {
+            finite(&[grab_x_mm, grab_y_mm])?;
+            return Ok([grab_x_mm, grab_y_mm]);
+        }
+        let turns = turns_from(turns_json)?;
+        // The boxes as the turns so far have the items.
+        let turned;
+        let board = if turns.is_empty() {
+            &self.board
+        } else {
+            let copies = self
+                .board
+                .previewed_copies(&ids, &turns, Vector2I::default())
+                .map_err(|e| e.to_string())?;
+            let mut scratch = self.board.clone();
+            scratch.apply_copies(copies);
+            turned = scratch;
+            &turned
+        };
+        let inspector = self.scene.inspector(&self.board);
+        let boxes = |id: &ItemId| {
+            inspector
+                .fresh_bounding_box(board, id)
+                .map(|[x0, y0, x1, y1]| {
+                    Box2I::new(
+                        Vector2I::new(x0 as i32, y0 as i32),
+                        Vector2I::new((x1 - x0) as i32, (y1 - y0) as i32),
+                    )
+                })
+        };
+        let centre = lf_board::selection::selection_center(&ids, &boxes);
+        Ok([f64::from(centre.x) / 1e6, f64::from(centre.y) / 1e6])
+    }
+
+    /// The items of a move, as the commands of its drop take them.
+    fn moving_ids(&self, ids_json: &str) -> Result<Vec<ItemId>, String> {
+        let ids = self.ids_from(ids_json)?;
+        Ok(lf_board::selection::selection(&self.board, &ids))
     }
 
     /// IDs from a JSON array of UUIDs or footprint references.

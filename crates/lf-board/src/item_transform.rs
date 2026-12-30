@@ -587,8 +587,8 @@ impl Board {
         self.transform_items(ids, ItemTransform::Mirror { centre, direction })
     }
 
-    /// Puts back the copies a transform worked out.
-    fn apply_copies(&mut self, copies: Vec<(ItemId, BoardItem)>) {
+    /// Puts back the copies a transform or [`Board::previewed_copies`] worked out.
+    pub fn apply_copies(&mut self, copies: Vec<(ItemId, BoardItem)>) {
         for (id, item) in copies {
             self.replace_item(&id, item);
         }

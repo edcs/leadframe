@@ -326,19 +326,25 @@ pub fn flip_point(
     ids: &[ItemId],
     boxes: &dyn Fn(&ItemId) -> Option<Box2I>,
 ) -> Vector2I {
-    if let [one] = ids {
-        let centred = match board.item(one) {
-            Some(BoardItem::Shape(shape)) => shape.kind == ShapeKind::Rectangle,
-            // `PCB_TEXTBOX` is a `PCB_SHAPE`, so Flip's `dynamic_cast` takes it too.
-            Some(BoardItem::TextBox(tb)) => tb.shape.kind == ShapeKind::Rectangle,
-            Some(BoardItem::Table(_)) => true,
-            _ => false,
-        };
-        if !centred {
-            return item_position(board, one, boxes).unwrap_or_default();
-        }
+    if let [one] = ids
+        && !flips_about_centre(board, one)
+    {
+        return item_position(board, one, boxes).unwrap_or_default();
     }
     selection_center(ids, boxes)
+}
+
+/// Whether `EDIT_TOOL::Flip` flips this item, alone, about the middle of its box rather than
+/// about its reference point: a rectangle, a rectangular text box or a table, which would move
+/// otherwise.
+pub fn flips_about_centre(board: &Board, id: &ItemId) -> bool {
+    match board.item(id) {
+        Some(BoardItem::Shape(shape)) => shape.kind == ShapeKind::Rectangle,
+        // `PCB_TEXTBOX` is a `PCB_SHAPE`, so Flip's `dynamic_cast` takes it too.
+        Some(BoardItem::TextBox(tb)) => tb.shape.kind == ShapeKind::Rectangle,
+        Some(BoardItem::Table(_)) => true,
+        _ => false,
+    }
 }
 
 #[cfg(test)]

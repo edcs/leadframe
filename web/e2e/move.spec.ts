@@ -117,3 +117,52 @@ test('r_while_moving_turns_and_the_drop_is_one_undo_step', async ({ page, served
   await expect(revText(page)).toHaveText('rev 2', { timeout: 1000 });
   expect(await at()).toEqual(start);
 });
+
+test('m_over_an_unselected_item_moves_it', async ({ page, served, agent }) => {
+  await openApp(page, served);
+  const v = await via(page);
+  const [before] = await positions(agent, [v.id]);
+  await page.mouse.move(v.x, v.y);
+  await page.keyboard.press('m');
+  await page.mouse.move(v.x + 60, v.y + 40, { steps: 4 });
+  await page.mouse.down();
+  await page.mouse.up();
+
+  await expect(revText(page)).toHaveText('rev 1', { timeout: 1000 });
+  const [now] = await positions(agent, [v.id]);
+  expect(Math.hypot(now.x - before.x, now.y - before.y)).toBeGreaterThan(0.1);
+  // As KiCad's hover selection, nothing stays selected.
+  expect(await page.evaluate(() => {
+    let selected: string[] = [];
+    (window as any).__leadframe.store.selection.subscribe((s: string[]) => (selected = s))();
+    return selected;
+  })).toEqual([]);
+});
+
+test('f_while_moving_a_selection_flips_it_about_its_middle', async ({ page, served, agent }) => {
+  await openApp(page, served);
+  const before = [await agent.footprint('U1'), await agent.footprint('C1')];
+  const s = await page.evaluate(() => {
+    const { viewer, store } = (window as any).__leadframe;
+    const parts = ['U1', 'C1'].map((r) => viewer.footprints().find((f: any) => f.reference === r));
+    store.select(parts.map((f: any) => f.id));
+    const [px, py] = viewer.to_screen(parts[0].x, parts[0].y);
+    const r = document.querySelector('canvas')!.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    return { x: r.left + px / dpr, y: r.top + py / dpr };
+  });
+  await page.mouse.move(s.x, s.y);
+  await page.keyboard.press('m');
+  await page.keyboard.press('f');
+  await page.mouse.down();
+  await page.mouse.up();
+
+  await expect(revText(page)).toHaveText('rev 1', { timeout: 1000 });
+  const after = [await agent.footprint('U1'), await agent.footprint('C1')];
+  // Left to right about one line: the two x's swap sides of it and keep their sum.
+  expect(after[0].position_mm.x + before[0].position_mm.x).toBeCloseTo(
+    after[1].position_mm.x + before[1].position_mm.x,
+    3,
+  );
+  expect(after[0].position_mm.y).toBeCloseTo(before[0].position_mm.y, 3);
+});

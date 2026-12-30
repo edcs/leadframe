@@ -656,11 +656,11 @@ describe('moving any item', () => {
     key('r');
     key('R', true);
     key('f');
+    // Several items flip about the middle of their box, not the point they were picked up by.
+    const turn = (degrees: number) => ({ rotate: { degrees, about: [10, 20] } });
     expect(viewer.turned.at(-1)).toEqual([
       ['a', 't'],
-      [{ rotate: 90 }, { rotate: -90 }, 'flip'],
-      10,
-      20,
+      [turn(90), turn(-90), { flip: { about: [11, 22] } }],
       2,
       1,
     ]);
@@ -676,7 +676,7 @@ describe('moving any item', () => {
         commands: [
           { command: 'rotate_items', ids, angle: 90, about },
           { command: 'rotate_items', ids, angle: -90, about },
-          { command: 'flip_items', ids, about },
+          { command: 'flip_items', ids, about: { x: 11, y: 22 } },
           { command: 'move_items', ids, dx: 5, dy: 3 },
         ],
       },
@@ -688,7 +688,7 @@ describe('moving any item', () => {
     press();
     pointer.move({ x: 150, y: 230 });
     key('r');
-    expect(viewer.turned.at(-1)?.[1]).toEqual([{ rotate: -90 }]);
+    expect(viewer.turned.at(-1)?.[1]).toEqual([{ rotate: { degrees: -90, about: [10, 20] } }]);
     expect(link.commands).toEqual([]);
   });
 
@@ -700,6 +700,55 @@ describe('moving any item', () => {
     key('r');
     // 2 mm left of the anchor, turned counter-clockwise, is 2 mm below it.
     expect(get(store.selectedAt)).toEqual({ x: 12, y: 22 });
+  });
+
+  it('f while moving a lone footprint flips it about the point it was picked up by', () => {
+    store.select(['a']);
+    viewer.anchors.a = [12, 20];
+    hover(120, 200);
+    key('m');
+    key('f');
+    expect(viewer.turned.at(-1)?.[1]).toEqual([{ flip: { about: [12, 20] } }]);
+    expect(get(store.selectedAt)).toEqual({ x: 14, y: 20 });
+  });
+
+  it('M over an unselected item with nothing selected moves it, and leaves nothing selected', async () => {
+    viewer.moveCandidates = { items: [via], more: [] };
+    viewer.anchors.v = [30, 30];
+    hover(310, 300);
+    key('m');
+    expect(viewer.previews.at(-1)).toEqual([['v'], 1, 0]);
+    expect(get(store.selection)).toEqual(['v']);
+    press(350, 320);
+    await settle();
+    expect(link.commands).toEqual([
+      { board: 'b', expected_revision: 7, command: 'move_items', ids: ['v'], dx: 5, dy: 2 },
+    ]);
+    expect(get(store.selection)).toEqual([]);
+  });
+
+  it('M with nothing selected and nothing under the pointer does nothing', async () => {
+    hover(310, 300);
+    key('m');
+    expect(pointer.moving()).toBe(false);
+    hover(350, 320);
+    expect(viewer.previews).toEqual([]);
+    expect(get(store.pickChoices)).toBeNull();
+  });
+
+  it('M over several items asks which, then moves the one chosen; Esc selects nothing', () => {
+    viewer.moveCandidates = { items: [via, track], more: [] };
+    hover(100, 200);
+    key('m');
+    expect(pointer.moving()).toBe(false);
+    expect(get(store.pickChoices)?.map((c) => c.id)).toEqual(['v', 't']);
+    store.choose('t');
+    expect(pointer.moving()).toBe(true);
+    hover(150, 230);
+    expect(viewer.previews.at(-1)?.[0]).toEqual(['t']);
+    pointer.escape();
+    expect(get(store.selection)).toEqual([]);
+    expect(link.commands).toEqual([]);
   });
 
   it('escape_puts_a_moving_selection_back_and_sends_nothing', async () => {

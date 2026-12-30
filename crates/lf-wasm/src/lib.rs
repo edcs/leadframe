@@ -219,21 +219,36 @@ impl Viewer {
             .map_err(js_error)
     }
 
-    /// Draws the items turned or flipped about `(about_x_mm, about_y_mm)`, then moved by the
-    /// offset (mm), as a move shows them after R or F. `turns_json` is the turns and flips in
-    /// order, such as `[{"rotate": 90}, "flip"]`: a turn in degrees counter-clockwise, a flip
-    /// left to right. Throws as `preview_items` does.
+    /// Draws the items turned and flipped by `turns_json`, then moved by the offset (mm), as a
+    /// move shows them after R or F. `turns_json` is the turns and flips in order, such as
+    /// `[{"rotate": {"degrees": 90, "about": [10, 20]}}, {"flip": {"about": [10, 20]}}]`: a
+    /// turn in degrees counter-clockwise, a flip left to right, each about a point in mm.
+    /// Throws as `preview_items` does.
     pub fn preview_turned(
         &mut self,
         ids_json: &str,
         turns_json: &str,
-        about_x_mm: f64,
-        about_y_mm: f64,
         dx_mm: f64,
         dy_mm: f64,
     ) -> Result<(), JsValue> {
         self.replica
-            .preview_turned(ids_json, turns_json, (about_x_mm, about_y_mm), dx_mm, dy_mm)
+            .preview_turned(ids_json, turns_json, dx_mm, dy_mm)
+            .map_err(js_error)
+    }
+
+    /// `[x, y]` in mm: the point F flips the items about during a move that has made
+    /// `turns_json` so far and picked them up at `(grab_x_mm, grab_y_mm)`, before the move's
+    /// offset, as KiCad's Flip chooses it.
+    pub fn flip_pivot(
+        &self,
+        ids_json: &str,
+        turns_json: &str,
+        grab_x_mm: f64,
+        grab_y_mm: f64,
+    ) -> Result<Vec<f64>, JsValue> {
+        self.replica
+            .flip_pivot(ids_json, turns_json, (grab_x_mm, grab_y_mm))
+            .map(|p| p.to_vec())
             .map_err(js_error)
     }
 
@@ -279,6 +294,15 @@ impl Viewer {
     /// click it was promoted from.
     pub fn selection_candidates(&self, px_x: f64, px_y: f64) -> Result<JsValue, JsValue> {
         inspect::selection_candidates(&self.replica, px_x, px_y)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// `selection_candidates` for what M takes with nothing selected, as KiCad's Move picks
+    /// what is under the pointer: pads stand for their footprints and locked items are left
+    /// out before the narrowing.
+    pub fn move_candidates(&self, px_x: f64, px_y: f64) -> Result<JsValue, JsValue> {
+        inspect::move_candidates(&self.replica, px_x, px_y)
             .map_err(js_error)
             .and_then(|v| to_js(&v))
     }

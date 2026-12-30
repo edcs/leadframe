@@ -139,19 +139,22 @@ export interface ViewerLike {
   /** Draws a footprint with its anchor at a point (mm) over the board, which stays put. */
   /** Draws items (a JSON array of IDs) moved by an offset (mm) over the board. */
   preview_items(idsJson: string, dx: number, dy: number): void;
-  /** Draws items turned or flipped about a point (page mm), then moved by an offset (mm);
-   * `turnsJson` is a JSON array of `Turn`s, in order. */
+  /** Draws items turned and flipped, then moved by an offset (mm); `turnsJson` is a JSON
+   * array of `Turn`s, in order. */
   preview_turned(
     idsJson: string,
     turnsJson: string,
-    aboutX: number,
-    aboutY: number,
     dx: number,
     dy: number,
   ): void;
   /** `[x, y]` in page mm: the anchor of the items that a move picks up with the pointer at a
    * canvas pixel. */
   drag_origin(idsJson: string, px: number, py: number): ArrayLike<number>;
+  /** `[x, y]` in page mm, before the move's offset: the point KiCad's Flip takes during a move
+   * that has made these turns and picked the items up at `(grabX, grabY)`. */
+  flip_pivot(idsJson: string, turnsJson: string, grabX: number, grabY: number): ArrayLike<number>;
+  /** What M takes with nothing selected, the pointer at a pixel. */
+  move_candidates(px: number, py: number): Candidates;
   /** Whether a move of the items is refused because of a lock. */
   holds_locked(idsJson: string): boolean;
   end_preview(): void;
@@ -165,7 +168,9 @@ export interface ViewerLike {
 }
 
 /** A turn (degrees counter-clockwise) or a flip left to right made during a move. */
-export type Turn = { rotate: number } | 'flip';
+export type Turn =
+  | { rotate: { degrees: number; about: [number, number] } }
+  | { flip: { about: [number, number] } };
 
 /** What the pointer offers the keys: KiCad's move tool. */
 export interface Mover {
@@ -397,6 +402,8 @@ export class BoardStore {
   private readonly groupFrom = new Map<string, string>();
   /** What the modifiers of the click that opened the pick list do with the choice. */
   private pickMode: SelectMode = 'replace';
+  /** What the choice does instead of being selected. */
+  private pickThen: ((id: string) => void) | null = null;
 
   private readonly storage: StorageLike | null;
 
@@ -821,8 +828,14 @@ export class BoardStore {
   // The pick list.
 
   /** Opens the pick list at a canvas pixel: KiCad's menu when a click leaves several items. */
-  offerChoices(candidates: Candidates, at: { x: number; y: number }, mode: SelectMode = 'replace'): void {
+  offerChoices(
+    candidates: Candidates,
+    at: { x: number; y: number },
+    mode: SelectMode = 'replace',
+    then: ((id: string) => void) | null = null,
+  ): void {
     this.pickMode = mode;
+    this.pickThen = then;
     this.setChoices(candidates.items);
     this.pickMore = candidates.more;
     this.pickHasMore.set(candidates.more.length > 0);
@@ -1074,11 +1087,13 @@ export class BoardStore {
     this.pickChoices.set(shown);
   }
 
-  /** Selects an entry of the pick list and closes it. */
+  /** Selects an entry of the pick list, or gives it to what asked, and closes the list. */
   choose(id: string): void {
     const entry = (get(this.pickChoices) ?? []).find((c) => c.id === id);
+    const then = this.pickThen;
     this.closeChoices();
-    this.select([id], this.pickMode, entry?.from ?? null);
+    if (then) then(id);
+    else this.select([id], this.pickMode, entry?.from ?? null);
   }
 
   /** Closes the pick list, leaving the selection as it was. */
@@ -1088,6 +1103,7 @@ export class BoardStore {
     this.pickNotes.set([]);
     this.pickAt.set(null);
     this.pickMore = [];
+    this.pickThen = null;
     this.pickHasMore.set(false);
     this.previewChoice(null);
   }
@@ -1298,21 +1314,21 @@ export class BoardStore {
     return this.send({ command: 'move_items', ids, dx, dy }, true, expected);
   }
 
-  /** The drop of a move: the turns and flips made during it, in order, about the point the
-   * items were picked up by, then the move, as one undo step. */
+  /** The drop of a move: the turns and flips made during it, in order, then the move, as one
+   * undo step. */
   commitMove(
     ids: string[],
     turns: Turn[],
-    about: Point,
     dx: number,
     dy: number,
     expected: number,
   ): Promise<unknown> {
     if (turns.length === 0) return this.moveSelection(dx, dy, expected, ids);
+    const point = ([x, y]: [number, number]) => ({ x, y });
     const commands: Fields[] = turns.map((turn) =>
-      turn === 'flip'
-        ? { command: 'flip_items', ids, about }
-        : { command: 'rotate_items', ids, angle: turn.rotate, about },
+      'flip' in turn
+        ? { command: 'flip_items', ids, about: point(turn.flip.about) }
+        : { command: 'rotate_items', ids, angle: turn.rotate.degrees, about: point(turn.rotate.about) },
     );
     if (dx !== 0 || dy !== 0) commands.push({ command: 'move_items', ids, dx, dy });
     return this.send({ command: 'batch', commands }, true, expected);

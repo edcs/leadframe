@@ -259,10 +259,10 @@ export class FakeViewer {
     this.calls.push('preview_items');
   }
   /** Every `preview_turned` call: the ids, the turns, the point and the offset. */
-  turned: [string[], unknown[], number, number, number, number][] = [];
-  preview_turned(ids: string, turns: string, x: number, y: number, dx: number, dy: number) {
+  turned: [string[], unknown[], number, number][] = [];
+  preview_turned(ids: string, turns: string, dx: number, dy: number) {
     if (this.throwOnPreview) throw new Error('no such items');
-    this.turned.push([JSON.parse(ids) as string[], JSON.parse(turns) as unknown[], x, y, dx, dy]);
+    this.turned.push([JSON.parse(ids) as string[], JSON.parse(turns) as unknown[], dx, dy]);
     this.calls.push('preview_turned');
   }
   /** The anchors `drag_origin` picks items up by, by their first id; a footprint is picked up
@@ -272,6 +272,16 @@ export class FakeViewer {
     const [id] = JSON.parse(idsJson) as string[];
     const fp = this.footprintList.find((f) => f.id === id);
     return this.anchors[id] ?? (fp ? [fp.x, fp.y] : [10, 20]);
+  }
+  /** What `flip_pivot` answers for several items; a lone one flips about the grab point. */
+  pivot: [number, number] = [11, 22];
+  flip_pivot(idsJson: string, _turns: string, x: number, y: number): [number, number] {
+    return (JSON.parse(idsJson) as string[]).length > 1 ? this.pivot : [x, y];
+  }
+  /** What `move_candidates` answers. */
+  moveCandidates: { items: HitSummary[]; more: HitSummary[] } = { items: [], more: [] };
+  move_candidates(_x: number, _y: number) {
+    return this.moveCandidates;
   }
   /** The ids `holds_locked` answers for. */
   locked: string[] = [];
