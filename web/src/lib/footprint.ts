@@ -194,7 +194,7 @@ export function deleteField(form: FootprintForm, row: number): string {
 
 // The solder paste clearance: a distance, a percentage, or both.
 
-const PASTE_REFUSED =
+export const PASTE_REFUSED =
   'Solder paste clearance could not be parsed as a distance and/or percentage offset.';
 
 /** The margin in mm and the ratio a text gives, or null for text that gives neither. */

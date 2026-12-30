@@ -15,6 +15,7 @@ import type {
   Origin,
   PropertyList,
   UnconnectedItem,
+  PointMm,
 } from './api';
 import { frameFor, frameJson, PAGE_FRAME, choiceOf, toNm, type FrameChoice, type Point } from './frame';
 import type { DialogMemory } from './dialogs';
@@ -44,7 +45,10 @@ import {
 import { CommandError, type ConnectionState, type ServerFrame } from './ws';
 
 export interface LayerInfo {
+  /** The user's name for the layer, or else its canonical one. */
   name: string;
+  /** The name the interface takes, such as `F.SilkS`. */
+  canonical: string;
   color: string;
   visible: boolean;
 }
@@ -70,6 +74,12 @@ export type Described = ItemDetail & {
 };
 
 /** The part of the wasm `Viewer` the app uses. */
+/** `preview_pad`: the pad's position and each copper layer's shape, in mm on the page. */
+export interface PadPreviewShapes {
+  position: PointMm;
+  layers: { layer: string; polygons: PointMm[][] }[];
+}
+
 export interface ViewerLike {
   /** `netsJson` is the server's net names as a JSON array; empty keeps the text's order.
    * `projectClasses` says whether the board reads its nets' classes from the net settings. */
@@ -115,6 +125,9 @@ export interface ViewerLike {
   /** `describe_properties` for an item: each property's type, choices, and whether it shows
    * and can be written. Throws for an item the board doesn't have. */
   describe_properties(id: string, frameJson: string): PropertyList;
+  /** A pad's copper shapes as a `PadStack` (JSON) would give them, for the pad dialog's
+   * preview. Throws for a padstack `set_pad_padstack` can't read. */
+  preview_pad(id: string, stackJson: string): PadPreviewShapes;
   set_selection(idsJson: string): void;
   /** KiCad's Select Connection on the selected items (a JSON array of IDs): the items selected
    * after the press, those given first, and their tracks' length. No items when none of them is

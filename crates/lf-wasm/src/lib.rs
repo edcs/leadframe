@@ -136,7 +136,7 @@ impl Viewer {
             .map_err(js_error)
     }
 
-    /// `[{name, color: "#rrggbb", visible}]`: the board's layers, copper first.
+    /// `[{name, canonical, color: "#rrggbb", visible}]`: the board's layers, copper first.
     pub fn layers(&self) -> Result<JsValue, JsValue> {
         to_js(&self.replica.layers())
     }
@@ -346,6 +346,14 @@ impl Viewer {
     /// item or an invalid frame.
     pub fn describe_properties(&self, id: &str, frame_json: &str) -> Result<JsValue, JsValue> {
         inspect::describe_properties(&self.replica, id, frame_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// A pad's copper shapes as a `PadStack` (JSON) would give them: `{position, layers:
+    /// [{layer, polygons}]}` in mm on the page. Throws for a padstack that can't be read.
+    pub fn preview_pad(&self, id: &str, stack_json: &str) -> Result<JsValue, JsValue> {
+        inspect::preview_pad(&self.replica, id, stack_json)
             .map_err(js_error)
             .and_then(|v| to_js(&v))
     }

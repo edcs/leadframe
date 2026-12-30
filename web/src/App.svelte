@@ -4,6 +4,7 @@
   import BoardCanvas from './components/BoardCanvas.svelte';
   import DimensionProperties from './components/dialogs/DimensionProperties.svelte';
   import FootprintProperties from './components/dialogs/FootprintProperties.svelte';
+  import PadProperties from './components/dialogs/PadProperties.svelte';
   import TextBoxProperties from './components/dialogs/TextBoxProperties.svelte';
   import TextProperties from './components/dialogs/TextProperties.svelte';
   import MoveExact from './components/dialogs/MoveExact.svelte';
@@ -236,6 +237,8 @@
       <MoveExact {store} ids={$dialog.props.ids as string[]} />
     {:else if $dialog.name === 'positionRelative'}
       <PositionRelative {store} ids={$dialog.props.ids as string[]} />
+    {:else if $dialog.name === 'padProperties'}
+      <PadProperties {store} id={$dialog.props.id as string} />
     {:else if $dialog.name === 'footprintProperties'}
       <FootprintProperties {store} id={$dialog.props.id as string} />
     {:else if $dialog.name === 'textProperties'}

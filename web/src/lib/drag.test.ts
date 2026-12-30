@@ -890,7 +890,7 @@ describe('moving any item', () => {
 
 describe('a double click', () => {
   it('opens_the_properties_of_the_one_item_selected', () => {
-    for (const [ids, mode] of [[[], 'replace'], [['a', 't'], 'replace'], [['p'], 'replace'], [['a'], 'toggle']] as const) {
+    for (const [ids, mode] of [[[], 'replace'], [['a', 't'], 'replace'], [['t'], 'replace'], [['a'], 'toggle']] as const) {
       store.select([...ids]);
       pointer.doubleClick({ button: 0, mode });
       expect(get(store.dialog)).toBeNull();

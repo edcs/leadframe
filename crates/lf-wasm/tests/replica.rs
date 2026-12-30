@@ -3117,4 +3117,18 @@ fn the_replica_follows_a_new_padstack() {
     }
     let mine = lf_wasm::inspect::describe(&pair.replica, pad, "").unwrap();
     assert_eq!(mine["padstack"]["mode"], "custom");
+
+    // The dialog's preview draws a padstack the board doesn't have, and leaves the board.
+    let mut drawn = mine["padstack"].clone();
+    drawn["copper_layers"][1]["size_mm"] = json!({"x": 4.0, "y": 4.0});
+    let preview = lf_wasm::inspect::preview_pad(&pair.replica, pad, &drawn.to_string()).unwrap();
+    assert_eq!(preview["layers"][1]["layer"], "B.Cu");
+    let width = |layer: usize| {
+        let ring = preview["layers"][layer]["polygons"][0].as_array().unwrap();
+        let xs = ring.iter().map(|p| p["x"].as_f64().unwrap());
+        xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min)
+    };
+    assert!((width(1) - 4.0).abs() < 0.02 && (width(0) - 2.4).abs() < 0.03);
+    let after = lf_wasm::inspect::describe(&pair.replica, pad, "").unwrap();
+    assert_eq!(after["padstack"], mine["padstack"]);
 }

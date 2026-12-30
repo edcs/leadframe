@@ -8,7 +8,7 @@ use lf_board::padstack::{
     PadShape, PadstackMode, RECT_CHAMFER_BOTTOM_LEFT, RECT_CHAMFER_BOTTOM_RIGHT,
     RECT_CHAMFER_TOP_LEFT, RECT_CHAMFER_TOP_RIGHT, ShapeProps,
 };
-use lf_board::{Board, BoardItem, LayerSet, Pad, PcbLayerId};
+use lf_board::{Board, BoardItem, ItemId, LayerSet, Pad, PcbLayerId};
 use lf_commit::Change;
 use lf_geom::{IU_PER_MM, TransformTrs, Vector2I, ki_round};
 
@@ -299,6 +299,40 @@ fn with_stack(
     Ok(after)
 }
 
+/// A pad by UUID or `REF.PAD`, with its footprint's transform.
+fn find_pad<'a>(
+    board: &'a Board,
+    id: &str,
+) -> Result<(ItemId, &'a BoardItem, &'a Pad, Option<TransformTrs>), ApiError> {
+    let key = match pad_by_ref(board, id).map_err(|e| crate::dispatch::connection_error(&e))? {
+        Some(pad) => pad,
+        None => resolve(board, id)?,
+    };
+    let Some(item @ BoardItem::Pad(pad)) = board.item(&key) else {
+        return Err(ApiError::invalid(format!("{id} isn't a pad")));
+    };
+    let fp = board
+        .index()
+        .listed_by(&key)
+        .first()
+        .and_then(|o| match board.item(o) {
+            Some(BoardItem::Footprint(fp)) => Some(fp.transform),
+            _ => None,
+        });
+    Ok((key, item, pad, fp))
+}
+
+/// The pad as `stack` would leave it, for a dialog's preview, with its footprint's transform.
+/// The pad checks don't run, and the board is left alone.
+pub fn preview_pad(
+    board: &Board,
+    id: &str,
+    stack: &PadStack,
+) -> Result<(Pad, Option<TransformTrs>), ApiError> {
+    let (_, _, pad, fp) = find_pad(board, id)?;
+    Ok((with_stack(board, pad, fp.as_ref(), stack)?, fp))
+}
+
 /// The change `set_pad_padstack` makes, staged off the board; none when the padstack is the
 /// pad's already.
 pub fn stage_set_pad_padstack(
@@ -314,21 +348,7 @@ pub fn stage_set_pad_padstack(
     else {
         return Err(ApiError::internal("not set_pad_padstack"));
     };
-    let key = match pad_by_ref(board, id).map_err(|e| crate::dispatch::connection_error(&e))? {
-        Some(pad) => pad,
-        None => resolve(board, id)?,
-    };
-    let Some(before @ BoardItem::Pad(pad)) = board.item(&key) else {
-        return Err(ApiError::invalid(format!("{id} isn't a pad")));
-    };
-    let fp = board
-        .index()
-        .listed_by(&key)
-        .first()
-        .and_then(|o| match board.item(o) {
-            Some(BoardItem::Footprint(fp)) => Some(fp.transform),
-            _ => None,
-        });
+    let (key, before, pad, fp) = find_pad(board, id)?;
     if *padstack == pad_stack(pad, fp.as_ref()) {
         return Ok(Vec::new());
     }

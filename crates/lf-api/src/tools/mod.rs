@@ -20,6 +20,6 @@ pub use global_edit::{
 };
 pub use models::stage_set_footprint_models;
 pub use nets::{StagedNetEdit, is_net_command, stage_net_command};
-pub use padstack::{pad_stack, stage_set_pad_padstack};
+pub use padstack::{pad_stack, preview_pad, stage_set_pad_padstack};
 pub use track_changes::{StagedTrackChange, stage_change_track_layer, stage_change_track_width};
 pub use unused_pads::{StagedUnusedPads, stage_remove_unused_pads};

@@ -10,12 +10,13 @@
 
 use lf_api::describe::Target;
 use lf_api::result::FootprintModel;
+use lf_api::result::PadStack;
 use lf_board::{Board, BoardItem, ItemId, Kiid, PcbLayerId};
 use lf_geom::{EdaAngle, Vector2I};
 use lf_inspect::{
     Frame, Geometry, GeometryOptions, HitOptions, MeasureError, MeasureTarget, PointMm, Query,
     QueryError, ResolvedFrame, SelectOptions, item_geometry, item_net, item_properties, kind_name,
-    missing_connections, net_list_with, unconnected_item,
+    missing_connections, net_list_with, pad_outline, unconnected_item,
 };
 use lf_render::{Emphasis, HighContrast, LayerPreset, RatsnestMode, ViewOptions, ZoneDisplay};
 use serde::Deserialize;
@@ -27,6 +28,27 @@ use crate::replica::{Replica, field_text};
 /// `m_accuracy`, `KiROUND( 5 * m_onePixelInIU )`. The canvas counts device pixels, so the hit
 /// test scales it by the replica's pixel ratio, as the measure tool does its snap radius.
 const HIT_TOLERANCE_PX: f64 = 5.0;
+
+/// A pad's copper shapes as a `PadStack` would give them, for the pad dialog's preview:
+/// `{position, layers: [{layer, polygons}]}` in mm on the page, one layer for each entry.
+pub fn preview_pad(replica: &Replica, id: &str, stack_json: &str) -> Result<Value, String> {
+    let stack: PadStack =
+        serde_json::from_str(stack_json).map_err(|e| format!("not a padstack: {e}"))?;
+    let (_, frame) = frame_of(replica, "")?;
+    let board = replica.board();
+    let (pad, fp) = lf_api::tools::preview_pad(board, id, &stack).map_err(|e| e.message.clone())?;
+    let layers: Vec<Value> = stack
+        .copper_layers
+        .iter()
+        .filter_map(|entry| {
+            let layer = PcbLayerId::from_name(&entry.layer)?;
+            let polygons = pad_outline(board, &pad, fp.as_ref(), layer, &frame);
+            Some(json!({"layer": entry.layer, "polygons": polygons}))
+        })
+        .collect();
+    let position = frame.to_frame(pad.position(fp.as_ref()));
+    Ok(json!({"position": position, "layers": layers}))
+}
 
 /// The frame JSON gives, or the page frame for no text, `null` or a blank.
 fn frame_of(replica: &Replica, json: &str) -> Result<(Frame, ResolvedFrame), String> {

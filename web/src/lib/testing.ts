@@ -1,3 +1,4 @@
+import type { PadPreviewShapes } from './stores';
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Stand-ins for the tests: a viewer that records what it is asked, and a link to the server
 // that records what it is sent.
@@ -74,7 +75,7 @@ export class FakeViewer {
   /** The layers `layers` lists. */
   layerNames = ['F.Cu'];
   layers() {
-    return this.layerNames.map((name) => ({ name, color: '#ff0000', visible: true }));
+    return this.layerNames.map((name) => ({ name, canonical: name, color: '#ff0000', visible: true }));
   }
   viewState: { high_contrast: string; active_layer: string | null; from_back: boolean } = {
     high_contrast: 'normal',
@@ -100,6 +101,10 @@ export class FakeViewer {
   described: Record<string, PropertyInfo[]> = {};
   describe_properties(id: string): PropertyList {
     return { kind: this.others[id]?.kind ?? 'footprint', properties: this.described[id] ?? [] };
+  }
+  /** A dialog's preview: no shapes. */
+  preview_pad(_id: string, _stack: string): PadPreviewShapes {
+    return { position: { x: 0, y: 0 }, layers: [] };
   }
   describe(id: string, frame: string): ItemDetail & { net?: string | null } {
     const detail = this.item(id, frame);

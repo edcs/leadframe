@@ -350,7 +350,7 @@ describe('the footprint properties dialog', () => {
 
   it('e_opens_it_for_one_selected_footprint', async () => {
     store.closeDialog();
-    for (const ids of [[], ['p'], ['a', 't']]) {
+    for (const ids of [[], ['t'], ['a', 't']]) {
       store.select(ids);
       expect(await actions.properties(store)).toBe(false);
     }

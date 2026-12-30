@@ -106,7 +106,10 @@ pub struct FootprintInfo {
 /// One board layer for the layer list.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LayerInfo {
+    /// The user's name for the layer, or else its canonical one.
     pub name: String,
+    /// The name a board file and the interface use, such as `F.SilkS`.
+    pub canonical: String,
     /// `#rrggbb`.
     pub color: String,
     pub visible: bool,
@@ -1107,12 +1110,14 @@ impl Replica {
             .into_iter()
             .map(|id| LayerInfo {
                 name: self.display_name(id),
+                canonical: id.name(),
                 color: swatch(RenderLayer::Board(id)),
                 visible: self.mask.layers.contains(id),
             })
             .collect();
         list.extend(NETNAME_LAYERS.iter().map(|(name, layer)| LayerInfo {
             name: (*name).to_string(),
+            canonical: (*name).to_string(),
             color: swatch(*layer),
             visible: !self.hidden.contains(*name),
         }));
