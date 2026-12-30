@@ -1,5 +1,5 @@
 <!-- Ported from KiCad: pcbnew/dialogs/dialog_move_exact.cpp and dialog_move_exact_base.cpp (DIALOG_MOVE_EXACT: the layout, OnClear, OnTextChanged, buildRotationAnchorMenu) @ 97647cd -->
-<!-- Deliberate differences: those of lib/dialogs.ts. -->
+<!-- Deliberate differences: those of lib/dialogs.ts and lib/units.ts. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
@@ -14,6 +14,7 @@
   } from '../../lib/dialogs';
   import type { BoardStore } from '../../lib/stores';
   import Dialog from '../Dialog.svelte';
+  import Angle from '../fields/Angle.svelte';
   import PolarFields from './PolarFields.svelte';
 
   let { store, ids }: { store: BoardStore; ids: string[] } = $props();
@@ -26,6 +27,17 @@
   const dialog = $derived(store.dialog);
   const yUp = () => get(store.frame).y_up ?? false;
   const offBoard = $derived(isOffBoard(store.viewer, ids, form, yUp()));
+
+  function switchPolar(box: HTMLInputElement) {
+    const next = togglePolar(form, yUp());
+    if ('error' in next) {
+      box.checked = form.polar;
+      store.dialogError(next.error);
+    } else {
+      form = next;
+      store.dialogError('');
+    }
+  }
 
   function ok() {
     const fields = moveExactFields(form, ids, get(store.localOrigin), yUp());
@@ -46,11 +58,7 @@
 >
   <PolarFields bind:form names={['Move X:', 'Move Y:']} onreset={(field) => (form[field] = '0')}>
     <label for="dialog-rotate">Rotate:</label>
-    <input
-      id="dialog-rotate"
-      bind:value={form.rotate}
-      onblur={() => form.rotate.trim() === '' && (form.rotate = '0')}
-    />
+    <Angle id="dialog-rotate" zeroIfEmpty bind:text={form.rotate} />
     <span>deg</span>
     <button type="button" onclick={() => (form.rotate = '0')}>Reset</button>
   </PolarFields>
@@ -63,7 +71,7 @@
   </select>
   {#snippet options()}
     <label>
-      <input type="checkbox" checked={form.polar} onchange={() => (form = togglePolar(form, yUp()))} />
+      <input type="checkbox" checked={form.polar} onchange={(e) => switchPolar(e.currentTarget)} />
       Use polar coordinates
     </label>
   {/snippet}

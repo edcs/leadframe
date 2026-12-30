@@ -15,6 +15,7 @@ import {
   resetOffset,
   togglePolar,
   type MoveExactForm,
+  type PolarPair,
 } from '../../lib/dialogs';
 import { PointerController } from '../../lib/drag';
 import { handleKey, type KeyLike } from '../../lib/keys';
@@ -56,6 +57,13 @@ function key(name: string, more: Partial<KeyLike> = {}) {
   };
   return { event, done };
 }
+
+/** The polar switch, on fields it takes. */
+const toggle = <T extends PolarPair>(form: T, yUp: boolean): T => {
+  const next = togglePolar(form, yUp);
+  if ('error' in next) throw new Error(next.error);
+  return next;
+};
 
 const form = (patch: Partial<MoveExactForm>): MoveExactForm => ({ ...moveExactForm(store, false), ...patch });
 
@@ -183,20 +191,39 @@ describe('Move Exactly', () => {
   it.each([false, true])('keeps the screen direction across the polar switch, with Y up %s', (yUp) => {
     // Up and to the right on screen.
     const typed = form({ x: '3', y: yUp ? '4' : '-4' });
-    const polar = togglePolar(typed, yUp);
-    expect(polar).toMatchObject({ x: '5', y: '53.130102' });
-    expect(togglePolar(polar, yUp)).toMatchObject({ x: typed.x, y: typed.y });
+    const polar = toggle(typed, yUp);
+    expect(polar).toMatchObject({ x: '5', y: '53.1301' });
+    expect(toggle(polar, yUp)).toMatchObject({ x: typed.x, y: typed.y });
     // Typed as polar, then switched to X and Y.
-    const cartesian = togglePolar({ ...polar, x: '10', y: '90' }, yUp);
+    const cartesian = toggle({ ...polar, x: '10', y: '90' }, yUp);
     expect(cartesian).toMatchObject({ x: '0', y: yUp ? '10' : '-10' });
   });
 
   it('keeps the values across the polar switch', () => {
     const cartesian = form({ x: '3', y: '4' });
-    const polar = togglePolar(cartesian, false);
-    expect(polar).toMatchObject({ polar: true, x: '5', y: '-53.130102' });
-    expect(togglePolar(polar, false)).toMatchObject({ polar: false, x: '3', y: '4' });
-    expect(togglePolar({ ...polar, x: '10', y: '0' }, false)).toMatchObject({ x: '10', y: '0' });
+    const polar = toggle(cartesian, false);
+    expect(polar).toMatchObject({ polar: true, x: '5', y: '-53.1301' });
+    expect(toggle(polar, false)).toMatchObject({ polar: false, x: '3', y: '4' });
+    expect(toggle({ ...polar, x: '10', y: '0' }, false)).toMatchObject({ x: '10', y: '0' });
+  });
+
+  it('refuses the polar switch while a field is refused, and keeps both as typed', () => {
+    const typed = form({ x: '1+', y: '10 mils' });
+    expect(togglePolar(typed, false)).toEqual({ error: '“1+” is not a number.' });
+    expect(togglePolar({ ...typed, x: '1', y: 'r', polar: true }, false)).toEqual({
+      error: '“r” is not a number.',
+    });
+    expect(toggle(form({ x: '0.3in', y: '0' }), false)).toMatchObject({ x: '7.62', y: '0' });
+  });
+
+  it('works the pair out again when Y up has changed since the last switch', () => {
+    const polar = toggle(form({ x: '3', y: '4' }), false);
+    const back = toggle(polar, false);
+    // The same X and Y now point the other way on screen.
+    expect(toggle(back, true)).toMatchObject({ x: '5', y: '53.1301' });
+    // And the same angle gives the opposite Y.
+    expect(toggle(polar, true)).toMatchObject({ x: '3', y: '-4' });
+    expect(toggle(toggle(back, true), false)).toMatchObject({ x: '3', y: '-4' });
   });
 
   it('turns in one batch with the move, about what the choice says', () => {
@@ -222,9 +249,18 @@ describe('Move Exactly', () => {
 
   it('takes an empty field for zero and refuses what is no number', () => {
     expect(moveExactFields(form({ x: '', y: ' ' }), ['a'], null, false)).toMatchObject({ dx: 0, dy: 0 });
-    expect(moveExactFields(form({ x: '1mm' }), ['a'], null, false)).toEqual({
-      error: '“1mm” is not a number.',
+    expect(moveExactFields(form({ x: '1+' }), ['a'], null, false)).toEqual({
+      error: '“1+” is not a number.',
     });
+  });
+
+  it('takes units and expressions, and an angle in the Y field once polar', () => {
+    const typed = form({ x: '0.1in', y: '2*0.635', rotate: '90/2°' });
+    expect(moveExactFields(typed, ['a'], null, false)).toMatchObject({
+      commands: [{ dx: 2.54, dy: 1.27 }, { angle: 45 }],
+    });
+    const polar = form({ x: '10 mils', y: '90°', polar: true });
+    expect(moveExactFields(polar, ['a'], null, false)).toMatchObject({ dx: 0, dy: -0.254 });
   });
 
   it('refuses a move off the board', () => {

@@ -65,6 +65,17 @@
     if (next) form = next;
   }
 
+  function switchPolar(box: HTMLInputElement) {
+    const next = togglePolar(form, yUp());
+    if ('error' in next) {
+      box.checked = form.polar;
+      store.dialogError(next.error);
+    } else {
+      form = next;
+      store.dialogError('');
+    }
+  }
+
   function ok() {
     const fields = positionFields(form, ids, get(store.localOrigin), yUp());
     if (!('command' in fields)) {
@@ -107,7 +118,7 @@
   />
   {#snippet options()}
     <label>
-      <input type="checkbox" checked={form.polar} onchange={() => (form = togglePolar(form, yUp()))} />
+      <input type="checkbox" checked={form.polar} onchange={(e) => switchPolar(e.currentTarget)} />
       Use polar coordinates
     </label>
   {/snippet}

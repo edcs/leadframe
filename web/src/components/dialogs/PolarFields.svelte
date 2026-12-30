@@ -1,10 +1,12 @@
-<!-- Ported from KiCad: pcbnew/dialogs/dialog_move_exact_base.cpp and dialog_position_relative_base.cpp (the two rows of fields with their Reset buttons), dialog_move_exact.cpp (updateDialogControls, OnTextFocusLost) @ 97647cd -->
+<!-- Ported from KiCad: pcbnew/dialogs/dialog_move_exact_base.cpp and dialog_position_relative_base.cpp (the two rows of fields with their Reset buttons), dialog_move_exact.cpp (updateDialogControls) @ 97647cd -->
 <!-- Deliberate differences: none beyond those of lib/dialogs.ts. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
 
   import type { PolarPair } from '../../lib/dialogs';
+  import Angle from '../fields/Angle.svelte';
+  import Length from '../fields/Length.svelte';
 
   let {
     form = $bindable(),
@@ -21,19 +23,19 @@
     /** More rows of the same grid. */
     children?: Snippet;
   } = $props();
-
-  const zeroIfEmpty = (field: 'x' | 'y') => {
-    if (form[field].trim() === '') form[field] = '0';
-  };
 </script>
 
 <div class="fields">
   <label for="dialog-x">{form.polar ? 'Distance:' : names[0]}</label>
-  <input id="dialog-x" data-initial bind:value={form.x} onblur={() => zeroIfEmpty('x')} />
+  <Length id="dialog-x" data-initial zeroIfEmpty bind:text={form.x} />
   <span>mm</span>
   <button type="button" title={resetTitles[0]} onclick={() => onreset('x')}>Reset</button>
   <label for="dialog-y">{form.polar ? 'Angle:' : names[1]}</label>
-  <input id="dialog-y" bind:value={form.y} onblur={() => zeroIfEmpty('y')} />
+  {#if form.polar}
+    <Angle id="dialog-y" zeroIfEmpty bind:text={form.y} />
+  {:else}
+    <Length id="dialog-y" zeroIfEmpty bind:text={form.y} />
+  {/if}
   <span>{form.polar ? 'deg' : 'mm'}</span>
   <button type="button" title={resetTitles[1]} onclick={() => onreset('y')}>Reset</button>
   {@render children?.()}

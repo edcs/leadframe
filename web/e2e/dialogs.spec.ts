@@ -28,8 +28,11 @@ test('shift_m_moves_a_footprint_by_the_typed_amount', async ({ page, served, age
   await expect(revText(page)).toHaveText('rev 0');
 
   await page.keyboard.press('Shift+M');
-  await dialog.getByLabel('Move X:').fill('2.54');
-  await dialog.getByLabel('Move Y:').fill('-1.27');
+  // A field shows what an expression comes to once it is left.
+  await dialog.getByLabel('Move X:').fill('0.1in');
+  await dialog.getByLabel('Move Y:').fill('-2*0.635');
+  await expect(dialog.getByLabel('Move X:')).toHaveValue('2.54');
+  // Enter in the field still holding its expression is OK, on what it says now.
   await page.keyboard.press('Enter');
   await expect(dialog).toHaveCount(0);
   await expect(revText(page)).toHaveText('rev 1', { timeout: 1000 });

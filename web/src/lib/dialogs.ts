@@ -1,19 +1,21 @@
 // Ported from KiCad: pcbnew/dialogs/dialog_move_exact.cpp (DIALOG_MOVE_EXACT: GetTranslationInIU, ToPolarDeg, OnPolarChanged, TransferDataFromWindow, OnTextChanged, buildRotationAnchorMenu), pcbnew/dialogs/dialog_position_relative.cpp (DIALOG_POSITION_RELATIVE: getTranslationInIU, OnPolarChanged, OnClear, getAnchorPos), pcbnew/pcb_origin_transforms.cpp (PCB_ORIGIN_TRANSFORMS::FromDisplay: the sense of a typed angle), common/widgets/unit_binder.cpp (UNIT_BINDER::GetDoubleValue and GetAngleValue: where an angle is flipped), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact), pcbnew/tools/position_relative_tool.cpp (POSITION_RELATIVE_TOOL::PositionRelative: the anchor) and common/dialog_shim.cpp (DIALOG_SHIM::SaveControlState: the values kept) @ 97647cd
-// Deliberate differences: the fields take plain numbers. The status bar's Y up stands for KiCad's inverted Y axis. Move Exactly's check of the board's area reads where the items are, not the box around them, and runs on the delta, where KiCad reads the two fields even in polar mode. A turn is applied by `rotate_items`, about the middle the server finds. The picked reference item is kept by its ID, so its position is read when OK is pressed. Reset does nothing when an item has no position, as a group has none.
+// Deliberate differences: a polar switch is refused while a field's value is, where KiCad reads such a field as a number. An expression typed in a field is kept for the next opening as its result, where KiCad keeps the expression. The status bar's Y up stands for KiCad's inverted Y axis. Move Exactly's check of the board's area reads where the items are, not the box around them, and runs on the delta, where KiCad reads the two fields even in polar mode. A turn is applied by `rotate_items`, about the middle the server finds. The picked reference item is kept by its ID, so its position is read when OK is pressed. Reset does nothing when an item has no position, as a group has none.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the dialogs hold, and the commands their OK sends.
 import { get } from 'svelte/store';
 
 import { toNm, type Point } from './frame';
 import type { BoardStore, Fields, ViewerLike } from './stores';
+import { formatNumber, parseValue, UNIT_OF } from './units';
 
 /** Two fields that are X and Y, or distance and angle, as typed. */
 export interface PolarPair {
   x: string;
   y: string;
   polar: boolean;
-  /** The values at the last switch, which a switch back without typing brings back. */
-  state: { x: number; y: number; r: number; a: number };
+  /** The values at the last switch, which a switch back without typing brings back, and the
+   * sense of Y they were worked out in. */
+  state: { x: number; y: number; r: number; a: number; yUp: boolean };
 }
 
 /** What a turn goes about: the item's anchor or the selection's centre (`own`), the local
@@ -50,7 +52,7 @@ export interface Problem {
   error: string;
 }
 
-const ZERO_STATE = { x: 0, y: 0, r: 0, a: 0 };
+const ZERO_STATE = { x: 0, y: 0, r: 0, a: 0, yUp: false };
 
 export function moveExactForm(store: BoardStore, several: boolean): MoveExactForm {
   const kept = store.dialogMemory.moveExact[several ? 'several' : 'one'];
@@ -88,16 +90,14 @@ export function rememberPosition(store: BoardStore, form: PositionForm): void {
   store.dialogMemory.positionRelative = { ...form };
 }
 
-/** A field's number: zero when empty, null when it is none. */
-function number(text: string): number | null {
-  const t = text.trim();
-  const value = t === '' ? 0 : Number(t);
-  return Number.isFinite(value) ? value : null;
-}
+/** A field's number, or null for text the field refuses. */
+const number = (text: string, kind: 'length' | 'angle' = 'length') =>
+  parseValue(text, kind, UNIT_OF[kind]);
 
 /** To the nanometre, with no negative zero. */
 const round = (v: number) => toNm(v) + 0;
-const show = (v: number) => String(round(v));
+const show = (v: number) => formatNumber(v, 'length');
+const showAngle = (v: number) => formatNumber(v, 'angle');
 
 /** Distance and angle of a delta in the frame's sense of Y. Angles turn counter-clockwise on
  * screen whichever way Y points, as KiCad's do. */
@@ -112,20 +112,24 @@ function fromPolar(r: number, angle: number, yUp: boolean): [number, number] {
   return [r * Math.cos(a), yUp ? up : -up];
 }
 
-/** The "Use polar coordinates" box was switched. */
-export function togglePolar<T extends PolarPair>(form: T, yUp: boolean): T {
-  const x = number(form.x) ?? 0;
-  const y = number(form.y) ?? 0;
+/** The "Use polar coordinates" box was switched. A refused field refuses the switch, so that
+ * its text stays as typed under its own label. */
+export function togglePolar<T extends PolarPair>(form: T, yUp: boolean): T | Problem {
+  const x = number(form.x);
+  const y = number(form.y, form.polar ? 'angle' : 'length');
+  if (x === null || y === null) return notANumber(x === null ? form.x : form.y);
   const s = { ...form.state };
   const polar = !form.polar;
+  const flipped = yUp !== s.yUp;
+  s.yUp = yUp;
   if (polar) {
-    if (x !== s.x || y !== s.y) {
+    if (flipped || x !== s.x || y !== s.y) {
       const [r, a] = toPolar(x, y, yUp);
-      Object.assign(s, { x, y, r: round(r), a: round(a) });
+      Object.assign(s, { x, y, r: round(r), a: Number(showAngle(a)) });
     }
-    return { ...form, polar, state: s, x: show(s.r), y: show(s.a) };
+    return { ...form, polar, state: s, x: show(s.r), y: showAngle(s.a) };
   }
-  if (x !== s.r || y !== s.a) {
+  if (flipped || x !== s.r || y !== s.a) {
     const [dx, dy] = fromPolar(x, y, yUp);
     Object.assign(s, { r: x, a: y, x: round(dx), y: round(dy) });
   }
@@ -135,7 +139,7 @@ export function togglePolar<T extends PolarPair>(form: T, yUp: boolean): T {
 /** The delta the two fields give, in the frame's sense of Y. */
 export function delta(form: PolarPair, yUp: boolean): { dx: number; dy: number } | Problem {
   const x = number(form.x);
-  const y = number(form.y);
+  const y = number(form.y, form.polar ? 'angle' : 'length');
   if (x === null || y === null) return notANumber(x === null ? form.x : form.y);
   const [dx, dy] = form.polar ? fromPolar(x, y, yUp) : [x, y];
   return { dx: round(dx), dy: round(dy) };
@@ -162,7 +166,7 @@ export function moveExactFields(
 ): Fields | Problem {
   const moved = delta(form, yUp);
   if ('error' in moved) return moved;
-  const angle = number(form.rotate);
+  const angle = number(form.rotate, 'angle');
   if (angle === null) return notANumber(form.rotate);
   const move: Fields = { command: 'move_items', ids, ...moved };
   if (angle === 0) return { ...move, ...framed('page', yUp) };
@@ -282,7 +286,8 @@ export function resetOffset(
   const x = anchor.x - from.x;
   const y = (anchor.y - from.y) * (yUp ? -1 : 1);
   const [r, a] = form.polar ? toPolar(x, y, yUp) : [x, y];
-  return { ...form, [field]: show(field === 'x' ? r : a) };
+  const text = field === 'x' ? show(r) : form.polar ? showAngle(a) : show(a);
+  return { ...form, [field]: text };
 }
 
 export interface FrameKeys {
