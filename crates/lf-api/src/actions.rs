@@ -1195,6 +1195,7 @@ pub fn stage_duplicate(
         create_nets: false,
         keep_paths: true,
         fonts,
+        check_text: true,
     };
     let staged = stage_entries(board, entries, how, None, frame)?;
     let added: Vec<ItemId> = tops.iter().map(|&at| staged.added[at]).collect();

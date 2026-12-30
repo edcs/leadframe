@@ -205,6 +205,7 @@ fn stage(
         create_nets: true,
         keep_paths: false,
         fonts,
+        check_text: true,
     };
     let staged = stage_entries(board, entries, how, None, frame)?;
     let mut changes = staged.changes;

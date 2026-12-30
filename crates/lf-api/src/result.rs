@@ -609,6 +609,12 @@ pub struct ExchangeReport {
     pub footprints: Vec<ExchangedFootprint>,
     /// The board's revision afterwards: the same as before when nothing changed.
     pub revision: u64,
+    /// Each face that outline-font text the call laid out again asked for, and the font it was
+    /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
+    /// laid out in another font, the regular style's font is named. Left out when the call laid
+    /// no text out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts_used: BTreeMap<String, String>,
 }
 
 /// The result of `place_footprint`.

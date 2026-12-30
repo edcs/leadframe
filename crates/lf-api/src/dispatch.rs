@@ -753,6 +753,7 @@ impl Document {
                 let result = ExchangeReport {
                     footprints: staged.footprints,
                     revision: mutation.revision,
+                    fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
             }
