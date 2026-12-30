@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 import * as actions from '../../lib/actions';
@@ -10,6 +10,7 @@ import {
   footprintCommands,
   modelsOf,
   readFootprint,
+  rebaseFootprint,
   removeModel,
   submitFootprint,
   type FootprintForm,
@@ -160,8 +161,17 @@ describe('the footprint properties dialog', () => {
     expect(form.fields.map((f) => f.name)).toEqual(FIELDS);
     expect(deleteField(form, 4)).toBe('');
     expect(footprintCommands(read(), form)).toEqual([
-      { command: 'delete_items', ids: ['f-MPN'], include_locked: true },
+      { command: 'delete_items', ids: ['f-MPN'], include_locked: true, remove_fields: true },
     ]);
+  });
+
+  it('a_field_is_removed_before_one_of_its_name_is_added', () => {
+    const commands = changed((form) => {
+      deleteField(form, 4);
+      addField(form);
+      form.fields.at(-1)!.name = 'MPN';
+    });
+    expect(commands.map((c) => c.command)).toEqual(['delete_items', 'add_items']);
   });
 
   it('a_new_field_taken_out_again_sends_nothing', () => {
@@ -265,16 +275,76 @@ describe('the footprint properties dialog', () => {
     expect(modelsOf(form)).toEqual([]);
   });
 
-  it('a_refused_ok_keeps_the_dialog_open_on_the_opening_revision', async () => {
+  const movedOn = () =>
+    new CommandError({ code: 'revision_mismatch', message: 'moved on', current_revision: 3 });
+
+  /** An OK refused because another client's change, `meanwhile`, came first. */
+  const refusedOk = async (meanwhile: () => void) => {
     link.reply = async () => {
-      throw new CommandError({ code: 'revision_mismatch', message: 'moved on', current_revision: 3 });
+      meanwhile();
+      store.revision.set(3);
+      throw movedOn();
     };
-    store.revision.set(3);
+    const was = read();
     const form = read();
     field(form, 'Value').text = 'y';
-    expect(await submitFootprint(store, read(), form, edit)).toBe(false);
+    let current = edit;
+    const ok = () =>
+      submitFootprint(store, was, form, current, () => {
+        const next = rebaseFootprint(store, was, current);
+        current = next.edit;
+        return next.message;
+      });
+    expect(await ok()).toBe(false);
     expect(link.commands[0].expected_revision).toBe(2);
-    expect(get(store.dialog)?.error).toContain('The board changed while you were editing.');
+    return ok;
+  };
+
+  it('a_change_elsewhere_moves_the_next_ok_to_the_newer_revision', async () => {
+    const ok = await refusedOk(() => {});
+    expect(get(store.dialog)?.error).toContain('press OK again');
+    link.reply = async () => ({ revision: 4 });
+    expect(await ok()).toBe(true);
+    expect(link.commands[1].expected_revision).toBe(3);
+    expect(link.commands[1].commands).toEqual(link.commands[0].commands);
+    expect(get(store.dialog)).toBeNull();
+  });
+
+  it.each([
+    ['changed', () => (viewer.values['Position X'] = '11')],
+    ['with_other_models', () => (viewer.models = [])],
+    [
+      'deleted',
+      () => {
+        viewer.describe = () => {
+          throw new Error('no item a');
+        };
+      },
+    ],
+  ])('a_footprint_%s_meanwhile_keeps_ok_refused', async (_, meanwhile) => {
+    const ok = await refusedOk(meanwhile);
+    const said = 'The footprint changed while you were editing. Cancel and open it again.';
+    expect(get(store.dialog)?.error).toBe(said);
+    expect(await ok()).toBe(false);
+    expect(link.commands[1].expected_revision).toBe(2);
+    expect(get(store.dialog)?.error).toBe(said);
+  });
+
+  it('a_page_still_behind_the_server_does_not_rebase', async () => {
+    vi.useFakeTimers();
+    link.reply = async () => {
+      throw movedOn();
+    };
+    const was = read();
+    const form = read();
+    field(form, 'Value').text = 'y';
+    const rebase = vi.fn(() => '');
+    const sent = submitFootprint(store, was, form, edit, rebase);
+    await vi.runAllTimersAsync();
+    expect(await sent).toBe(false);
+    expect(rebase).not.toHaveBeenCalled();
+    expect(get(store.dialog)?.error).toContain('has not caught up yet');
+    vi.useRealTimers();
   });
 
   it('e_opens_it_for_one_selected_footprint', async () => {

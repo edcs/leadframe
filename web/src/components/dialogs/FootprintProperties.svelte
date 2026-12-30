@@ -9,6 +9,7 @@
     formatPaste,
     parsePaste,
     readFootprint,
+    rebaseFootprint,
     submitFootprint,
     ZONE_CHOICES,
   } from '../../lib/footprint';
@@ -22,7 +23,7 @@
   let { store, id }: { store: BoardStore; id: string } = $props();
 
   // A dialog is made for one opening: it holds what the board had then.
-  const edit = untrack(() => store.startEdit());
+  let edit = untrack(() => store.startEdit());
   onDestroy(() => store.endEdit(edit));
   const read = () => untrack(() => readFootprint(store.viewer, id, edit.frame));
   const was = read();
@@ -33,7 +34,13 @@
   onDestroy(() => (store.dialogMemory.footprintPage = page));
 
   const dialog = $derived(store.dialog);
-  const ok = () => void submitFootprint(store, was, form, edit);
+  const ok = () => void submitFootprint(store, was, form, edit, rebase);
+
+  function rebase(): string {
+    const next = rebaseFootprint(store, was, edit);
+    edit = next.edit;
+    return next.message;
+  }
 
   function tidyPaste() {
     const paste = parsePaste(form.paste);

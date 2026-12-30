@@ -335,6 +335,88 @@ fn deleting_a_field_hides_it() {
     assert!(!visible(&ws));
 }
 
+fn remove_fields(ids: &[&str]) -> Command {
+    command(json!({"command": "delete_items", "ids": ids, "remove_fields": true}))
+}
+
+#[test]
+fn remove_fields_takes_a_user_field_off_its_footprint_and_undo_restores_it() {
+    let mut ws = opened("remove_fields_takes_a_user_field_off_its_footprint");
+    let fp = add(&mut ws, json!([{ "sexpr": footprint_with_mpn() }]))[0].clone();
+    let mpn = field(&ws, &fp, "MPN");
+    let item = ws.documents()[0].board.item(&key(&mpn)).cloned();
+    let before = state(&ws);
+
+    let (result, set) = execute(&mut ws, remove_fields(&[&mpn])).unwrap();
+    assert_eq!(result["revision"], 2);
+    let changed = result["changed"].as_array().unwrap();
+    let footprint = changed.iter().find(|c| c["id"] == fp).unwrap();
+    assert_eq!(footprint["deleted"], false);
+    assert!(!exists(&ws, &mpn));
+    let text = set
+        .expect("a change set")
+        .items
+        .into_iter()
+        .find(|i| i.id == fp)
+        .and_then(|i| i.sexpr)
+        .unwrap();
+    assert!(!text.contains("(property \"MPN\""), "{text}");
+    let saved = lf_pcb_io::save_board(&ws.documents()[0].board).unwrap();
+    assert!(!saved.contains("(property \"MPN\""));
+
+    undo(&mut ws);
+    assert_eq!(ws.documents()[0].board.item(&key(&mpn)).cloned(), item);
+    assert_eq!(state(&ws), before);
+    redo(&mut ws);
+    assert!(!exists(&ws, &mpn));
+}
+
+#[test]
+fn remove_fields_takes_a_hidden_field_and_frees_its_name_within_a_batch() {
+    let mut ws = opened("remove_fields_takes_a_hidden_field");
+    let fp = add(&mut ws, json!([{ "sexpr": footprint_with_mpn() }]))[0].clone();
+    let mpn = field(&ws, &fp, "MPN");
+    execute(
+        &mut ws,
+        command(json!({"command": "delete_items", "ids": [mpn]})),
+    )
+    .unwrap();
+    run(
+        &mut ws,
+        command(json!({"command": "batch", "commands": [
+            {"command": "delete_items", "ids": [mpn], "remove_fields": true},
+            {"command": "add_items", "items": [
+                {"kind": "field", "parent": fp, "properties": {"Name": "MPN", "Text": "new"}},
+            ]},
+        ]})),
+    )
+    .unwrap();
+    assert!(!exists(&ws, &mpn));
+    assert_ne!(field(&ws, &fp, "MPN"), mpn);
+}
+
+#[test]
+fn remove_fields_refuses_a_mandatory_field_and_leaves_other_ids_as_they_were() {
+    let mut ws = opened("remove_fields_refuses_a_mandatory_field");
+    let before = state(&ws);
+    for name in ["Reference", "Value", "Datasheet", "Description"] {
+        let id = field(&ws, "U1", name);
+        let error = execute(&mut ws, remove_fields(&[&id]))
+            .map(|(v, _)| v)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(
+            error.message.contains("The first 4 fields are mandatory."),
+            "{}",
+            error.message
+        );
+    }
+    assert_eq!(state(&ws), before);
+    let track = first_track(&ws).0;
+    execute(&mut ws, remove_fields(&[&track])).unwrap();
+    assert!(!exists(&ws, &track));
+}
+
 #[test]
 fn reference_field_cant_be_deleted() {
     let mut ws = opened("reference_field_cant_be_deleted");

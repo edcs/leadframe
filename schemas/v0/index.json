@@ -134,7 +134,7 @@
       "schema": "commands/add_items.json"
     },
     {
-      "description": "Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Locked items need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.",
+      "description": "Delete by UUID, reference or `REF.PAD`. Fields hide unless `remove_fields`; mandatory ones stay. Locks need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.",
       "name": "delete_items",
       "result": "results/mutation.json",
       "schema": "commands/delete_items.json"

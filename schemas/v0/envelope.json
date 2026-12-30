@@ -236,6 +236,13 @@
                 "boolean",
                 "null"
               ]
+            },
+            "remove_fields": {
+              "description": "Remove user fields, rather than hide them. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [
@@ -3003,7 +3010,7 @@
       "type": "object"
     },
     {
-      "description": "Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Locked items need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.",
+      "description": "Delete by UUID, reference or `REF.PAD`. Fields hide unless `remove_fields`; mandatory ones stay. Locks need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.",
       "properties": {
         "command": {
           "const": "delete_items",
@@ -3018,6 +3025,13 @@
         },
         "include_locked": {
           "description": "Delete locked items, and the pads of locked footprints. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "remove_fields": {
+          "description": "Remove user fields from their footprints, rather than hide them. Default false.",
           "type": [
             "boolean",
             "null"

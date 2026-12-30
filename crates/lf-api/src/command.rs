@@ -300,8 +300,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         create_nets: Option<bool>,
     },
-    /// Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go.
-    /// Locked items need `include_locked`. Errors: `invalid_argument`,
+    /// Delete by UUID, reference or `REF.PAD`. Fields hide unless
+    /// `remove_fields`; mandatory ones stay. Locks need `include_locked`.
+    /// Errors: `invalid_argument`,
     /// `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
     DeleteItems {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
@@ -309,6 +310,9 @@ pub enum Command {
         /// Delete locked items, and the pads of locked footprints. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
+        /// Remove user fields from their footprints, rather than hide them. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove_fields: Option<bool>,
     },
     /// Replace a footprint's 3D model list, as the footprint dialog's OK does. `id` is a UUID or
     /// reference; a locked footprint changes too. Errors: `invalid_argument`, `not_found`,
@@ -1599,6 +1603,9 @@ pub enum BatchStep {
         /// Delete locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
+        /// Remove user fields, rather than hide them. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove_fields: Option<bool>,
     },
     /// As the `set_footprint_models` command: a footprint's 3D model list replaced.
     SetFootprintModels {

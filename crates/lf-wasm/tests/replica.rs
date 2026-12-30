@@ -2266,6 +2266,22 @@ fn two_clients_agree_after_adds_changes_and_deletes() {
     };
     assert!(hidden(&pair.doc().board));
     assert!(hidden(pair.replica.board()) && hidden(other.board()));
+    let field = ItemId::parse(&mpn).unwrap();
+    for (who, command, there) in [
+        (
+            "a",
+            json!({"command": "delete_items", "ids": [mpn], "remove_fields": true}),
+            false,
+        ),
+        ("b", json!({"command": "undo"}), true),
+        ("a", json!({"command": "redo"}), false),
+    ] {
+        step(&mut pair, &mut other, who, command);
+        check(&pair, &other, "after a field is removed, undone or redone");
+        for board in [&pair.doc().board, pair.replica.board(), other.board()] {
+            assert_eq!(board.item(&field).is_some(), there);
+        }
+    }
     step(
         &mut pair,
         &mut other,
@@ -2336,6 +2352,7 @@ fn an_emptied_generator_loses_its_members_in_the_replica() {
             "db0a7ca5-93d7-47e5-aaee-bb6a2ed9bada".into(),
         ],
         include_locked: None,
+        remove_fields: None,
     })
     .expect("the delete is taken");
     assert!(pair.doc().board.item(&stack).is_none(), "the stack goes");
@@ -2351,6 +2368,7 @@ fn an_emptied_generator_loses_its_members_in_the_replica() {
     pair.edit(Command::DeleteItems {
         ids: vias.iter().map(|v| v.to_string()).collect(),
         include_locked: Some(true),
+        remove_fields: None,
     })
     .expect("the delete is taken");
     assert!(members_of(&pair.doc().board, &stitch).is_empty());
@@ -2382,6 +2400,7 @@ fn an_emptied_group_loses_its_members_in_the_replica() {
     pair.edit(Command::DeleteItems {
         ids: members.iter().map(|m| m.to_string()).collect(),
         include_locked: Some(true),
+        remove_fields: None,
     })
     .expect("the delete is taken");
     assert!(members_of(&pair.doc().board, &group).is_empty());

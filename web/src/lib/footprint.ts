@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/dialogs/dialog_footprint_properties.cpp (DIALOG_FOOTPRINT_PROPERTIES: TransferDataToWindow, Validate, TransferDataFromWindow, OnAddField, OnDeleteField), pcbnew/pcb_fields_grid_table.cpp (PCB_FIELDS_GRID_TABLE: the columns shown, a mandatory field's name), common/template_fieldnames.cpp (GetUserFieldName), common/widgets/margin_offset_binder.cpp (MARGIN_OFFSET_BINDER: parseInput, formatValue), common/widgets/unit_binder.cpp (UNIT_BINDER::Validate), common/gr_text.cpp (ClampTextPenSize) and 3d-viewer/dialogs/panel_preview_3d_model.cpp (PANEL_PREVIEW_3D_MODEL: the model's values, the sign of a rotation, normalizeRotation) @ 97647cd
-// Deliberate differences: OK sends what changed as one batch, conditional on the revision the dialog opened at. A field's name can't be changed once it is added, as `set_properties` has no name. A deleted field is hidden, as `delete_items` does, where KiCad's dialog removes it. A new field's sizes are blank until typed, and are then the board's defaults. Solder mask expansion, the mask bridges box and the jumper groups are left out, as v0 can't read or set them on a footprint. Text a number field refuses stops OK, where KiCad reads what it can of it. A 3D model left without a file name is dropped.
+// Deliberate differences: OK sends what changed as one batch, conditional on the revision the dialog opened at; refused because the board changed elsewhere, the next OK goes on the newer revision if the footprint is as it was. A field's name can't be changed once it is added, as `set_properties` has no name. A new field's sizes are blank until typed, and are then the board's defaults. Solder mask expansion, the mask bridges box and the jumper groups are left out, as v0 can't read or set them on a footprint. Text a number field refuses stops OK, where KiCad reads what it can of it. A 3D model left without a file name is dropped.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the footprint properties dialog holds, and the commands its OK sends.
 import type { FootprintModel } from './api';
@@ -469,16 +469,51 @@ export function footprintCommands(was: FootprintForm, form: FootprintForm): Fiel
       commands.push(set([field.id], changed));
     }
   }
-  if (added.length > 0) commands.push({ command: 'add_items', items: added });
+  // First, so that a new field can take a removed one's name.
   if (form.removed.length > 0) {
-    commands.push({ command: 'delete_items', ids: [...form.removed], include_locked: true });
+    commands.push({
+      command: 'delete_items',
+      ids: [...form.removed],
+      include_locked: true,
+      remove_fields: true,
+    });
   }
+  if (added.length > 0) commands.push({ command: 'add_items', items: added });
   // KiCad flips the footprint, its fields with it, after the grid's values are in.
   if (form.side !== was.side) commands.push(set([id], { Layer: form.side }));
   if (JSON.stringify(models) !== JSON.stringify(modelsOf(was))) {
     commands.push({ command: 'set_footprint_models', id, models });
   }
   return commands;
+}
+
+/** Whether the board's footprint, its fields and its models are still what `was` read. */
+function unchanged(viewer: ViewerLike, was: FootprintForm, frame: EditStart['frame']): boolean {
+  try {
+    return JSON.stringify(readFootprint(viewer, was.id, frame)) === JSON.stringify(was);
+  } catch {
+    // It is gone.
+    return false;
+  }
+}
+
+/** For an OK refused because the board moved on: the edit the next one goes on, and what to
+ * say. A footprint as the dialog read it moves the edit to the newest revision, in the frame
+ * the values were typed in; a changed one keeps the edit, so OK stays refused. */
+export function rebaseFootprint(
+  store: BoardStore,
+  was: FootprintForm,
+  edit: EditStart,
+): { edit: EditStart; message: string } {
+  if (!unchanged(store.viewer, was, edit.frame)) {
+    const message = 'The footprint changed while you were editing. Cancel and open it again.';
+    return { edit, message };
+  }
+  const next = { ...store.startEdit(), frame: edit.frame };
+  store.endEdit(edit);
+  const message =
+    'The board changed elsewhere while you were editing. Your values are kept: press OK again to apply them.';
+  return { edit: next, message };
 }
 
 /** The dialog's OK. Nothing changed closes it; anything else is one batch on the revision
@@ -488,6 +523,7 @@ export async function submitFootprint(
   was: FootprintForm,
   form: FootprintForm,
   edit: EditStart,
+  stale?: () => string,
 ): Promise<boolean> {
   const commands = footprintCommands(was, form);
   if (!Array.isArray(commands)) {
@@ -501,5 +537,5 @@ export async function submitFootprint(
   const { origin, y_up } = edit.frame;
   const framed = (origin ?? 'page') === 'page' && !y_up ? {} : { frame: edit.frame };
   const ids = [was.id, ...was.fields.flatMap((f) => (f.id === null ? [] : [f.id]))];
-  return store.submitDialog({ command: 'batch', commands, ...framed }, ids, edit);
+  return store.submitDialog({ command: 'batch', commands, ...framed }, ids, edit, stale);
 }

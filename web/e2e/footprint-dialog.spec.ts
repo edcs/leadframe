@@ -103,9 +103,81 @@ test('an_agent_deleting_the_footprint_while_the_dialog_is_open_makes_ok_fail_wit
   // What was typed stays, and OK is refused.
   await expect(dialog.getByLabel('Value Value', { exact: true })).toHaveValue('PIC-new');
   await dialog.getByRole('button', { name: 'OK' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('The board changed while you were editing.');
+  await expect(dialog.getByRole('alert')).toContainText('Cancel and open it again.');
   await expect(dialog).toBeVisible();
   await expect(revText(page)).toHaveText('rev 1');
+});
+
+test('after_an_edit_elsewhere_the_next_ok_applies_what_was_typed', async ({
+  page,
+  served,
+  agent,
+}) => {
+  await openApp(page, served);
+  const { dialog, id } = await open(page);
+  await dialog.getByLabel('Value Value', { exact: true }).fill('PIC-new');
+  await agent.call('set_properties', { board: BOARD, ids: ['C1'], properties: { Locked: true } });
+  await expect(revText(page)).toHaveText('rev 1', { timeout: 2000 });
+
+  await dialog.getByRole('button', { name: 'OK' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('press OK again');
+  await expect(dialog.getByLabel('Value Value', { exact: true })).toHaveValue('PIC-new');
+  await dialog.getByRole('button', { name: 'OK' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(revText(page)).toHaveText('rev 2', { timeout: 2000 });
+  expect(await fields(agent, id)).toMatchObject({ Value: 'PIC-new' });
+});
+
+test('after_an_edit_to_the_footprint_ok_stays_refused', async ({ page, served, agent }) => {
+  await openApp(page, served);
+  const { dialog, id } = await open(page);
+  await dialog.getByLabel('Value Value', { exact: true }).fill('PIC-new');
+  await agent.call('set_properties', { board: BOARD, ids: [id], properties: { Locked: true } });
+  await expect(revText(page)).toHaveText('rev 1', { timeout: 2000 });
+
+  for (let press = 0; press < 2; press++) {
+    await dialog.getByRole('button', { name: 'OK' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('Cancel and open it again.');
+  }
+  await expect(revText(page)).toHaveText('rev 1');
+  expect(await fields(agent, id)).not.toMatchObject({ Value: 'PIC-new' });
+});
+
+/** Opens the dialog again on the selected footprint and takes the Supplier field out. */
+async function deleteSupplier(page: Page) {
+  await page.keyboard.press('e');
+  const dialog = page.getByRole('dialog', { name: 'Footprint Properties' });
+  await dialog.getByLabel('Supplier Value').click();
+  await dialog.getByRole('button', { name: 'Delete Field' }).click();
+  await expect(dialog.getByLabel('Supplier Value')).toHaveCount(0);
+  return dialog;
+}
+
+test('delete_field_removes_a_saved_field', async ({ page, served, agent }) => {
+  await openApp(page, served);
+  const id = await changeAndAdd(page);
+  const dialog = await deleteSupplier(page);
+  await dialog.getByRole('button', { name: 'OK' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(revText(page)).toHaveText('rev 2', { timeout: 2000 });
+  expect(await fields(agent, id)).not.toHaveProperty('Supplier');
+
+  await page.keyboard.press('e');
+  await expect(dialog.getByLabel('Value Value', { exact: true })).toHaveValue('PIC-new');
+  await expect(dialog.getByLabel('Supplier Value')).toHaveCount(0);
+});
+
+test('a_deleted_fields_name_can_be_added_again_at_once', async ({ page, served, agent }) => {
+  await openApp(page, served);
+  const id = await changeAndAdd(page);
+  const dialog = await deleteSupplier(page);
+  await dialog.getByRole('button', { name: 'Add Field' }).click();
+  await page.keyboard.type('Supplier');
+  await dialog.getByLabel('Supplier Value').fill('Bolt');
+  await dialog.getByRole('button', { name: 'OK' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(revText(page)).toHaveText('rev 2', { timeout: 2000 });
+  expect(await fields(agent, id)).toMatchObject({ Supplier: 'Bolt' });
 });
 
 test('a_locked_footprint_is_edited_as_kicads_dialog_edits_it', async ({ page, served, agent }) => {

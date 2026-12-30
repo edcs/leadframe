@@ -1246,7 +1246,12 @@ export class BoardStore {
    * the items the command names, for the message to call by their titles. It expects the
    * revision the user has seen, or for a dialog that holds what it read, the one its `edit`
    * started from (moved past this client's own edits since). */
-  async submitDialog(fields: Fields, ids: string[], edit?: EditStart): Promise<boolean> {
+  async submitDialog(
+    fields: Fields,
+    ids: string[],
+    edit?: EditStart,
+    stale?: () => string,
+  ): Promise<boolean> {
     const open = get(this.dialog);
     if (!open || open.busy) return false;
     this.dialog.set({ ...open, error: '', busy: true });
@@ -1256,7 +1261,9 @@ export class BoardStore {
         ? this.serial(() => this.transmit(fields, this.walkOwn(edit.revision), edit.generation))
         : this.send(fields, true));
     } catch (e) {
-      if (still()) this.dialog.update((d) => d && { ...d, error: this.refusal(e, ids).text, busy: false });
+      const behind = edit && stale && still() ? await this.outdated(e, edit) : null;
+      const error = behind === 'caught up' ? stale!() : (behind ?? this.refusal(e, ids).text);
+      if (still()) this.dialog.update((d) => d && { ...d, error, busy: false });
       // Cancelled meanwhile: the refusal is still worth saying.
       else this.fail(e, ids);
       return false;
@@ -1418,6 +1425,18 @@ export class BoardStore {
 
   endEdit(edit: EditStart): void {
     this.release(edit.revision);
+  }
+
+  /** For a command refused because the board moved on from `edit`: `'caught up'` once this
+   * page shows the newer board, or what to say while it doesn't. Null for any other refusal. */
+  private async outdated(error: unknown, edit: EditStart): Promise<string | null> {
+    const refused = error instanceof CommandError ? error.error : null;
+    const reloaded = edit.generation !== this.generation;
+    if (!reloaded && refused?.code !== 'revision_mismatch') return null;
+    if (!reloaded) this.announced = Math.max(this.announced, refused?.current_revision ?? 0);
+    await this.settle();
+    if (get(this.revision) >= this.announced) return 'caught up';
+    return 'The board changed while you were editing, and this page has not caught up yet. Press OK again in a moment.';
   }
 
   /** Sets properties of the items with one `set_properties`, on the revision the user has

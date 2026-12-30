@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked), pcbnew/footprint.cpp (FOOTPRINT::GetDynamicProperties: a footprint's user fields are its properties), pcbnew/dialogs/dialog_footprint_properties.cpp (OnAddField: a new field's settings; TransferDataFromWindow: the next field id and the name check; OnGridCellChanging: a name already in use), common/template_fieldnames.cpp (FieldNamesAreDuplicates), common/validators.cpp (FIELD_VALIDATOR), pcbnew/pcb_fields_grid_table.cpp (SetValue trims a name), common/widgets/properties_panel.cpp (a dynamic property yields to one of its name), common/gr_text.cpp (ClampTextPenSize) @ 97647cd
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is laid out by the commit (`crate::text_layout`), and is `unsupported` where the server has no font for it; a table cell in an outline font without its cache is `unsupported`, as table cells aren't laid out again. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router. `add_items` refuses a mandatory field's name in any case, whether or not the footprint has the field, and `ki_fp_filters`, which the reader drops; a thickness the dialog would clamp is refused; a `${REF:FIELD}` cross reference is kept as sent, where the dialog rewrites it to the footprint's id. A name that is a property of any item `set_properties` names keeps that meaning, and footprints' user fields of that name are skipped, where KiCad's panel shows no row for such a selection.
+// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::DeleteItems: a field is hidden), pcbnew/footprint.cpp (FOOTPRINT::UpdateFields: `remove_fields`), pcbnew/dialogs/dialog_footprint_properties.cpp (OnDeleteField: its refusal), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked), pcbnew/footprint.cpp (FOOTPRINT::GetDynamicProperties: a footprint's user fields are its properties), pcbnew/dialogs/dialog_footprint_properties.cpp (OnAddField: a new field's settings; TransferDataFromWindow: the next field id and the name check; OnGridCellChanging: a name already in use), common/template_fieldnames.cpp (FieldNamesAreDuplicates), common/validators.cpp (FIELD_VALIDATOR), pcbnew/pcb_fields_grid_table.cpp (SetValue trims a name), common/widgets/properties_panel.cpp (a dynamic property yields to one of its name), common/gr_text.cpp (ClampTextPenSize) @ 97647cd
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A via given a net takes its net class's size, as the router places a via, where the Place Via tool would give a through via the current size. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is laid out by the commit (`crate::text_layout`), and is `unsupported` where the server has no font for it; a table cell in an outline font without its cache is `unsupported`, as table cells aren't laid out again. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's delete does on the board (`EDIT_TOOL::DeleteItems`), not removed, unless `remove_fields` asks, which the API's `DeleteItems` has no way to; only the footprint properties dialog removes one in KiCad. A tuning pattern is `unsupported`, as its removal needs the router. `add_items` refuses a mandatory field's name in any case, whether or not the footprint has the field, and `ki_fp_filters`, which the reader drops; a thickness the dialog would clamp is refused; a `${REF:FIELD}` cross reference is kept as sent, where the dialog rewrites it to the footprint's id. A name that is a property of any item `set_properties` names keeps that meaning, and footprints' user fields of that name are skipped, where KiCad's panel shows no row for such a selection.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `set_properties`, `add_items` and `delete_items`: the changes that setting properties on
@@ -407,6 +407,8 @@ pub(crate) fn locked_group_of(board: &Board, id: &ItemId) -> Option<ItemId> {
 pub struct DeleteRequest<'a> {
     pub ids: &'a [String],
     pub include_locked: bool,
+    /// Take user fields off their footprints rather than hide them.
+    pub remove_fields: bool,
 }
 
 impl<'a> DeleteRequest<'a> {
@@ -416,9 +418,11 @@ impl<'a> DeleteRequest<'a> {
             Command::DeleteItems {
                 ids,
                 include_locked,
+                remove_fields,
             } => Some(DeleteRequest {
                 ids,
                 include_locked: include_locked.unwrap_or(false),
+                remove_fields: remove_fields.unwrap_or(false),
             }),
             _ => None,
         }
@@ -432,8 +436,11 @@ impl<'a> DeleteRequest<'a> {
 /// even when emptied, and so does a generator unless it `RequiresMembers` (a tuning pattern or
 /// a microvia stack), which goes with its last member. A constraint naming it is left as it is, its member dangling. A pad or another
 /// child of a footprint leaves its footprint, which is a change to the footprint
-/// (`parentFP->Remove`). A field is hidden instead, as `CHT_REMOVE` of a `PCB_FIELD_T` only
-/// calls `SetVisible( false )`; one hidden already is no change. A footprint's mandatory fields (`PCB_FIELD::IsMandatory`: Reference,
+/// (`parentFP->Remove`). A field is hidden instead, as `EDIT_TOOL::DeleteItems` calls
+/// `SetVisible( false )` on a `PCB_FIELD_T`, and so does `CHT_REMOVE`; one hidden already is
+/// no change. With `remove_fields` a user field leaves its footprint, as the footprint
+/// properties dialog's OK takes it off (`FOOTPRINT::UpdateFields`), and a mandatory one gets
+/// that dialog's message. A footprint's mandatory fields (`PCB_FIELD::IsMandatory`: Reference,
 /// Value, Datasheet and Description) are refused, as the API answers `IDS_IMMUTABLE`. A via
 /// stack or via stitching area goes with its vias, as its `Remove` takes them; a tuning
 /// pattern's `Remove` puts its tracks back on the baseline through the router, so it is
@@ -472,6 +479,15 @@ pub fn stage_delete_items(
             .first()
             .is_some_and(|owner| asked.contains(owner));
         match item {
+            BoardItem::Field(field)
+                if field.is_mandatory() && !owner_goes && request.remove_fields =>
+            {
+                return Err(ApiError::invalid(format!(
+                    "{given} is the footprint's {} field. {}",
+                    field.name(),
+                    mandatory_count(board, &id)
+                )));
+            }
             BoardItem::Field(field) if field.is_mandatory() && !owner_goes => {
                 return Err(ApiError::invalid(format!(
                     "{given} is the footprint's {} field, which every footprint keeps, so it \
@@ -507,7 +523,9 @@ pub fn stage_delete_items(
         }
     }
     // A footprint's child leaves its footprint, unless the footprint goes too, taking it. A
-    // field is hidden instead: `CHT_REMOVE` of a `PCB_FIELD_T` only calls `SetVisible( false )`.
+    // field is hidden instead, unless the call removes fields.
+    let hides =
+        |id: &ItemId| !request.remove_fields && matches!(board.item(id), Some(BoardItem::Field(_)));
     let mut emptied: Vec<(ItemId, Vec<ItemId>)> = Vec::new();
     let mut hidden: Vec<Change> = Vec::new();
     for id in &targets {
@@ -517,7 +535,9 @@ pub fn stage_delete_items(
         if seen.contains(owner) {
             continue;
         }
-        if let Some(BoardItem::Field(field)) = board.item(id) {
+        if hides(id)
+            && let Some(BoardItem::Field(field)) = board.item(id)
+        {
             if field.text.text.visible {
                 let mut after = field.clone();
                 after.text.text.visible = false;
@@ -537,9 +557,7 @@ pub fn stage_delete_items(
     let gone: Vec<ItemId> = targets
         .iter()
         .filter(|id| match index.listed_by(id).first() {
-            Some(owner) => {
-                !seen.contains(owner) && !matches!(board.item(id), Some(BoardItem::Field(_)))
-            }
+            Some(owner) => !seen.contains(owner) && !hides(id),
             None => true,
         })
         .copied()
@@ -567,6 +585,25 @@ pub fn stage_delete_items(
         });
     }
     Ok(changes)
+}
+
+/// `DIALOG_FOOTPRINT_PROPERTIES::OnDeleteField`'s refusal, counting the mandatory fields of the
+/// footprint that holds `field`.
+fn mandatory_count(board: &Board, field: &ItemId) -> String {
+    let count = match board
+        .index()
+        .listed_by(field)
+        .first()
+        .and_then(|owner| board.item(owner))
+    {
+        Some(BoardItem::Footprint(fp)) => fp
+            .fields
+            .iter()
+            .filter(|id| matches!(board.item(id), Some(BoardItem::Field(f)) if f.is_mandatory()))
+            .count(),
+        _ => 0,
+    };
+    format!("The first {count} fields are mandatory.")
 }
 
 /// `FOOTPRINT::Remove` for each of `children`: the footprint stops listing it.

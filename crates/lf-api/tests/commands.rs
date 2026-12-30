@@ -2087,6 +2087,7 @@ fn copper_near_a_zone_marks_its_fill_stale() {
         Command::DeleteItems {
             ids: vec![track],
             include_locked: Some(true),
+            remove_fields: None,
         },
     )
     .unwrap();
@@ -2178,6 +2179,7 @@ fn undo_and_redo_mark_zones_stale_and_a_reload_clears_them() {
         Command::DeleteItems {
             ids: vec![track],
             include_locked: Some(true),
+            remove_fields: None,
         },
     );
     assert!(zone_stale(&mut doc));

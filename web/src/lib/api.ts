@@ -239,6 +239,10 @@ export type BatchStep = {
    * Delete locked items. Default false.
    */
   include_locked?: boolean | null;
+  /**
+   * Remove user fields, rather than hide them. Default false.
+   */
+  remove_fields?: boolean | null;
 } | {
   command: "set_footprint_models";
   /**
@@ -1201,7 +1205,7 @@ export type Courtyard = {
 };
 
 /**
- * Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Locked items need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
+ * Delete by UUID, reference or `REF.PAD`. Fields hide unless `remove_fields`; mandatory ones stay. Locks need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
  */
 export type DeleteItemsCommand = {
   /**
@@ -1221,6 +1225,10 @@ export type DeleteItemsCommand = {
    * Delete locked items, and the pads of locked footprints. Default false.
    */
   include_locked?: boolean | null;
+  /**
+   * Remove user fields from their footprints, rather than hide them. Default false.
+   */
+  remove_fields?: boolean | null;
 };
 
 /**
@@ -1776,6 +1784,10 @@ export type Envelope = ({
    * Delete locked items, and the pads of locked footprints. Default false.
    */
   include_locked?: boolean | null;
+  /**
+   * Remove user fields from their footprints, rather than hide them. Default false.
+   */
+  remove_fields?: boolean | null;
 } | {
   command: "set_footprint_models";
   /**
