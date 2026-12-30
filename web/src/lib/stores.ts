@@ -18,7 +18,7 @@ import type {
 import { frameFor, frameJson, PAGE_FRAME, choiceOf, toNm, type FrameChoice, type Point } from './frame';
 import type { DialogMemory } from './dialogs';
 import { MeasureTool } from './measure';
-import { panelRows, type PanelGroup, type PanelItem } from './panel';
+import { panelRows, positionCommands, type PanelGroup, type PanelItem, type Placed } from './panel';
 import { LocalRatsnestTool } from './ratsnest';
 import {
   applySelection,
@@ -1411,28 +1411,65 @@ export class BoardStore {
 
   /** Sets properties of the items with one `set_properties`, on the revision the user has
    * seen or, for a typed value, the one its `edit` started from (moved past this client's own
-   * edits since). False, with the server's reason shown, when it is refused. */
+   * edits since). A pad's position moves its footprint, as KiCad's panel does. False, with the
+   * server's reason shown, when it is refused. */
   async setProperties(
     ids: string[],
     properties: Record<string, unknown>,
     { edit, createNets = false }: { edit?: EditStart; createNets?: boolean } = {},
   ): Promise<boolean> {
-    const fields: Fields = {
-      command: 'set_properties',
-      ids,
-      properties,
-      frame: edit?.frame ?? get(this.frame),
-    };
-    if (createNets) fields.create_nets = true;
+    const frame = edit?.frame ?? get(this.frame);
+    const generation = edit?.generation ?? this.generation;
+    let named = ids;
     try {
-      await (edit
-        ? this.serial(() => this.transmit(fields, this.walkOwn(edit.revision), edit.generation))
-        : this.send(fields, true));
+      await this.serial(async () => {
+        // The positions a pad's move is worked out from are the board's once it has caught up.
+        await this.settle();
+        const fields: Fields = { command: 'set_properties', ids, properties };
+        if (createNets) fields.create_nets = true;
+        const commands = this.asPanelMoves(ids, properties, frame) ?? [fields];
+        if (commands.length === 0) return;
+        named = [...ids, ...commands.flatMap((c) => c.ids as string[])];
+        const one = commands.length === 1 ? commands[0] : { command: 'batch' as const, commands };
+        const expected = edit ? this.walkOwn(edit.revision) : this.expectedRevision();
+        await this.transmit({ ...one, frame }, expected, generation);
+      });
       return true;
     } catch (e) {
-      this.fail(e, ids);
+      this.fail(e, [...new Set(named)]);
       return false;
     }
+  }
+
+  /** The commands of a change of position that takes a pad, or null for any other change. */
+  private asPanelMoves(
+    ids: string[],
+    properties: Record<string, unknown>,
+    frame: Frame,
+  ): Fields[] | null {
+    const [name, ...rest] = Object.keys(properties);
+    const value = properties[name];
+    if (rest.length > 0 || (name !== 'Position X' && name !== 'Position Y')) return null;
+    if (typeof value !== 'number') return null;
+    const items: Placed[] = [];
+    for (const id of ids) {
+      let detail: Described;
+      try {
+        detail = this.viewer.describe(id, frameJson(frame));
+      } catch {
+        // Gone from the board: the command names it, and the server refuses.
+        return null;
+      }
+      const at = (axis: string) => Number(detail.properties?.find((p) => p.name === axis)?.value);
+      items.push({
+        id,
+        footprint: detail.owner ?? null,
+        pad: detail.kind === 'pad',
+        x: at('Position X'),
+        y: at('Position Y'),
+      });
+    }
+    return items.some((item) => item.pad) ? positionCommands(items, name, value) : null;
   }
 
   /** What a move of the selection moves: a pad of a footprint stands for its footprint, and

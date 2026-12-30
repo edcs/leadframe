@@ -15,6 +15,8 @@
     nets,
     oncommit,
     onrevert,
+    onasking,
+    unchanged,
     oninput,
   }: {
     label: string;
@@ -25,6 +27,10 @@
     oncommit: (name: string, create: boolean) => void;
     /** The field was put back. */
     onrevert?: () => void;
+    /** The question whether to add a net opened, or was answered. */
+    onasking?: (open: boolean) => void;
+    /** Whether a chosen name is the board's; by default, the name at the focus. */
+    unchanged?: (text: string) => boolean;
     oninput?: () => void;
   } = $props();
 
@@ -70,7 +76,7 @@
     typed = null;
     close();
     text = shown(name);
-    if (text === kept) return;
+    if (unchanged ? unchanged(text) : text === kept) return;
     kept = text;
     oncommit(name, create);
   }
@@ -86,6 +92,8 @@
     const name = typed === NO_NET ? '' : typed;
     if (name === '' || nets(name).includes(name)) return send(name, false);
     close();
+    // Before the dialog takes the focus.
+    onasking?.(true);
     asking = name;
   }
 
@@ -123,6 +131,7 @@
     asking = null;
     if (name !== null && create) send(name, true);
     else revert();
+    onasking?.(false);
   }
 </script>
 

@@ -250,3 +250,106 @@ test('a_locked_item_refuses_a_change_until_the_panel_unlocks_it', async ({ page,
   await rev(page, 3);
   expect(await property(agent, a.id, 'Layer')).toBe('B.Cu');
 });
+
+test('an_agents_edit_while_a_new_net_is_being_confirmed_refuses_it', async ({ page, served, agent }) => {
+  const sent = sentBy(page);
+  await openApp(page, served);
+  const [a, b] = await pads(page, 2);
+  const net = field(page, 'Net');
+  await net.fill('NEW_NET');
+  await net.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add Net' });
+  await expect(dialog).toBeVisible();
+  await agent.call('set_properties', { board: BOARD, ids: [a.id], properties: { Net: b.net === a.net ? '' : b.net } });
+  await rev(page, 1);
+  await dialog.getByRole('button', { name: 'OK' }).click();
+  await expect(notice(page)).toContainText('The board changed while you were editing.');
+  expect(sent).toEqual([expect.objectContaining({ expected_revision: 0 })]);
+  expect(await property(agent, b.id, 'Net')).toBe(b.net);
+  await expect(net).toHaveValue('NEW_NET');
+  await rev(page, 1);
+});
+
+test('typing_the_same_value_again_sends_it_after_a_conflict_or_another_clients_change', async ({ page, served, agent }) => {
+  await openApp(page, served);
+  const [a] = await tracks(page, 1);
+  const width = field(page, 'Width');
+  const agentSets = (w: number) =>
+    agent.call('set_properties', { board: BOARD, ids: [a.id], properties: { Width: w } });
+  await width.fill('0.5');
+  await agentSets(0.7);
+  await rev(page, 1);
+  await width.press('Enter');
+  await expect(notice(page)).toContainText('The board changed while you were editing.');
+  await width.fill('0.5');
+  await width.press('Enter');
+  await rev(page, 2);
+  expect(await property(agent, a.id, 'Width')).toBe('0.5');
+
+  // With the field still focused after a value that landed.
+  await agentSets(0.8);
+  await rev(page, 3);
+  await expect(width).toHaveValue('0.8 mm');
+  await width.fill('0.5');
+  await width.press('Enter');
+  await rev(page, 4);
+  expect(await property(agent, a.id, 'Width')).toBe('0.5');
+});
+
+test('typing_over_a_refused_value_takes_the_current_selection', async ({ page, served, agent }) => {
+  await openApp(page, served);
+  const [a, b] = await tracks(page, 2);
+  const select = (ids: string[]) =>
+    page.evaluate((ids) => (window as any).__leadframe.store.select(ids), ids);
+  await select([a.id]);
+  const width = field(page, 'Width');
+  await width.fill('-1');
+  await width.press('Enter');
+  await expect(notice(page)).toContainText('a length of zero or more');
+  await width.blur();
+  await select([a.id, b.id]);
+  await width.fill('0.9');
+  await width.press('Enter');
+  await rev(page, 1);
+  expect(await property(agent, b.id, 'Width')).toBe('0.9');
+
+  // After an item is deleted under a typed value, typing again names only what is left.
+  await width.fill('0.5');
+  await agent.call('delete_items', { board: BOARD, ids: [b.id] });
+  await rev(page, 2);
+  await width.press('Enter');
+  await expect(notice(page)).toContainText('The board changed while you were editing.');
+  await width.fill('0.6');
+  await width.press('Enter');
+  await rev(page, 3);
+  expect(await property(agent, a.id, 'Width')).toBe('0.6');
+});
+
+test('a_pads_position_moves_its_footprint_as_kicads_panel_does', async ({ page, served, agent }) => {
+  const sent = sentBy(page);
+  await openApp(page, served);
+  // Two pads of one footprint, which differ in X.
+  const [a, b] = await page.evaluate(() => {
+    const { viewer, store } = (window as any).__leadframe;
+    const all = viewer
+      .find(JSON.stringify({ kinds: ['pad'], limit: 500 }), '')
+      .items.map((item: any) => viewer.describe(item.id, ''));
+    const x = (d: any) => Number(d.properties.find((p: any) => p.name === 'Position X').value);
+    const first = all[0];
+    const second = all.find((d: any) => d.owner === first.owner && x(d) !== x(first));
+    store.select([first.id, second.id]);
+    return [first, second].map((d: any) => ({ id: d.id as string, owner: d.owner as string, x: x(d) }));
+  });
+  const footprintX = async () => Number(await property(agent, a.owner, 'Position X'));
+  const before = await footprintX();
+  const target = a.x + 5;
+  const position = field(page, 'Position X');
+  await position.fill(String(target));
+  await position.press('Enter');
+  await rev(page, 1);
+  // Each pad in turn takes the footprint to it, so the second ends at the value.
+  expect(await footprintX()).toBeCloseTo(before + target - b.x, 4);
+  expect(Number(await property(agent, b.id, 'Position X'))).toBeCloseTo(target, 4);
+  expect(Number(await property(agent, a.id, 'Position X'))).toBeCloseTo(target - b.x + a.x, 4);
+  expect(sent).toHaveLength(0);
+});

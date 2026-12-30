@@ -2,7 +2,7 @@ import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { PropertyInfo, PropertyList } from './api';
-import { panelRows, type PanelItem } from './panel';
+import { MIXED, panelRows, positionCommands, sameAsShown, type PanelItem, type Placed } from './panel';
 import { BoardStore, type Described } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 import { CommandError } from './ws';
@@ -188,5 +188,51 @@ describe('BoardStore.setProperties', () => {
     expect(get(store.panel).flatMap((g) => g.rows.map((r) => r.name))).toEqual(['Locked']);
     store.select([]);
     expect(get(store.panel)).toEqual([]);
+  });
+});
+
+describe('sameAsShown', () => {
+  it('compares a typed value with the boards, not with what was last typed', () => {
+    expect(sameAsShown('0.5', '0.5 mm', 'length')).toBe(true);
+    expect(sameAsShown('0.5', '0.7 mm', 'length')).toBe(false);
+    expect(sameAsShown('90', '90°', 'angle')).toBe(true);
+    expect(sameAsShown('0', '', 'length')).toBe(false);
+    expect(sameAsShown('', '', 'length')).toBe(true);
+    expect(sameAsShown('0.5', MIXED, 'length')).toBe(false);
+    expect(sameAsShown('GND', 'GND', 'net')).toBe(true);
+    expect(sameAsShown('1', '1.0', 'text')).toBe(false);
+  });
+});
+
+describe('positionCommands', () => {
+  const pad = (id: string, footprint: string, x: number): Placed => ({ id, footprint, pad: true, x, y: 0 });
+  const other = (id: string, x: number): Placed => ({ id, footprint: null, pad: false, x, y: 0 });
+  const move = (id: string, dx: number) => ({ command: 'move_items', ids: [id], dx, dy: 0 });
+
+  it('moves a pads footprint, the delta accumulating over its pads as KiCads loop does', () => {
+    // The first pad takes the footprint 9 along; the second is then at 12, and takes it 2 back.
+    expect(positionCommands([pad('p1', 'f', 1), pad('p2', 'f', 3)], 'Position X', 10)).toEqual([move('f', 7)]);
+    expect(positionCommands([pad('p1', 'f', 1), pad('q', 'g', 4)], 'Position X', 10)).toEqual([
+      move('f', 9),
+      move('g', 6),
+    ]);
+    expect(positionCommands([pad('p1', 'f', 10)], 'Position X', 10)).toEqual([]);
+  });
+
+  it('sets the other items, a selected footprint before its pad', () => {
+    expect(
+      positionCommands([other('v', 2), other('f', 5), pad('p1', 'f', 6), other('w', 3)], 'Position X', 10),
+    ).toEqual([
+      { command: 'set_properties', ids: ['v', 'f'], properties: { 'Position X': 10 } },
+      // The footprint at 10 has carried its pad to 11.
+      move('f', -1),
+      { command: 'set_properties', ids: ['w'], properties: { 'Position X': 10 } },
+    ]);
+  });
+
+  it('moves along Y alone for Position Y', () => {
+    expect(positionCommands([pad('p1', 'f', 1)], 'Position Y', 2.5)).toEqual([
+      { command: 'move_items', ids: ['f'], dx: 0, dy: 2.5 },
+    ]);
   });
 });

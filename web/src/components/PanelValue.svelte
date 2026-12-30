@@ -1,11 +1,11 @@
-<!-- Ported from KiCad: common/widgets/properties_panel.cpp (createPGProperty: one editor per type of value; a read-only property can't be edited), pcbnew/widgets/pcb_properties_panel.cpp (valueChanged: the value goes to every selected item, as one commit) and common/properties/pg_editors.cpp (PG_UNIT_EDITOR) @ 97647cd -->
+<!-- Ported from KiCad: common/widgets/properties_panel.cpp (createPGProperty: one editor per type of value; a read-only property can't be edited), pcbnew/widgets/pcb_properties_panel.cpp (valueChanged: the value goes to every selected item, as one commit, a pad's position moving its footprint as lib/panel.ts has it) and common/properties/pg_editors.cpp (PG_UNIT_EDITOR) @ 97647cd -->
 <!-- Deliberate differences: what is typed stays in its field while the board changes, and is sent on the revision the typing started from, so another client's edit in between refuses it; KiCad has one editor of the board. A refused value stays in the field until Esc. A cleared number is sent as unset, which clears an override as KiCad does and is refused for the rest, where KiCad sets 0. Esc puts back the board's value. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   // One row's value: its editor, and what is typed into it until the board has it.
   import { onDestroy } from 'svelte';
 
-  import { MIXED, shownValue, type PanelRow } from '../lib/panel';
+  import { MIXED, sameAsShown, shownValue, type PanelRow } from '../lib/panel';
   import type { BoardStore, EditStart } from '../lib/stores';
   import type { ValueKind } from '../lib/units';
   import Angle from './fields/Angle.svelte';
@@ -57,16 +57,33 @@
 
   const getText = () => live?.text ?? shown;
 
+  /** The commits waiting for the server. */
+  let inFlight = 0;
+  /** The question whether to add a net is open. */
+  let asking = false;
+
+  /** Whether a committed text is the board's value, which needn't be sent. While an earlier
+   * value is on its way the board's is about to change, so nothing is taken as the same. */
+  const unchanged = (text: string) => inFlight === 0 && sameAsShown(text, shown, row.type);
+
   function setText(text: string) {
     draft = live ? { ...live, text } : { text, base: shown, ids, typed: false };
   }
 
   function typed() {
     const from: Draft = live ?? { text: shown, base: shown, ids, typed: false };
-    // Typed over a value already on its way, or over a draft that no longer holds: another edit.
+    // Typed over a value already on its way, a refused one, or a draft that no longer holds:
+    // another edit, of the items selected now.
     if (draft?.edit && !live && !draft.pending) store.endEdit(draft.edit);
-    const edit = (from.pending ? undefined : from.edit) ?? store.startEdit();
-    draft = { ...from, typed: true, refused: false, pending: false, edit };
+    const held = from.pending ? undefined : from.edit;
+    draft = {
+      ...from,
+      ids: held ? from.ids : ids,
+      typed: true,
+      refused: false,
+      pending: false,
+      edit: held ?? store.startEdit(),
+    };
   }
 
   function drop() {
@@ -78,8 +95,10 @@
     const sent: Draft | null = live && { ...live, pending: true, refused: false };
     if (sent) draft = sent;
     const edit = sent?.edit;
+    inFlight++;
     const ok = await store.setProperties(sent?.ids ?? ids, { [row.name]: value }, { edit, createNets });
     if (ok) await store.settled();
+    inFlight--;
     if (edit) store.endEdit(edit);
     // Typed into again meanwhile: that is a new draft, with an edit of its own.
     if (!sent || draft?.edit !== edit) return;
@@ -95,7 +114,7 @@
 
   // Leaving a field that has nothing to send or to answer for shows the board's value.
   function left() {
-    if (draft && !draft.pending && !draft.refused) drop();
+    if (draft && !draft.pending && !draft.refused && !asking) drop();
   }
 
   onDestroy(() => {
@@ -134,6 +153,8 @@
         nets={netNames}
         oninput={typed}
         onrevert={drop}
+        onasking={(open) => (asking = open)}
+        {unchanged}
         oncommit={commit}
       />
     {:else if row.type === 'area'}
@@ -144,6 +165,7 @@
         oninput={typed}
         onrevert={drop}
         onrefuse={refuse}
+        {unchanged}
         oncommit={(v) => commit(v)}
       />
     {:else if row.type in UNIT_FIELDS}
@@ -154,6 +176,7 @@
         oninput={typed}
         onrevert={drop}
         onrefuse={refuse}
+        {unchanged}
         oncommit={(v) => commit(v)}
       />
     {:else if NUMBERS.includes(row.type)}
@@ -163,11 +186,12 @@
         oninput={typed}
         onrevert={drop}
         onrefuse={refuse}
+        {unchanged}
         oncommit={(v) => commit(v)}
       />
     {:else}
       {@const Editor = row.type === 'layerset' ? LayerSet : row.type === 'color' ? Color : Text}
-      <Editor label={row.name} bind:text={getText, setText} oninput={typed} onrevert={drop} oncommit={(v: string) => commit(v)} />
+      <Editor label={row.name} bind:text={getText, setText} oninput={typed} onrevert={drop} {unchanged} oncommit={(v: string) => commit(v)} />
     {/if}
   </span>
 {/if}

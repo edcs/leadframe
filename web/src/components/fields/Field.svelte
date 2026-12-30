@@ -14,6 +14,7 @@
     oncommit,
     onrefuse,
     onrevert,
+    unchanged,
     oninput,
     ...rest
   }: HTMLInputAttributes & {
@@ -28,6 +29,9 @@
     onrefuse?: (text: string) => void;
     /** Esc put the field back. */
     onrevert?: () => void;
+    /** Whether a committed text is what the board shows, so there is nothing to give; by
+     * default, the text at the focus or the last commit. */
+    unchanged?: (text: string) => boolean;
   } = $props();
 
   /** The text at the focus or the last commit, which Esc puts back. */
@@ -65,7 +69,7 @@
     }
     dirty = false;
     if (!zeroIfEmpty && text.trim() === '') {
-      if (kept === '') return;
+      if (unchanged ? unchanged('') : kept === '') return;
       kept = '';
       oncommit?.(null);
       return;
@@ -78,7 +82,7 @@
     }
     if (done.text !== typed) formula = { typed, value: done.value };
     text = done.text;
-    if (done.text === kept) return;
+    if (unchanged ? unchanged(done.text) : done.text === kept) return;
     kept = done.text;
     oncommit?.(done.value);
   }

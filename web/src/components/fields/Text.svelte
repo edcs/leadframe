@@ -9,6 +9,7 @@
     text = $bindable(),
     oncommit,
     onrevert,
+    unchanged,
     oninput,
   }: {
     label: string;
@@ -16,6 +17,8 @@
     oncommit: (value: string) => void;
     /** Esc put the field back. */
     onrevert?: () => void;
+    /** Whether a committed text is the board's; by default, the text at the focus. */
+    unchanged?: (text: string) => boolean;
     oninput?: () => void;
   } = $props();
 
@@ -30,7 +33,7 @@
   function commit() {
     if (!dirty) return;
     dirty = false;
-    if (text === kept) return;
+    if (unchanged ? unchanged(text) : text === kept) return;
     kept = text;
     oncommit(text);
   }
