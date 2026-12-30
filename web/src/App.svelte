@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
 
   import BoardCanvas from './components/BoardCanvas.svelte';
+  import FootprintProperties from './components/dialogs/FootprintProperties.svelte';
   import MoveExact from './components/dialogs/MoveExact.svelte';
   import PositionRelative from './components/dialogs/PositionRelative.svelte';
   import ItemBrowser from './components/ItemBrowser.svelte';
@@ -232,6 +233,8 @@
       <MoveExact {store} ids={$dialog.props.ids as string[]} />
     {:else if $dialog.name === 'positionRelative'}
       <PositionRelative {store} ids={$dialog.props.ids as string[]} />
+    {:else if $dialog.name === 'footprintProperties'}
+      <FootprintProperties {store} id={$dialog.props.id as string} />
     {/if}
   {/key}
 {/if}

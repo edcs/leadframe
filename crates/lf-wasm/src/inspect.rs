@@ -5,7 +5,8 @@
 //! What the viewer answers about the board under it: the items under a pixel, an item's
 //! description, `find`, the nets, a measurement, and the board point a pixel is at, with and
 //! without snapping. They are the server's answers from the same query core, in the same JSON
-//! shapes: `describe` carries what `get_item` does, less the board file text.
+//! shapes: `describe` carries what `get_item` does, less the board file text. A footprint's
+//! `fields` are its field items, each by ID and name.
 
 use lf_api::describe::Target;
 use lf_api::result::FootprintModel;
@@ -315,6 +316,20 @@ pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, Strin
     if let BoardItem::Footprint(fp) = item {
         let models: Vec<FootprintModel> = fp.models.iter().map(FootprintModel::from).collect();
         map.insert("models".into(), to_value(&models)?);
+        // In the footprint's order, so the properties dialog can name each field's item.
+        let fields: Vec<Value> = fp
+            .fields
+            .iter()
+            .filter_map(|id| match board.item(id) {
+                Some(BoardItem::Field(field)) => Some(json!({
+                    "id": id.to_string(),
+                    "name": field.name(),
+                    "mandatory": field.is_mandatory(),
+                })),
+                _ => None,
+            })
+            .collect();
+        map.insert("fields".into(), json!(fields));
     }
     if frame.trim() != "" && frame.trim() != "null" {
         map.insert("frame".into(), to_value(&given)?);
@@ -982,6 +997,21 @@ mod tests {
     (pad "1" smd rect (at 20 0) (size 1 1) (layers "F.Cu" "F.Mask") (uuid "00000000-0000-0000-0000-000000000005"))
   )
 )"#;
+
+    #[test]
+    fn a_footprint_names_its_fields_and_says_which_are_mandatory() {
+        let out = describe(&replica(), "00000000-0000-0000-0000-000000000002", "").unwrap();
+        assert_eq!(
+            out["fields"],
+            json!([
+                {"id": "00000000-0000-0000-0000-000000000003", "name": "Reference", "mandatory": true},
+                {"id": "00000000-0000-0000-0000-000000000004", "name": "Value", "mandatory": true},
+                // The reader adds the mandatory fields a file leaves out.
+                {"id": "00000000-0000-0000-0000-000000000006", "name": "Datasheet", "mandatory": true},
+                {"id": "00000000-0000-0000-0000-000000000007", "name": "Description", "mandatory": true},
+            ])
+        );
+    }
 
     fn replica() -> Replica {
         let mut r = Replica::new((800.0, 600.0));

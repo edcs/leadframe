@@ -46,6 +46,8 @@ export interface DialogMemory {
   /** KiCad keeps Move Exactly's values apart for one item and for several. */
   moveExact: { one?: MoveExactForm; several?: MoveExactForm };
   positionRelative?: PositionForm;
+  /** The footprint properties dialog's page, which KiCad opens again where it was left. */
+  footprintPage: number;
 }
 
 export interface Problem {

@@ -97,6 +97,9 @@
     pointer.move(p);
     store.pointerAt(p);
   }
+  function ondblclick(e: MouseEvent) {
+    pointer?.doubleClick({ button: e.button, mode: selectMode(e, isMac()) });
+  }
   function onpointerleave() {
     store?.pointerAt(null);
   }
@@ -220,6 +223,7 @@
       {onpointerup}
       {onpointercancel}
       {onpointerleave}
+      {ondblclick}
       {onwheel}
       {oncontextmenu}
     ></canvas>

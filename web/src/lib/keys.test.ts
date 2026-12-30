@@ -84,8 +84,11 @@ describe('keys', () => {
     expect(await sent(key('ß', { altKey: true, code: 'KeyS' }), ['a', 'g'])).toEqual([
       { command: 'swap_positions', ids: ['a', 'g'] },
     ]);
-    // Properties and Add Footprint are bound, and send nothing yet.
+    // Properties opens the footprint's dialog, which sends nothing until its OK.
     expect(await sent(key('e'))).toEqual([]);
+    expect(get(store.dialog)?.name).toBe('footprintProperties');
+    store.closeDialog();
+    // Add Footprint is bound, and sends nothing yet.
     expect(await sent(key('a'))).toEqual([]);
   });
 

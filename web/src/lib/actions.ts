@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/tools/edit_tool.cpp (MoveExact, makePositioningToolsMenu), pcbnew/tools/position_relative_tool.cpp (PositionRelative: what it takes), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
-// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. A footprint's field or drawing named on its own is refused for Move, Rotate, Flip, Mirror and Distribute, and a pad for Distribute, where KiCad edits it inside its footprint; a pad is its footprint for the rest. There is no Override locks, so locks are treated as KiCad treats them with it off. Align refuses a group holding a locked item, as the server does, where KiCad moves the group. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. Move Exactly and Position Relative To open only while nothing is moving. A menu has no submenus, and the menus hold only the entries that work here.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror and its notices, Remove and DeleteItems, Duplicate, and Init's context menu), pcbnew/tools/board_editor_control.cpp (BOARD_EDITOR_CONTROL::modifyLockSelected), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup and GROUP_CONTEXT_MENU), pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group), pcbnew/tools/align_distribute_tool.cpp (Init), pcbnew/tools/edit_tool.cpp (MoveExact, makePositioningToolsMenu), pcbnew/tools/position_relative_tool.cpp (PositionRelative: what it takes), pcbnew/tools/edit_tool.cpp (Properties) and pcbnew/edit.cpp (PCB_EDIT_FRAME::OnEditItemRequest: the dialog of each kind), pcbnew/menubar_pcb_editor.cpp, pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the names and default keys) @ 97647cd
+// Deliberate differences: with nothing selected an action does nothing, where KiCad takes what is under the pointer (Move alone does that here). During a move only Rotate and Flip act. A footprint's field or drawing named on its own is refused for Move, Rotate, Flip, Mirror and Distribute, and a pad for Distribute, where KiCad edits it inside its footprint; a pad is its footprint for the rest. There is no Override locks, so locks are treated as KiCad treats them with it off. Align refuses a group holding a locked item, as the server does, where KiCad moves the group. Duplicate is its own undo step, and dropping the copies is another. Unlocking a footprint leaves the locks of its fields and drawings. Move Exactly, Position Relative To and Properties open only while nothing is moving. Properties opens for a footprint only: a footprint's field, which KiCad edits in the text properties dialog, a pad and every other kind have no dialog yet. A menu has no submenus, and the menus hold only the entries that work here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The edit actions the keys and menus run, each one command on the selection, and the menus'
 // entries.
@@ -218,8 +218,32 @@ export const unselectAll: Action = async (store) => {
   return true;
 };
 
-/** KiCad's Properties dialog (`E`): none yet. */
-export const properties: Action = async () => false;
+/** The dialog that edits each kind of item. A footprint's field has none, as KiCad gives it
+ * the text properties dialog, which isn't ported. */
+const ITEM_DIALOGS: Partial<Record<string, string>> = {
+  footprint: 'footprintProperties',
+};
+
+const itemDialog = (store: BoardStore, id: string) => ITEM_DIALOGS[kindOf(store, id) ?? ''];
+
+/** Opens the properties dialog of an item. False for one with no dialog. */
+export function openItemDialog(store: BoardStore, id: string): boolean {
+  const name = itemDialog(store, id);
+  if (!name) return false;
+  store.openDialog(name, { id });
+  return true;
+}
+
+/** Whether Properties has a dialog for the selection. */
+const hasProperties = (store: BoardStore, ids: string[]) =>
+  ids.length === 1 && itemDialog(store, ids[0]) !== undefined;
+
+/** KiCad's Properties (`E`), on the one selected item: a footprint's pad and field stay
+ * themselves. */
+export const properties: Action = async (store) => {
+  const ids = selected(store);
+  return ids.length === 1 && openItemDialog(store, ids[0]);
+};
 
 /** KiCad's Place Footprints (`A`): none yet. */
 export const placeFootprint: Action = async () => false;
@@ -262,7 +286,7 @@ export function editMenu(store: BoardStore, mac: boolean): MenuEntry[] {
     entry('Select All', () => selectAll(store), `${mod}+A`),
     entry('Unselect All', () => unselectAll(store), `${mod}+Shift+A`, some),
     'separator',
-    entry('Properties…', () => properties(store), 'E', false),
+    entry('Properties…', () => properties(store), 'E', hasProperties(store, get(store.selection))),
   ];
 }
 
@@ -332,7 +356,7 @@ export function contextMenu(store: BoardStore, mac: boolean): MenuEntry[] {
     action('Duplicate', duplicate, some, `${mod}+D`),
     action('Delete', deleteSelection, some, 'Del'),
     'separator',
-    action('Properties…', properties, false, 'E'),
+    action('Properties…', properties, hasProperties(store, ids), 'E'),
   ]);
 }
 

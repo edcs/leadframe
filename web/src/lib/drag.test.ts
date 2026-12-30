@@ -887,3 +887,18 @@ describe('moving any item', () => {
     expect(get(store.notice)?.text).toMatch(/gone/i);
   });
 });
+
+describe('a double click', () => {
+  it('opens_the_properties_of_the_one_item_selected', () => {
+    for (const [ids, mode] of [[[], 'replace'], [['a', 't'], 'replace'], [['p'], 'replace'], [['a'], 'toggle']] as const) {
+      store.select([...ids]);
+      pointer.doubleClick({ button: 0, mode });
+      expect(get(store.dialog)).toBeNull();
+    }
+    store.select(['a']);
+    pointer.doubleClick({ button: 2 });
+    expect(get(store.dialog)).toBeNull();
+    pointer.doubleClick({ button: 0 });
+    expect(get(store.dialog)).toMatchObject({ name: 'footprintProperties', props: { id: 'a' } });
+  });
+});

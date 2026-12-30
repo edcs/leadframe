@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea; RequestSelection's hover selection for a move with nothing selected), pcbnew/tools/edit_tool_move_fct.cpp (doMoveSelection: what a move takes, the anchor it follows the pointer by, turns and flips while moving, the click that drops it, and the locked items it leaves), pcbnew/tools/edit_tool.cpp (Rotate and Flip during a move) @ 97647cd
+// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (Main: a drag from empty board, from a zone's fill or with a modifier draws a box; selectPoint and DragSelectionArea; RequestSelection's hover selection for a move with nothing selected; Main: a double click opens the properties), pcbnew/tools/edit_tool_move_fct.cpp (doMoveSelection: what a move takes, the anchor it follows the pointer by, turns and flips while moving, the click that drops it, and the locked items it leaves), pcbnew/tools/edit_tool.cpp (Rotate and Flip during a move) @ 97647cd
 // Deliberate differences: a drag moves the selection when the press is on one of its items, not anywhere in its bounding box, and a drag on an item outside the selection moves that item, where KiCad draws a box. A drag of tracks and vias moves them, where KiCad's drag starts the router. A footprint's field or drawing named on its own isn't drawn under the pointer and is refused at the drop, where KiCad moves it inside its footprint. There is no grid, so the pointer isn't snapped to one, and it isn't snapped to other items' anchors. There is no Override locks. With Ctrl+Shift, the items not selected are left out after the narrowing, where KiCad leaves them out before it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pointer handling for the board: select any item, by click or by box, move any selection by
@@ -6,6 +6,7 @@
 // pan and zoom.
 import { get } from 'svelte/store';
 
+import { openItemDialog } from './actions';
 import { footprintOf, isCrossing, LOCKED, type Candidates, type HitSummary, type SelectMode } from './selection';
 import type { BoardStore, Mover, Pick, Turn, ViewerLike } from './stores';
 
@@ -166,6 +167,16 @@ export class PointerController implements Mover {
       dragging: false,
       revision: this.store.pressRevision(),
     };
+  }
+
+  /** KiCad's double click: the properties of the one item its clicks selected. A tool that
+   * takes clicks, a move and a modifier keep it from opening. */
+  doubleClick(e: { button: number; mode?: SelectMode }): void {
+    if (e.button !== 0 || (e.mode ?? 'replace') !== 'replace' || this.held) return;
+    if (get(this.store.picking) || get(this.store.dialog)) return;
+    if (get(this.store.measure.active) || get(this.store.localRatsnest.active)) return;
+    const [id, ...more] = get(this.store.selection);
+    if (id !== undefined && more.length === 0) openItemDialog(this.store, id);
   }
 
   /** What a click gives a dialog that asked for an item or a point. A point snaps to an

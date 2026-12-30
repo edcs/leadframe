@@ -63,6 +63,8 @@ export interface FootprintInfo {
  * the generated type leaves out. */
 export type Described = ItemDetail & {
   net?: string | null;
+  /** A footprint's field items, in its order. */
+  fields?: { id: string; name: string; mandatory: boolean }[];
   /** A footprint's 3D models, as `get_item` gives them in `footprint.models`. */
   models?: FootprintModel[];
 };
@@ -350,7 +352,7 @@ export class BoardStore {
   /** What the open dialog waits for a click to give; the dialog is hidden meanwhile. */
   readonly picking = writable<Pick | null>(null);
   /** What the dialogs keep for the session. */
-  readonly dialogMemory: DialogMemory = { boards: 0, moveExact: {} };
+  readonly dialogMemory: DialogMemory = { boards: 0, moveExact: {}, footprintPage: 0 };
   private dialogs = 0;
   /** KiCad's Local Ratsnest tool. One tool is on at a time: starting one ends the other. */
   readonly localRatsnest: LocalRatsnestTool;
@@ -1241,14 +1243,18 @@ export class BoardStore {
   }
 
   /** The dialog's OK: sends its command, and closes the dialog unless it fails. `ids` are
-   * the items the command names, for the message to call by their titles. */
-  async submitDialog(fields: Fields, ids: string[]): Promise<boolean> {
+   * the items the command names, for the message to call by their titles. It expects the
+   * revision the user has seen, or for a dialog that holds what it read, the one its `edit`
+   * started from (moved past this client's own edits since). */
+  async submitDialog(fields: Fields, ids: string[], edit?: EditStart): Promise<boolean> {
     const open = get(this.dialog);
     if (!open || open.busy) return false;
     this.dialog.set({ ...open, error: '', busy: true });
     const still = () => get(this.dialog)?.key === open.key;
     try {
-      await this.send(fields, true);
+      await (edit
+        ? this.serial(() => this.transmit(fields, this.walkOwn(edit.revision), edit.generation))
+        : this.send(fields, true));
     } catch (e) {
       if (still()) this.dialog.update((d) => d && { ...d, error: this.refusal(e, ids).text, busy: false });
       // Cancelled meanwhile: the refusal is still worth saying.
