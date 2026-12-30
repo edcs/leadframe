@@ -261,6 +261,21 @@ describe('Board Setup', () => {
     },
   );
 
+  it('two_overlapping_loads_spread_the_stackup_once', async () => {
+    // Each spread halves the thickness of the rows it is given.
+    viewer.stackupFor = (_old, _next, rows) => {
+      const given = rows.find((r) => r.layer === 'Dielectric 1')?.thickness ?? 1.51;
+      return {
+        layers: [{ layer: 'Dielectric 1', type: 'PrePreg', thickness: given / 2, sublayers: [] }],
+      };
+    };
+    await session.show('board_editor_layers');
+    const read = fields('board_editor_layers');
+    session.change('board_editor_layers', withCopperCount(read, read, 4));
+    await Promise.all([session.show('physical_stackup'), session.show('physical_stackup')]);
+    expect((fields('physical_stackup').layers as any[])[0].thickness).toBe(0.755);
+  });
+
   it('a_grid_the_page_did_not_have_is_sent_whole', () => {
     expect(changedFields({}, { layers: [{ layer: 'F.Cu', name: 'top' }] })).toEqual({
       layers: [{ layer: 'F.Cu', name: 'top' }],

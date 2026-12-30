@@ -128,6 +128,7 @@ export class BoardSetupSession {
   readonly state: Writable<SetupState>;
   private edit: EditStart;
   private reading = new Map<string, Promise<void>>();
+  private loading = new Map<string, Promise<void>>();
   private closed = false;
   /** Every stackup row shown so far, by layer, so that a layer that comes back has what was
    * typed for it, as KiCad's hidden rows keep theirs. */
@@ -156,7 +157,17 @@ export class BoardSetupSession {
   }
 
   /** Reads what a page's panel shows, the first time it is wanted. */
-  async load(page: string): Promise<void> {
+  load(page: string): Promise<void> {
+    // Loads that overlap are one, so the layers' changes reach the stackup once.
+    let pending = this.loading.get(page);
+    if (!pending) {
+      pending = this.loadOnce(page).finally(() => this.loading.delete(page));
+      this.loading.set(page, pending);
+    }
+    return pending;
+  }
+
+  private async loadOnce(page: string): Promise<void> {
     const unread = !get(this.state).pages.physical_stackup;
     await Promise.all(readsOf(page).map((name) => this.read(name)));
     // The layers may have been changed before the stackup was read.
