@@ -504,6 +504,10 @@ pub fn stage_set_zone_settings(
     // Unlocking is always allowed, as for the `Locked` property.
     let mut unlocked = (**zone).clone();
     unlocked.locked = after.locked;
+    if unlocked.is_rule_area {
+        // Cleared on every call, so it isn't a change the lock holds back.
+        unlocked.priority = after.priority;
+    }
     if after != unlocked
         && !include_locked.unwrap_or(false)
         && is_locked(board, &key, before, frame)

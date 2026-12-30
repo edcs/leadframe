@@ -197,6 +197,26 @@ fn a_rule_areas_priority_is_cleared() {
     assert_eq!(priority(&ws), 0);
 }
 
+/// Clearing the priority doesn't stand in the way of unlocking.
+#[test]
+fn a_locked_rule_area_with_a_priority_unlocks() {
+    let Some((mut ws, _)) = opened("unlock") else {
+        return;
+    };
+    let extra = "(locked yes) (priority 3) (keepout (tracks not_allowed) (vias allowed) \
+                 (pads allowed) (copperpour allowed) (footprints allowed))";
+    let added = ok(
+        &mut ws,
+        json!({"command": "add_items", "items": [
+            zone("acacacac-0000-4000-8000-000000000005", "F.Cu", extra),
+        ]}),
+    );
+    let rule = added["added"][0].as_str().unwrap().to_string();
+    assert_eq!(settings(&mut ws, &rule)["locked"], true);
+    set(&mut ws, &rule, json!({"locked": false})).unwrap();
+    assert_eq!(settings(&mut ws, &rule)["locked"], false);
+}
+
 /// Only the copper zone dialog has a least width.
 #[test]
 fn a_non_copper_zone_takes_a_narrow_minimum_width() {
