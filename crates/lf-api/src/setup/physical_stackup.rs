@@ -9,6 +9,7 @@ use lf_board::board_stackup::{
     BoardStackupItem, BoardStackupItemType, DielectricModel, DielectricPrms, KEY_CORE, KEY_PREPREG,
     NOT_SPECIFIED, is_prm_specified, standard_colors, user_color,
 };
+use lf_board::{Board, LayerSet, PcbLayerId};
 use lf_geom::iu_to_mm;
 use serde_json::{Map, Value, json};
 
@@ -125,6 +126,73 @@ fn rows(doc: &Document) -> Vec<BoardStackupItem> {
             item
         })
         .collect()
+}
+
+/// The page's fields, for the rows as its controls show them.
+fn page_fields(rows: &[BoardStackupItem], impedance_controlled: bool) -> Value {
+    json!({
+        "impedance_controlled": impedance_controlled,
+        "board_thickness": iu_to_mm(thickness(rows)),
+        LAYERS: rows.iter().map(row).collect::<Vec<_>>(),
+    })
+}
+
+/// A cell's value laid over `item`'s thickness and its lock.
+fn overlay_thickness(item: &mut BoardStackupItem, sub: usize, cells: &Value) {
+    if let Some(mm) = cells.get("thickness").and_then(Value::as_f64) {
+        item.set_thickness((mm * 1_000_000.0).round() as i32, sub);
+    }
+    if let Some(locked) = cells.get("locked").and_then(Value::as_bool) {
+        item.set_thickness_locked(locked, sub);
+    }
+}
+
+/// The page's fields as its "Copper layers:" leaves them when the board's layers go from
+/// those named in `old` to those in `new`, before anything is set on the board
+/// ([`BoardStackup::after_copper_count_change`]). `edited` holds rows as the dialog shows
+/// them; only what decides the spread of the thickness is read from them (each row's
+/// thickness, its lock and its sub-layers), and a layer without a row keeps the board's.
+pub fn rows_for_layers(board: &Board, old: &[&str], new: &[&str], edited: &[Value]) -> Value {
+    let table = |names: &[&str]| {
+        let ids: Vec<PcbLayerId> = names
+            .iter()
+            .filter_map(|n| PcbLayerId::from_name(n))
+            .collect();
+        let mut table = board.layers.clone();
+        table.set_enabled_layers(LayerSet::from_layers(&ids));
+        table
+    };
+    let (old, new) = (table(old), table(new));
+    let mut stackup = board.design_settings.stackup.clone();
+    if !edited.is_empty() {
+        let row_of = |item: &BoardStackupItem| {
+            let name = layer_name(item);
+            edited
+                .iter()
+                .find(|r| r.get("layer").and_then(Value::as_str) == Some(name.as_str()))
+        };
+        let mut items = stackup.page_rows(&old);
+        for item in stackup.page_rows(&new) {
+            let name = layer_name(&item);
+            if row_of(&item).is_some() && !items.iter().any(|i| layer_name(i) == name) {
+                items.push(item);
+            }
+        }
+        for item in &mut items {
+            let Some(given) = row_of(item) else { continue };
+            if let Some(subs) = given.get("sublayers").and_then(Value::as_array) {
+                item.dielectric_prms_list
+                    .resize(subs.len() + 1, DielectricPrms::default());
+                for (n, sub) in subs.iter().enumerate() {
+                    overlay_thickness(item, n + 1, sub);
+                }
+            }
+            overlay_thickness(item, 0, given);
+        }
+        stackup.items = items;
+    }
+    let rows = stackup.after_copper_count_change(&old, &new);
+    page_fields(&rows, stackup.has_dielectric_constraints)
 }
 
 /// `computeBoardThickness`: the thickness of every row that has one.
@@ -339,12 +407,10 @@ impl SetupPage for PhysicalStackup {
 
     /// `synchronizeWithBoard( true )` and `computeBoardThickness`.
     fn get(doc: &Document) -> Value {
-        let rows = rows(doc);
-        json!({
-            "impedance_controlled": doc.board.design_settings.stackup.has_dielectric_constraints,
-            "board_thickness": iu_to_mm(thickness(&rows)),
-            LAYERS: rows.iter().map(row).collect::<Vec<_>>(),
-        })
+        page_fields(
+            &rows(doc),
+            doc.board.design_settings.stackup.has_dielectric_constraints,
+        )
     }
 
     /// `transferDataFromUIToStackup`, then `TransferDataFromWindow`.
@@ -438,7 +504,6 @@ pub(super) fn store_unedited(doc: &Document, after: &mut lf_board::BoardSetup) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lf_board::layer::PcbLayerId;
 
     #[test]
     fn a_dielectric_s_name_is_its_number() {

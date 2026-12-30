@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/dialogs/dialog_board_setup.cpp (DIALOG_BOARD_SETUP: a page is made when it is first shown), common/widgets/paged_dialog.cpp (PAGED_DIALOG: the page it opens on, and a page that fails its check is shown), pcbnew/board_stackup_manager/panel_board_stackup.cpp (onCopperLayersSelCount; TransferDataFromWindow: the layers panel follows the count), pcbnew/dialogs/panel_setup_layers.cpp (PANEL_SETUP_LAYERS::SyncCopperLayers; TransferDataFromWindow: the questions before layers with items go) @ 97647cd
-// Deliberate differences: OK sends what changed as one `batch` of `set_board_setup`, with only the fields, rows and cells that changed, so it is one undo step and a stored value no one touched isn't checked. The checks run at OK and one page's refusal is shown at a time. It is conditional on the revision the dialog opened at; refused because the board changed elsewhere, the next OK goes on the newer revision if the pages it changes are as they were read. A new copper count changes the stackup when OK is pressed, so its rows aren't edited in the same opening. Layers that hold items are asked about once, and the items' removal can be undone.
+// Deliberate differences: OK sends what changed as one `batch` of `set_board_setup`, with only the fields, rows and cells that changed, so it is one undo step and a stored value no one touched isn't checked. The checks run at OK and one page's refusal is shown at a time. It is conditional on the revision the dialog opened at; refused because the board changed elsewhere, the next OK goes on the newer revision if the pages it changes are as they were read. A new copper count's rows are worked out here as the server will work them out from the board's stackup, with the dialog's own thickness spread over the dielectric layers. Layers that hold items are asked about once, and the items' removal can be undone.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the Board Setup dialog holds: the pages read so far, what changed on them, and OK.
 import { get, writable, type Writable } from 'svelte/store';
@@ -8,11 +8,15 @@ import type { FoundItem } from '../../lib/api';
 import { rebaseDialog } from '../../lib/dialogs';
 import type { BoardStore, EditStart, Fields } from '../../lib/stores';
 import { CommandError } from '../../lib/ws';
+import { PANELS } from './registry';
 
 export type PageFields = Record<string, any>;
 
 export interface PageState {
   /** The page as it was read. */
+  read: PageFields;
+  /** What the fields are compared with: the page as read, or as the server will have it once
+   * the changes before it in the batch are made. */
   original: PageFields;
   fields: PageFields;
   /** Why a box's text can't be sent, by box. */
@@ -38,16 +42,12 @@ export interface PageCommand {
   fields: PageFields;
 }
 
-/** The order the pages are set in. The stackup goes before the layers, so that a new copper
- * count spreads the board's thickness as the rows edited before it left it. */
-const ORDER = ['physical_stackup', 'board_editor_layers', 'board_finish', 'drill_chart', 'solder_mask_paste'];
-
 /** The pages a page's panel reads. */
-const READS: Partial<Record<string, string[]>> = {
-  physical_stackup: ['board_editor_layers', 'physical_stackup'],
-};
+export const readsOf = (page: string): string[] => PANELS[page]?.reads ?? [page];
 
-export const COPPER_CHOICES = Array.from({ length: 16 }, (_, i) => 2 * (i + 1));
+/** The layers a layers page leaves on the board. */
+const enabledLayers = (fields: PageFields) =>
+  (fields.layers as Row[]).filter((r) => r.enabled).map((r) => r.layer);
 
 type Row = Record<string, unknown> & { layer: string };
 
@@ -79,7 +79,7 @@ export function changedFields(original: PageFields, fields: PageFields): PageFie
     }
     const rows: Row[] = [];
     for (const row of value) {
-      const was = (before as Row[]).find((r) => r.layer === row.layer) ?? freshRow(row);
+      const was = ((before as Row[] | undefined) ?? []).find((r) => r.layer === row.layer) ?? freshRow(row);
       const cells = Object.entries(row).filter(([cell, v]) => cell !== 'layer' && !same(was[cell], v));
       if (cells.length > 0) rows.push({ layer: row.layer, ...Object.fromEntries(cells) });
     }
@@ -129,6 +129,9 @@ export class BoardSetupSession {
   private edit: EditStart;
   private reading = new Map<string, Promise<void>>();
   private closed = false;
+  /** Every stackup row shown so far, by layer, so that a layer that comes back has what was
+   * typed for it, as KiCad's hidden rows keep theirs. */
+  private stackupRows = new Map<string, Row>();
   /** OK was answered with a question, and the answer was to go on. */
   private confirmed = false;
 
@@ -154,7 +157,7 @@ export class BoardSetupSession {
 
   /** Reads what a page's panel shows, the first time it is wanted. */
   async load(page: string): Promise<void> {
-    await Promise.all((READS[page] ?? [page]).map((name) => this.read(name)));
+    await Promise.all(readsOf(page).map((name) => this.read(name)));
   }
 
   private read(page: string): Promise<void> {
@@ -164,7 +167,10 @@ export class BoardSetupSession {
         (fields) => {
           this.state.update((s) => ({
             ...s,
-            pages: { ...s.pages, [page]: { original: fields, fields, problems: {} } },
+            pages: {
+              ...s.pages,
+              [page]: { read: fields, original: fields, fields, problems: {} },
+            },
           }));
         },
         (error) => {
@@ -192,7 +198,53 @@ export class BoardSetupSession {
 
   change(page: string, fields: PageFields): void {
     this.confirmed = false;
+    const before = get(this.state).pages[page];
     this.updatePage(page, (p) => ({ ...p, fields }));
+    if (page === 'board_editor_layers' && before) this.followLayers(before.fields, fields);
+  }
+
+  /** The stackup after a change to the layers. A new copper count spreads the board's
+   * thickness over the dielectric layers again, from what the rows hold, at once
+   * (`onCopperLayersSelCount`). The rows are compared with what the server will make of the
+   * board's own stackup, so OK sends what differs from that. */
+  private followLayers(before: PageFields, after: PageFields): void {
+    const { board_editor_layers: layers, physical_stackup: stackup } = get(this.state).pages;
+    if (!layers || !stackup) return;
+    const old = enabledLayers(before);
+    const next = enabledLayers(after);
+    const respread = before.copper_layers !== after.copper_layers;
+    const asRead = after.copper_layers === layers.original.copper_layers;
+    if (same(old, next) || (!respread && asRead)) return;
+    for (const row of stackup.fields.layers as Row[]) this.stackupRows.set(row.layer, row);
+    const baseline = asRead
+      ? stackup.read
+      : this.store.viewer.stackup_for_layers(
+          JSON.stringify(enabledLayers(layers.original)),
+          JSON.stringify(next),
+          '[]',
+        );
+    const spread = respread
+      ? this.store.viewer.stackup_for_layers(
+          JSON.stringify(old),
+          JSON.stringify(next),
+          JSON.stringify([...this.stackupRows.values()]),
+        )
+      : baseline;
+    const rows = (spread.layers as Row[]).map((row) => {
+      const mine = this.stackupRows.get(row.layer);
+      if (!mine) return row;
+      // The spread sets the dielectric layers' thickness and nothing else.
+      return respread && row.layer.startsWith('Dielectric')
+        ? { ...mine, thickness: row.thickness }
+        : mine;
+    });
+    const original = { ...baseline, impedance_controlled: stackup.read.impedance_controlled };
+    const { impedance_controlled } = stackup.fields;
+    this.updatePage('physical_stackup', (p) => ({
+      ...p,
+      original,
+      fields: { ...original, impedance_controlled, layers: rows },
+    }));
   }
 
   /** A box of a page holds text it can't send, or `null` once it can. */
@@ -212,13 +264,23 @@ export class BoardSetupSession {
 
   commands(): PageCommand[] {
     const { pages } = get(this.state);
-    const rank = (page: string) => (ORDER.indexOf(page) + 1 || ORDER.length + 1);
-    return Object.keys(pages)
-      .sort((a, b) => rank(a) - rank(b))
-      .flatMap((page) => {
-        const fields = changedFields(pages[page]!.original, pages[page]!.fields);
-        return fields ? [{ command: 'set_board_setup' as const, page, fields }] : [];
-      });
+    const layers = pages.board_editor_layers;
+    const on = layers ? new Set(enabledLayers(layers.fields)) : null;
+    // The registry's order is KiCad's, the order its dialog stores the pages in.
+    return Object.keys(PANELS).flatMap((page) => {
+      const state = pages[page];
+      if (!state) return [];
+      let { fields } = state;
+      // The layers are set first: a row of one that goes is no longer on the page.
+      if (page === 'physical_stackup' && on) {
+        const rows = (fields.layers as Row[]).filter(
+          (r) => r.layer.startsWith('Dielectric') || on.has(r.layer),
+        );
+        fields = { ...fields, layers: rows };
+      }
+      const changed = changedFields(state.original, fields);
+      return changed ? [{ command: 'set_board_setup' as const, page, fields: changed }] : [];
+    });
   }
 
   /** The answer to the question OK asked. */
@@ -296,7 +358,7 @@ export class BoardSetupSession {
     try {
       for (const { page } of commands) {
         const now = await this.fetch(page);
-        unchanged &&= same(now, get(this.state).pages[page]?.original);
+        unchanged &&= same(now, get(this.state).pages[page]?.read);
       }
     } catch {
       unchanged = false;

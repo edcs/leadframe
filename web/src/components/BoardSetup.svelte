@@ -6,13 +6,9 @@
 
   import type { BoardStore } from '../lib/stores';
   import Dialog from './Dialog.svelte';
-  import BoardEditorLayers from './setup/BoardEditorLayers.svelte';
-  import BoardFinish from './setup/BoardFinish.svelte';
-  import DrillChart from './setup/DrillChart.svelte';
-  import { flatPages, pageTitle } from './setup/pages';
-  import PhysicalStackup from './setup/PhysicalStackup.svelte';
-  import { BoardSetupSession } from './setup/setup';
-  import SolderMaskPaste from './setup/SolderMaskPaste.svelte';
+  import { firstOffered, flatPages, pageTitle } from './setup/pages';
+  import { PANELS } from './setup/registry';
+  import { BoardSetupSession, readsOf } from './setup/setup';
 
   let { store }: { store: BoardStore } = $props();
 
@@ -24,15 +20,13 @@
 
   const dialog = $derived(store.dialog);
   const pages = flatPages();
-  const layers = $derived($setup.pages.board_editor_layers);
-  /** A page whose panel reads another waits for both. */
-  const shownLoaded = $derived(
-    $setup.pages[$setup.page] !== undefined &&
-      ($setup.page !== 'physical_stackup' || layers !== undefined),
-  );
-  const change = (page: string) => (fields: Record<string, unknown>) => session.change(page, fields);
-  const problem = (page: string) => (box: string, message: string | null) =>
-    session.problem(page, box, message);
+  const ready = (page: string) => readsOf(page).every((p) => $setup.pages[p] !== undefined);
+  const propsOf = (page: string) => ({
+    fields: $setup.pages[page]!.fields,
+    onchange: (fields: Record<string, unknown>) => session.change(page, fields),
+    onproblem: (box: string, message: string | null) => session.problem(page, box, message),
+    ...PANELS[page].props?.($setup, session),
+  });
 </script>
 
 <Dialog
@@ -46,18 +40,20 @@
   <div class="setup">
     <nav aria-label="Pages">
       {#each pages as { node, depth } (node.title)}
-        {#if node.page === undefined}
+        {@const opens = node.page ?? firstOffered(node)}
+        {#if opens === undefined}
           <p class="heading" style:--depth={depth}>{node.title}</p>
         {:else}
           <button
             type="button"
+            class:heading={node.page === undefined}
             style:--depth={depth}
-            disabled={node.waitsFor !== undefined}
+            disabled={node.note !== undefined}
             aria-current={$setup.page === node.page ? 'page' : undefined}
-            onclick={() => void session.show(node.page!)}
+            onclick={() => void session.show(opens)}
           >
             {node.title}
-            {#if node.waitsFor}<small>waits for {node.waitsFor}</small>{/if}
+            {#if node.note}<small>{node.note}</small>{/if}
           </button>
         {/if}
       {/each}
@@ -76,48 +72,15 @@
           <button type="button" onclick={() => void session.answer(false)}>Go Back</button>
         </div>
       {/if}
-      {#if !shownLoaded}<p>Reading the page…</p>{/if}
+      {#if !ready($setup.page)}<p>Reading the page…</p>{/if}
       <!-- A page once shown stays, with what was typed in it. -->
-      {#if layers}
-        <div hidden={$setup.page !== 'board_editor_layers'}>
-          <BoardEditorLayers fields={layers.fields} onchange={change('board_editor_layers')} />
-        </div>
-      {/if}
-      {#if $setup.pages.physical_stackup && layers}
-        <div hidden={$setup.page !== 'physical_stackup'}>
-          <PhysicalStackup
-            fields={$setup.pages.physical_stackup.fields}
-            onchange={change('physical_stackup')}
-            onproblem={problem('physical_stackup')}
-            layers={layers.fields}
-            copperRead={layers.original.copper_layers}
-            oncopper={(n) => session.setCopperCount(n)}
-          />
-        </div>
-      {/if}
-      {#if $setup.pages.board_finish}
-        <div hidden={$setup.page !== 'board_finish'}>
-          <BoardFinish fields={$setup.pages.board_finish.fields} onchange={change('board_finish')} />
-        </div>
-      {/if}
-      {#if $setup.pages.drill_chart}
-        <div hidden={$setup.page !== 'drill_chart'}>
-          <DrillChart
-            fields={$setup.pages.drill_chart.fields}
-            onchange={change('drill_chart')}
-            onproblem={problem('drill_chart')}
-          />
-        </div>
-      {/if}
-      {#if $setup.pages.solder_mask_paste}
-        <div hidden={$setup.page !== 'solder_mask_paste'}>
-          <SolderMaskPaste
-            fields={$setup.pages.solder_mask_paste.fields}
-            onchange={change('solder_mask_paste')}
-            onproblem={problem('solder_mask_paste')}
-          />
-        </div>
-      {/if}
+      {#each Object.entries(PANELS) as [page, panel] (page)}
+        {#if ready(page)}
+          <div hidden={$setup.page !== page}>
+            <panel.component {...propsOf(page)} />
+          </div>
+        {/if}
+      {/each}
     </section>
   </div>
 </Dialog>
@@ -149,7 +112,8 @@
     padding-left: calc(var(--sp-3) + var(--depth) * var(--sp-5));
     text-align: left;
   }
-  nav .heading {
+  nav .heading,
+  nav button.heading {
     font-weight: 600;
   }
   nav button {

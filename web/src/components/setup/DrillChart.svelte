@@ -120,19 +120,20 @@
       Keep existing symbol assignments when holes change
     </label>
   </div>
-  <h3 title="Tolerance quoted for the drilled diameter. A class with both fields empty is reported as unspecified.">
-    Hole diameter tolerances
+  <h3 title="Tolerance quoted for the drilled diameter on the drill chart and in the IPC-2581 and ODB++ exports. A class with both fields empty is reported as unspecified.">
+    Hole diameter tolerance:
   </h3>
   <table>
     <thead><tr><th></th><th>Plus</th><th>Minus</th></tr></thead>
     <tbody>
-      {#each [['plated_holes', 'Plated holes'], ['non_plated_holes', 'Non-plated holes']] as [name, label] (name)}
+      {#each [['plated_holes', 'Plated holes', 'Tolerance for plated holes and vias.'], ['non_plated_holes', 'Non-plated holes', 'Tolerance for non-plated holes.']] as [name, label, tip] (name)}
         <tr>
-          <td>{label}</td>
+          <td title={tip}>{label}</td>
           {#each ['plus', 'minus'] as const as side (side)}
             <td>
               <Value
                 aria-label="{label} {side}"
+                title="Allowed {side === 'plus' ? 'growth' : 'shrink'} of the drilled diameter"
                 nullable
                 size={7}
                 value={tolerances[name][side]}
@@ -148,7 +149,7 @@
   <p>
     <button
       type="button"
-      title="Fill both rows with IPC-6012 Class 2, 0.076 mm for plated and 0.05 mm for non-plated holes."
+      title="Fill both rows with IPC-6012 Class 2, 0.076 mm for plated and 0.05 mm for non-plated holes. Nothing is saved until the page is accepted."
       onclick={ipc6012}
     >
       Apply IPC-6012 Class 2

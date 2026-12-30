@@ -40,6 +40,25 @@
     'Dwgs.User': 'Auxiliary',
   };
 
+  /** Each technical layer's own tooltip; the ones KiCad gives none have none. */
+  const TIPS: Record<string, string> = {
+    'F.Fab': 'If you want a fabrication layer for the front side of the board',
+    'F.Adhes': 'If you want an adhesive template for the front side of the board',
+    'F.Paste': 'If you want a solder paste layer for front side of the board',
+    'F.SilkS': 'If you want a silk screen layer for the front side of the board',
+    'F.Mask': 'If you want a solder mask layer for the front of the board',
+    'B.Mask': 'If you want a solder mask layer for the back side of the board',
+    'B.SilkS': 'If you want a silk screen layer for the back side of the board',
+    'B.Paste': 'If you want a solder paste layer for the back side of the board',
+    'B.Adhes': 'If you want an adhesive layer for the back side of the board',
+    'B.Fab': 'If you want a fabrication layer for the back side of the board',
+    'Cmts.User': 'If you want a separate layer for comments or notes',
+    'Dwgs.User': 'If you want a layer for documentation drawings',
+  };
+  const COPPER_TIP =
+    "Copper layer type for Freerouter and other external routers.\nPower plane layers are removed from Freerouter's layer menus.";
+  const USER_TIP = 'Auxiliary layers do not flip with board side, while back and front layers do.';
+
   const isCopper = (layer: string) => layer.endsWith('.Cu');
   const userNumber = (layer: string) => Number(/^User\.(\d+)$/.exec(layer)?.[1] ?? 0);
   const free = $derived(
@@ -93,7 +112,7 @@
                 ? 'Use the Physical Stackup page to change the number of copper layers.'
                 : REQUIRED.includes(row.layer)
                   ? 'This layer is required and cannot be disabled'
-                  : row.layer}
+                  : TIPS[row.layer]}
               disabled={locked}
               checked={locked || row.enabled}
               onchange={(e) => enable(row.layer, e.currentTarget.checked)}
@@ -102,6 +121,7 @@
           <td>
             <input
               aria-label="{row.layer} name"
+              title="Layer Name"
               value={row.name}
               oninput={(e) => set(row.layer, { name: e.currentTarget.value })}
             />
@@ -110,6 +130,7 @@
             {#if row.type !== undefined}
               <select
                 aria-label="{row.layer} type"
+                title={isCopper(row.layer) ? COPPER_TIP : USER_TIP}
                 value={row.type}
                 onchange={(e) => set(row.layer, { type: e.currentTarget.value })}
               >

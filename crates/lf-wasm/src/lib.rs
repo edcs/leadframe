@@ -507,6 +507,20 @@ impl Viewer {
             .and_then(|v| to_js(&v))
     }
 
+    /// Board Setup's Physical Stackup fields as they are once the board's layers go from
+    /// `old_json` to `new_json` (JSON arrays of layer names), spreading the thickness of the
+    /// dialog's `rows_json` again. Throws for JSON that can't be read.
+    pub fn stackup_for_layers(
+        &self,
+        old_json: &str,
+        new_json: &str,
+        rows_json: &str,
+    ) -> Result<JsValue, JsValue> {
+        inspect::stackup_for_layers(&self.replica, old_json, new_json, rows_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
     /// KiCad's Select Connection (`U`) with nothing connected selected: `{items, length_mm}`,
     /// the first copper item under a canvas pixel, zones aside, and what the press adds to it,
     /// that item first. No items when there is none.

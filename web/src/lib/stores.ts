@@ -131,6 +131,13 @@ export interface ViewerLike {
   /** A pad's copper shapes as a `PadStack` (JSON) would give them, for the pad dialog's
    * preview. Throws for a padstack `set_padstack` can't read. */
   preview_pad(id: string, stackJson: string): PadPreviewShapes;
+  /** Board Setup's Physical Stackup fields once the board's layers go from `oldJson` to
+   * `newJson` (layer names), with the thickness of the dialog's `rowsJson` spread again. */
+  stackup_for_layers(
+    oldJson: string,
+    newJson: string,
+    rowsJson: string,
+  ): Record<string, any>;
   set_selection(idsJson: string): void;
   /** KiCad's Select Connection on the selected items (a JSON array of IDs): the items selected
    * after the press, those given first, and their tracks' length. No items when none of them is

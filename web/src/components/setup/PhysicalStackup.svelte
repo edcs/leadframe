@@ -1,10 +1,12 @@
 <!-- Ported from KiCad: pcbnew/board_stackup_manager/panel_board_stackup.cpp (PANEL_SETUP_BOARD_STACKUP::showOnlyActiveLayers, lazyBuildRowUI, synchronizeWithBoard, computeBoardThickness, onAddDielectricLayer, onRemoveDielectricLayer, normaliseFrequency), pcbnew/board_stackup_manager/panel_board_stackup_base.cpp (the layout and labels) @ 97647cd -->
-<!-- Deliberate differences: a new copper count changes the stackup when OK is pressed, so the grid is off until Board Setup is opened again. There is no list of known materials ("..."), no Adjust Dielectric Thickness and no Export to Clipboard. A colour of one's own is typed as hex, with no colour picker. Add and Remove Dielectric Layer are lists, not second dialogs. -->
+<!-- Deliberate differences: There is no list of known materials ("..."), no Adjust Dielectric Thickness and no Export to Clipboard. A colour of one's own is typed as hex, with no colour picker. Add and Remove Dielectric Layer are lists, not second dialogs. A colour swatch shows a solid colour, without the alpha, and the colour list has names only, no swatches; the Id column the file format's panel declares is left out, and Lock is a word where KiCad has an icon. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { formatNumber } from '../../lib/units';
+  import { COPPER_CHOICES } from './pages';
   import StackupCells from './StackupCells.svelte';
-  import { COPPER_CHOICES, type PageFields } from './setup';
+  import { swatch } from './swatch';
+  import type { PageFields } from './setup';
   import './setup.css';
 
   let {
@@ -12,7 +14,6 @@
     onchange,
     onproblem,
     layers,
-    copperRead,
     oncopper,
   }: {
     fields: PageFields;
@@ -20,8 +21,6 @@
     onproblem: (box: string, message: string | null) => void;
     /** The layers page, whose copper count and enabled layers the grid follows. */
     layers: PageFields;
-    /** The copper count the board has, which the grid's rows are for. */
-    copperRead: number;
     oncopper: (count: number) => void;
   } = $props();
 
@@ -34,7 +33,6 @@
   const shown = $derived(
     rows.filter((r) => r.layer.startsWith('Dielectric') || enabled.get(r.layer)?.enabled !== false),
   );
-  const stale = $derived(layers.copper_layers !== copperRead);
   const thickness = $derived(
     shown
       .flatMap((r) => [r, ...(r.sublayers ?? [])])
@@ -92,7 +90,7 @@
 
 <div class="panel">
   <div class="bar">
-    <label>
+    <label title="Select the number of copper layers in the stackup">
       Copper layers:
       <select
         value={String(layers.copper_layers)}
@@ -101,7 +99,9 @@
         {#each COPPER_CHOICES as n (n)}<option value={String(n)}>{n}</option>{/each}
       </select>
     </label>
-    <label>
+    <label
+      title="If Impedance Controlled option is set,&#10;Loss tangent and EpsilonR will be added to constraints."
+    >
       <input
         type="checkbox"
         checked={fields.impedance_controlled}
@@ -109,29 +109,23 @@
       />
       Impedance controlled
     </label>
-    <select aria-label="Add Dielectric Layer" disabled={stale} onchange={(e) => add(e.currentTarget)}>
+    <select aria-label="Add Dielectric Layer" onchange={(e) => add(e.currentTarget)}>
       <option value="">Add Dielectric Layer...</option>
       {#each dielectrics as row (row.layer)}<option value={row.layer}>{row.layer}</option>{/each}
     </select>
     <select
       aria-label="Remove Dielectric Layer"
-      disabled={stale || removable.length === 0}
+      disabled={removable.length === 0}
       onchange={(e) => remove(e.currentTarget)}
     >
       <option value="">Remove Dielectric Layer...</option>
       {#each removable as r (r.value)}<option value={r.value}>{r.label}</option>{/each}
     </select>
   </div>
-  {#if stale}
-    <p class="note" role="status">
-      The stackup for {layers.copper_layers} copper layers is made when you press OK. Open Board
-      Setup again to edit its rows.
-    </p>
-  {/if}
-  <fieldset disabled={stale}>
     <table aria-label="Stackup">
       <thead>
         <tr>
+          <th aria-label="Colour swatch"></th>
           <th>Layer</th><th>Type</th><th>Material</th><th>Thickness</th><th title="Locked">Lock</th>
           <th>Color</th><th>Epsilon R</th><th>Loss Tan</th><th>Spec Freq</th><th>Dielectric Model</th>
         </tr>
@@ -139,6 +133,7 @@
       <tbody>
         {#each shown as row (row.layer)}
           <tr data-layer={row.layer}>
+            <td><span class="swatch" style:background={swatch(row)}></span></td>
             <td>
               {row.layer.startsWith('Dielectric') ? row.layer : name(row)}
               {#if row.sublayers?.length}(1/{row.sublayers.length + 1}){/if}
@@ -167,6 +162,7 @@
           </tr>
           {#each row.sublayers ?? [] as sub, i (i)}
             <tr data-layer="{row.layer}/{i + 1}">
+              <td><span class="swatch" style:background={swatch({ ...sub, layer: row.layer })}></span></td>
               <td>{row.layer} ({i + 2}/{row.sublayers!.length + 1})</td>
               <td></td>
               <StackupCells
@@ -181,6 +177,13 @@
         {/each}
       </tbody>
     </table>
-  </fieldset>
   <p>Board thickness from stackup: <output>{formatNumber(thickness, 'length')} mm</output></p>
 </div>
+
+<style>
+  .swatch {
+    display: block;
+    width: 1.5em;
+    height: 0.75em;
+  }
+</style>

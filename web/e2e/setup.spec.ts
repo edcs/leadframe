@@ -37,10 +37,17 @@ test('changing_the_copper_count_to_four_adds_layers_and_one_undo_takes_them_back
   const copper = async () =>
     (await agent.call('board_summary', { board: BOARD })).copper_layers as number;
   expect(await copper()).toBe(2);
+  const stackup = async () =>
+    (await agent.call('board_setup', { action: 'get_board_setup', board: BOARD, page: 'physical_stackup' }))
+      .fields;
+  const before = await stackup();
   const dialog = await openSetup(page, 'Physical Stackup');
   await dialog.getByLabel('Copper layers:').selectOption('4');
-  await expect(dialog.getByText('The stackup for 4 copper layers')).toBeVisible();
-  // The layers page follows the count before OK.
+  // The new layers are there to edit before OK.
+  await expect(dialog.getByLabel('Dielectric 3 thickness')).toBeVisible();
+  await expect(dialog.getByText('Board thickness from stackup: 1.6 mm')).toBeVisible();
+  await dialog.getByLabel('In1.Cu thickness').fill('0.018');
+  const spread = Number(await dialog.getByLabel('Dielectric 2 thickness').inputValue());
   await dialog.getByRole('button', { name: 'Board Editor Layers' }).click();
   await expect(dialog.getByLabel('In2.Cu name')).toHaveValue('In2.Cu');
   await dialog.getByRole('button', { name: 'OK' }).click();
@@ -49,10 +56,15 @@ test('changing_the_copper_count_to_four_adds_layers_and_one_undo_takes_them_back
   expect(await copper()).toBe(4);
   const layers = page.getByRole('region', { name: 'Layers' });
   await expect(layers.getByText('In2.Cu', { exact: true })).toBeVisible();
+  const row = async (layer: string) =>
+    (await stackup()).layers.find((r: { layer: string }) => r.layer === layer);
+  expect((await row('In1.Cu')).thickness).toBe(0.018);
+  expect((await row('Dielectric 2')).thickness).toBe(spread);
 
   await page.keyboard.press('Control+Z');
   await expect(revText(page)).toHaveText('rev 2');
   expect(await copper()).toBe(2);
+  expect(await stackup()).toEqual(before);
   await expect(layers.getByText('In2.Cu', { exact: true })).toHaveCount(0);
 });
 

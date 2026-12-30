@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use lf_api::describe::Target;
 use lf_api::result::FootprintModel;
 use lf_api::result::PadStack;
+use lf_api::setup::physical_stackup::rows_for_layers;
 use lf_board::{Board, BoardItem, Flash, ItemId, Kiid, LayerSet, PcbLayerId, effective_shape};
 use lf_geom::{EdaAngle, Vector2I};
 use lf_inspect::{
@@ -848,6 +849,25 @@ pub fn select_connection(replica: &Replica, px: f64, py: f64) -> Result<Value, S
         .collect();
     let got = lf_connectivity::select_connection(board, replica.connectivity(), &under);
     Ok(connection(replica, &got))
+}
+
+/// Physical Stackup's rows for a new set of the board's layers, as
+/// [`lf_api::setup::physical_stackup::rows_for_layers`] works them out: `old` and `new` are
+/// JSON arrays of layer names, `rows` of the dialog's rows.
+pub fn stackup_for_layers(
+    replica: &Replica,
+    old: &str,
+    new: &str,
+    rows: &str,
+) -> Result<Value, String> {
+    let names = |text: &str| -> Result<Vec<String>, String> {
+        serde_json::from_str(text).map_err(|e| format!("layers: {e}"))
+    };
+    let (old, new) = (names(old)?, names(new)?);
+    let rows: Vec<Value> = serde_json::from_str(rows).map_err(|e| format!("rows: {e}"))?;
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    let new: Vec<&str> = new.iter().map(String::as_str).collect();
+    Ok(rows_for_layers(replica.board(), &old, &new, &rows))
 }
 
 /// What giving the tracks and vias of `ids` the net `net` would touch, as the track and via

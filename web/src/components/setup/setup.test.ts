@@ -5,7 +5,8 @@ import { get } from 'svelte/store';
 import { BoardStore } from '../../lib/stores';
 import { FakeLink, FakeViewer, MemoryStorage } from '../../lib/testing';
 import { CommandError } from '../../lib/ws';
-import { flatPages } from './pages';
+import { firstOffered, flatPages } from './pages';
+import { PANELS } from './registry';
 import { BoardSetupSession, changedFields, pageMessage, withCopperCount } from './setup';
 
 const PAGES: Record<string, Record<string, unknown>> = {
@@ -27,6 +28,7 @@ const PAGES: Record<string, Record<string, unknown>> = {
   solder_mask_paste: { solder_mask_expansion: 0, solder_paste_clearance: 0 },
 };
 
+let viewer: FakeViewer;
 let link: FakeLink;
 let store: BoardStore;
 let session: BoardSetupSession;
@@ -46,7 +48,8 @@ beforeEach(() => {
     if (envelope.command === 'find_items') return { items: found };
     return batch();
   };
-  store = new BoardStore({ viewer: new FakeViewer(), link, storage: new MemoryStorage() });
+  viewer = new FakeViewer();
+  store = new BoardStore({ viewer, link, storage: new MemoryStorage() });
   store.handleFrame({ type: 'snapshot', board: 'b', revision: 2, text: '', text_variables: {} });
   store.openDialog('boardSetup');
   session = new BoardSetupSession(store);
@@ -175,24 +178,86 @@ describe('Board Setup', () => {
     ).toBe('In1.Cu: Layer names cannot be blank.');
   });
 
+  it('a_new_copper_count_rebuilds_the_stackup_and_sets_the_layers_first', async () => {
+    const copper = (layer: string, thickness = 0.035) => ({ layer, type: 'Copper', thickness });
+    const core = (n: number, thickness: number) => ({
+      layer: `Dielectric ${n}`,
+      type: 'Core',
+      thickness,
+      sublayers: [],
+    });
+    // Four copper layers, the core's thickness following F.Cu's.
+    viewer.stackupFor = (_old, next, rows) => {
+      const top = rows.find((r) => r.layer === 'F.Cu')?.thickness ?? 0.035;
+      return {
+        impedance_controlled: false,
+        board_thickness: 1.6,
+        layers: next.includes('In1.Cu')
+          ? [copper('F.Cu'), core(1, 0.1), copper('In1.Cu'), core(2, 1.3 - top), copper('B.Cu')]
+          : [copper('F.Cu'), core(1, 1.51), copper('B.Cu')],
+      };
+    };
+    await session.show('physical_stackup');
+    const read = fields('physical_stackup');
+    session.change('physical_stackup', {
+      ...read,
+      layers: [{ ...read.layers[0], material: 'FR408HR' }],
+    });
+    session.setCopperCount(4);
+    const rows = () => fields('physical_stackup').layers as any[];
+    expect(rows().map((r) => r.layer)).toEqual([
+      'F.Cu',
+      'Dielectric 1',
+      'In1.Cu',
+      'Dielectric 2',
+      'B.Cu',
+    ]);
+    // What was typed for a row that stays is kept, and its thickness spread again.
+    expect(rows()[1]).toMatchObject({ material: 'FR408HR', thickness: 0.1 });
+    session.change('physical_stackup', {
+      ...fields('physical_stackup'),
+      layers: rows().map((r) => (r.layer === 'In1.Cu' ? { ...r, thickness: 0.018 } : r)),
+    });
+    await session.ok();
+    expect(batches()[0].commands).toEqual([
+      { command: 'set_board_setup', page: 'board_editor_layers', fields: { copper_layers: 4 } },
+      {
+        command: 'set_board_setup',
+        page: 'physical_stackup',
+        fields: {
+          layers: [
+            { layer: 'Dielectric 1', material: 'FR408HR' },
+            { layer: 'In1.Cu', thickness: 0.018 },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('a_grid_the_page_did_not_have_is_sent_whole', () => {
+    expect(changedFields({}, { layers: [{ layer: 'F.Cu', name: 'top' }] })).toEqual({
+      layers: [{ layer: 'F.Cu', name: 'top' }],
+    });
+  });
+
   it('the_pages_left_out_show_what_they_wait_for', () => {
     const pages = flatPages().filter(({ node }) => node.page !== undefined);
-    const waiting = Object.fromEntries(
-      pages.filter(({ node }) => node.waitsFor).map(({ node }) => [node.page, node.waitsFor]),
+    const noted = Object.fromEntries(
+      pages.filter(({ node }) => node.note).map(({ node }) => [node.page, node.note]),
     );
-    expect(waiting).toMatchObject({
-      constraints: 'design rule checks',
-      custom_rules: 'design rule checks',
-      zones: 'zones and teardrops',
-      tuning_profiles: 'routing',
-      embedded_files: 'the browser',
+    expect(noted).toMatchObject({
+      constraints: 'waits for design rule checks',
+      zones: 'waits for zones and teardrops',
+      tuning_profiles: 'waits for routing',
+      defaults: 'not in this dialog yet',
+      embedded_files: 'waits for embedded file editing',
     });
-    expect(pages.filter(({ node }) => !node.waitsFor).map(({ node }) => node.page)).toEqual([
-      'board_editor_layers',
-      'physical_stackup',
-      'board_finish',
-      'drill_chart',
-      'solder_mask_paste',
-    ]);
+    const offered = pages.filter(({ node }) => !node.note).map(({ node }) => node.page);
+    expect(offered).toEqual(Object.keys(PANELS));
+  });
+
+  it('a_family_opens_the_first_page_under_it', () => {
+    const family = flatPages().find(({ node }) => node.title === 'Mask and Paste')!.node;
+    expect(firstOffered(family)).toBe('solder_mask_paste');
   });
 });

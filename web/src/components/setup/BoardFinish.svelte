@@ -50,7 +50,7 @@
 
   const SIDED = [
     { label: 'Plug vias:', name: 'plug_vias', title: 'Plugged: the hole is partly filled from this side.' },
-    { label: 'Tent vias:', name: 'tent_vias', title: 'Tented: vias are covered with solder mask.' },
+    { label: 'Tent vias:', name: 'tent_vias', title: "Tented: vias are covered with solder mask.\nNot tented: vias are not covered with solder mask." },
     { label: 'Cover vias:', name: 'cover_vias', title: 'Covered: a second coat is applied over the via on this side.' },
   ];
 </script>

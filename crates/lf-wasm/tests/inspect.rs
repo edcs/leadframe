@@ -325,3 +325,40 @@ fn the_replica_describes_an_item_as_the_command_does() {
     }
     assert!(inspect::describe_properties(&replica, "no such item", "").is_err());
 }
+
+#[test]
+fn the_stackup_for_a_new_copper_count_keeps_the_board_s_thickness() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/edits/setup-stackup/before.kicad_pcb"
+    );
+    let mut replica = Replica::new((800.0, 600.0));
+    replica
+        .load_snapshot(&std::fs::read_to_string(path).unwrap(), 3, "{}", "{}", "")
+        .unwrap();
+    let names = |count: usize| {
+        let inner: Vec<String> = (1..count - 1).map(|n| format!("In{n}.Cu")).collect();
+        let mut names = vec!["F.Mask".to_string(), "F.Cu".to_string()];
+        names.extend(inner);
+        names.extend(["B.Cu".to_string(), "B.Mask".to_string()]);
+        serde_json::to_string(&names).unwrap()
+    };
+    let at = |old: usize, new: usize, rows: &str| {
+        inspect::stackup_for_layers(&replica, &names(old), &names(new), rows).unwrap()
+    };
+    let cell = |page: &Value, layer: &str, cell: &str| {
+        let rows = page["layers"].as_array().unwrap();
+        rows.iter().find(|r| r["layer"] == layer).unwrap()[cell].clone()
+    };
+    let mm = |page: &Value| page["board_thickness"].as_f64().unwrap();
+
+    let four = at(4, 4, "[]");
+    let six = at(4, 6, "[]");
+    assert_eq!(cell(&six, "In4.Cu", "thickness"), 0.035);
+    assert!((mm(&six) - mm(&four)).abs() < 1e-5);
+
+    // A thickness the dialog holds is what gets spread.
+    let thicker = r#"[{"layer": "F.Cu", "thickness": 0.135}]"#;
+    let edited = at(4, 6, thicker);
+    assert!((mm(&edited) - mm(&four) - 0.1).abs() < 1e-5);
+}

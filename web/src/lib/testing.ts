@@ -110,6 +110,18 @@ export class FakeViewer {
     this.netChanges.push({ ids: JSON.parse(ids) as string[], net });
     return this.netChange;
   }
+  /** What `stackup_for_layers` answers, and each call it got. */
+  stackupFor: (old: string[], next: string[], rows: any[]) => Record<string, any> = () => ({
+    impedance_controlled: false,
+    board_thickness: 0,
+    layers: [],
+  });
+  stackupCalls: { old: string[]; next: string[]; rows: any[] }[] = [];
+  stackup_for_layers(oldJson: string, newJson: string, rowsJson: string) {
+    const call = { old: JSON.parse(oldJson), next: JSON.parse(newJson), rows: JSON.parse(rowsJson) };
+    this.stackupCalls.push(call);
+    return this.stackupFor(call.old, call.next, call.rows);
+  }
   /** A dialog's preview: no shapes. */
   preview_pad(_id: string, _stack: string): PadPreviewShapes {
     return { position: { x: 0, y: 0 }, layers: [] };
