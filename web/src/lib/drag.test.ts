@@ -991,7 +991,7 @@ describe('pasting', () => {
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     await vi.advanceTimersByTimeAsync(SHOW_LIMIT_MS);
     expect(get(store.selection)).toEqual([]);
-    expect(get(store.notice)?.text).toMatch(/haven’t reached this page/);
+    expect(get(store.notice)?.text).toMatch(/hasn’t reached this page/);
     vi.useRealTimers();
   });
 

@@ -1722,14 +1722,23 @@ export class BoardStore {
     return this.settle();
   }
 
-  /** Tells this board from the next one shown; read before a command `shows` waits for. */
-  boardGeneration(): number {
-    return this.generation;
+  /** As `edit`, then waits for the board to show the edit, for a caller that selects what it
+   * made. `shown` is false when selecting would be wrong: the board never showed it, or a move
+   * started meanwhile and holds the selection. Null when the edit is refused. */
+  async editThenShow(
+    fields: Fields,
+  ): Promise<{ result: Record<string, unknown>; shown: boolean } | null> {
+    // Read before the edit: the board can be switched while it is on its way.
+    const generation = this.generation;
+    const result = await this.edit(fields);
+    if (result === null) return null;
+    const shown = (await this.shows(result.revision, generation)) && !this.mover?.moving();
+    return { result, shown };
   }
 
   /** Waits for the board to show the revision a command of this board made. False if another
    * board or snapshot takes its place first, or, saying so, if the change never arrives. */
-  shows(revision: unknown, generation: number): Promise<boolean> {
+  private shows(revision: unknown, generation: number): Promise<boolean> {
     if (typeof revision !== 'number') return Promise.resolve(true);
     return new Promise((resolve) => {
       let done = false;
@@ -1750,7 +1759,7 @@ export class BoardStore {
       // The first call comes from `subscribe` itself, before `stop` is set.
       if (done) return stop();
       timer = setTimeout(() => {
-        this.say('The new items haven’t reached this page, so they aren’t selected.');
+        this.say('The change hasn’t reached this page, so the selection is as it was.');
         finish(false);
       }, SHOW_LIMIT_MS);
     });

@@ -410,8 +410,7 @@ export class PointerController implements Mover {
     if (!p || !spot || !('text' in p.what)) return;
     const { text, options } = p.what;
     this.endPaste();
-    const generation = this.store.boardGeneration();
-    const result = await this.store.edit({
+    const done = await this.store.editThenShow({
       command: 'paste',
       text,
       ...spot,
@@ -420,9 +419,7 @@ export class PointerController implements Mover {
       ...(p.angle !== 0 ? { angle: p.angle } : {}),
       ...(p.flip ? { flip: true } : {}),
     });
-    if (result === null) return;
-    if (!(await this.store.shows(result.revision, generation))) return;
-    if (!this.moving()) this.store.select((result.added as string[] | undefined) ?? []);
+    if (done?.shown) this.store.select((done.result.added as string[] | undefined) ?? []);
   }
 
   /** Picks up what was under the pointer, at `at`, with nothing selected. */

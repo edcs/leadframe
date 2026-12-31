@@ -264,7 +264,7 @@ describe('duplicate', () => {
     await done;
     expect(started).toBe(0);
     expect(get(store.selection)).toEqual(['a']);
-    expect(get(store.notice)?.text).toMatch(/haven’t reached this page/);
+    expect(get(store.notice)?.text).toMatch(/hasn’t reached this page/);
     vi.useRealTimers();
   });
 
@@ -312,6 +312,40 @@ describe('group', () => {
     // KiCad's Ungroup checks no locks.
     expect(sent()).toMatchObject([{ command: 'ungroup', ids: ['g'], include_locked: true }]);
     expect(get(store.selection)).toEqual(['a', 't']);
+  });
+
+  const cases = [
+    { name: 'group', run: actions.group, from: ['a', 't'], to: ['g'] },
+    { name: 'ungroup', run: actions.ungroup, from: ['g'], to: ['a', 't'] },
+  ];
+
+  it.each(cases)('$name selects once its own revision is shown', async ({ run, from, to }) => {
+    vi.useFakeTimers();
+    viewer.members = { g: ['a', 't'] };
+    link.reply = async () => ({ revision: 4, group: 'g' });
+    store.select(from);
+    const done = run(store);
+    await vi.advanceTimersByTimeAsync(10_000);
+    change(3);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get(store.selection)).toEqual(from);
+    change(4);
+    expect(await done).toBe(true);
+    expect(get(store.selection)).toEqual(to);
+    vi.useRealTimers();
+  });
+
+  it.each(cases)('$name says so when the change set never arrives', async ({ run, from }) => {
+    vi.useFakeTimers();
+    viewer.members = { g: ['a', 't'] };
+    link.reply = async () => ({ revision: 3, group: 'g' });
+    store.select(from);
+    const done = run(store);
+    await vi.advanceTimersByTimeAsync(SHOW_LIMIT_MS);
+    expect(await done).toBe(true);
+    expect(get(store.selection)).toEqual(from);
+    expect(get(store.notice)?.text).toMatch(/hasn’t reached this page/);
+    vi.useRealTimers();
   });
 });
 

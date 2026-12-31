@@ -186,17 +186,15 @@ export const pasteSpecial: Action = async (store) => {
 export const duplicate: Action = async (store) => {
   const ids = selected(store);
   if (ids.length === 0) return false;
-  const generation = store.boardGeneration();
-  const result = await store.edit({ command: 'duplicate_items', ids });
-  if (result === null) return false;
-  if (!(await store.shows(result.revision, generation))) return true;
+  const done = await store.editThenShow({ command: 'duplicate_items', ids });
+  if (done === null) return false;
+  const { result, shown } = done;
+  if (!shown) return true;
   const added = result.added as string[];
-  // A move started during the wait holds the selection.
-  if (store.mover?.moving()) return true;
   store.select(added);
   // Copies the replica doesn't have aren't selected, and there is nothing to move.
-  const shown = get(store.selection);
-  if (added.every((id) => shown.includes(id))) {
+  const selection = get(store.selection);
+  if (added.every((id) => selection.includes(id))) {
     store.mover?.startMoveTool(() => void store.undoAt(result.revision as number));
   }
   return true;
@@ -220,10 +218,9 @@ export const toggleLock: Action = async (store) => {
 export const group: Action = async (store) => {
   const ids = targets(store);
   if (ids.length < 2) return false;
-  const result = await store.edit({ command: 'group_items', ids });
-  if (result === null) return false;
-  await store.settled();
-  store.select([result.group as string]);
+  const done = await store.editThenShow({ command: 'group_items', ids });
+  if (done === null) return false;
+  if (done.shown) store.select([done.result.group as string]);
   return true;
 };
 
@@ -233,9 +230,9 @@ export const ungroup: Action = async (store) => {
   const members = ids.flatMap((id) => store.viewer.group_members(id));
   // KiCad's Ungroup checks no locks.
   const command = { command: 'ungroup', ids, include_locked: true } as const;
-  if ((await store.edit(command)) === null) return false;
-  await store.settled();
-  store.select(members);
+  const done = await store.editThenShow(command);
+  if (done === null) return false;
+  if (done.shown) store.select(members);
   return true;
 };
 
