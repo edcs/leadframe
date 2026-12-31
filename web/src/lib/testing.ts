@@ -110,6 +110,13 @@ export class FakeViewer {
     this.netChanges.push({ ids: JSON.parse(ids) as string[], net });
     return this.netChange;
   }
+  nets_matching_pattern(pattern: string): string[] {
+    const wildcard = new RegExp(`^${pattern.replace(/\*/g, '.*')}$`);
+    return this.netList.map((n) => n.name).filter((n) => wildcard.test(n)).sort();
+  }
+  component_class_choices() {
+    return { fields: ['Reference', 'Value'], sheets: [] };
+  }
   /** What `stackup_for_layers` answers, and each call it got. */
   stackupFor: (old: string[], next: string[], rows: any[]) => Record<string, any> = () => ({
     impedance_controlled: false,

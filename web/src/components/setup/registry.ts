@@ -2,13 +2,22 @@
 // The pages Board Setup has a panel for, in the order KiCad stores them, which is the order OK
 // sets them in. A page is one entry here.
 import type { Component } from 'svelte';
+import { get } from 'svelte/store';
 
 import BoardEditorLayers from './BoardEditorLayers.svelte';
 import BoardFinish from './BoardFinish.svelte';
+import ComponentClasses from './ComponentClasses.svelte';
+import Defaults from './Defaults.svelte';
 import DrillChart from './DrillChart.svelte';
+import Formatting from './Formatting.svelte';
+import MicroviaStacks from './MicroviaStacks.svelte';
+import NetClasses from './NetClasses.svelte';
+import { matchingNets } from './netclasses';
 import PhysicalStackup from './PhysicalStackup.svelte';
+import PreDefinedSizes from './PreDefinedSizes.svelte';
 import type { BoardSetupSession, SetupState } from './setup';
 import SolderMaskPaste from './SolderMaskPaste.svelte';
+import TextVariables from './TextVariables.svelte';
 
 export interface Panel {
   component: Component<any>;
@@ -30,5 +39,33 @@ export const PANELS: Record<string, Panel> = {
   },
   board_finish: { component: BoardFinish },
   drill_chart: { component: DrillChart },
+  defaults: { component: Defaults },
+  formatting: { component: Formatting },
+  text_variables: { component: TextVariables },
   solder_mask_paste: { component: SolderMaskPaste },
+  pre_defined_sizes: { component: PreDefinedSizes },
+  microvia_stacks: {
+    component: MicroviaStacks,
+    props: (state, session) => ({ copper: session.copperLayers(state) }),
+  },
+  net_classes: {
+    component: NetClasses,
+    props: (_, session) => ({
+      matching: (pattern: string) => matchingNets(session.store.viewer, pattern),
+    }),
+  },
+  component_classes: {
+    component: ComponentClasses,
+    props: (_, { store }) => ({
+      choices: () => store.viewer.component_class_choices(),
+      selected: () => {
+        const chosen = new Set(get(store.selection));
+        return store.viewer
+          .footprints()
+          .filter((f) => chosen.has(f.id))
+          .map((f) => f.reference)
+          .sort();
+      },
+    }),
+  },
 };

@@ -15,8 +15,6 @@ export interface SetupNode {
 const RULES = 'waits for design rule checks';
 const ZONES = 'waits for zones and teardrops';
 const ROUTING = 'waits for routing';
-/** A page the server offers, which has no panel here yet. */
-const LATER = 'not in this dialog yet';
 /** A page that neither the server nor this dialog has. */
 const EMBEDDING = 'waits for embedded file editing';
 
@@ -39,9 +37,9 @@ export const SETUP_PAGES: SetupNode[] = [
   {
     title: 'Text & Graphics',
     children: [
-      waits('Defaults', 'defaults', LATER),
-      waits('Formatting', 'formatting', LATER),
-      waits('Text Variables', 'text_variables', LATER),
+      offered('Defaults', 'defaults'),
+      offered('Formatting', 'formatting'),
+      offered('Text Variables', 'text_variables'),
     ],
   },
   {
@@ -56,14 +54,14 @@ export const SETUP_PAGES: SetupNode[] = [
       { title: 'Mask and Paste', children: [offered('Solder Mask/Paste', 'solder_mask_paste')] },
       waits('High Speed', 'high_speed', RULES),
       waits('Footprints', 'footprints', RULES),
-      waits('Pre-defined Sizes', 'pre_defined_sizes', LATER),
-      waits('Microvia Stacks', 'microvia_stacks', LATER),
+      offered('Pre-defined Sizes', 'pre_defined_sizes'),
+      offered('Microvia Stacks', 'microvia_stacks'),
       waits('Zones', 'zones', ZONES),
       waits('Teardrops', 'teardrops', ZONES),
       waits('Length-tuning Patterns', 'length_tuning_patterns', ROUTING),
       waits('Tuning Profiles', 'tuning_profiles', ROUTING),
-      waits('Net Classes', 'net_classes', LATER),
-      waits('Component Classes', 'component_classes', LATER),
+      offered('Net Classes', 'net_classes'),
+      offered('Component Classes', 'component_classes'),
       waits('Custom Rules', 'custom_rules', RULES),
       waits('Violation Severity', 'violation_severity', RULES),
     ],

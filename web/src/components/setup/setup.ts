@@ -135,10 +135,19 @@ export class BoardSetupSession {
   /** OK was answered with a question, and the answer was to go on. */
   private confirmed = false;
 
-  constructor(private store: BoardStore) {
+  constructor(readonly store: BoardStore) {
     const page = store.dialogMemory.setupPage ?? 'board_editor_layers';
     this.state = writable({ page, pages: {}, question: null });
     this.edit = store.startEdit();
+  }
+
+  /** The board's copper layers, front to back, as the layers page leaves them. */
+  copperLayers(state: SetupState): string[] {
+    const layers = state.pages.board_editor_layers;
+    const on = layers
+      ? enabledLayers(layers.fields)
+      : this.store.viewer.layers().map((l) => l.canonical);
+    return on.filter(isCopper);
   }
 
   /** The dialog is gone. */

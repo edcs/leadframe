@@ -428,6 +428,16 @@ impl Viewer {
             .and_then(|v| to_js(&v))
     }
 
+    /// The names of the nets a net class pattern matches, sorted, as a JSON array.
+    pub fn nets_matching_pattern(&self, pattern: &str) -> Result<JsValue, JsValue> {
+        to_js(&inspect::nets_matching_pattern(&self.replica, pattern))
+    }
+
+    /// `{fields, sheets}`: the names of the footprints' fields and of their sheets, each sorted.
+    pub fn component_class_choices(&self) -> Result<JsValue, JsValue> {
+        to_js(&inspect::component_class_choices(&self.replica))
+    }
+
     /// The server's `list_unconnected` entries, all of them, in page millimetres: `[{net, from,
     /// to, length_mm}]`, each end `{id, kind, ref, position_mm, layers}`, for the board or for
     /// the net `net`, from the replica's connectivity. Throws for a net the board doesn't have.

@@ -14,6 +14,7 @@ use lf_api::describe::Target;
 use lf_api::result::FootprintModel;
 use lf_api::result::PadStack;
 use lf_api::setup::physical_stackup::rows_for_layers;
+use lf_board::net_settings::pattern_matcher;
 use lf_board::{Board, BoardItem, Flash, ItemId, Kiid, LayerSet, PcbLayerId, effective_shape};
 use lf_geom::{EdaAngle, Vector2I};
 use lf_inspect::{
@@ -431,6 +432,42 @@ pub fn nets_matching(replica: &Replica, contains: &str) -> Result<Value, String>
         None,
         Some(contains),
     ))
+}
+
+/// The names of the nets a net class pattern matches, sorted, as the net classes panel lists
+/// them; none for an empty pattern.
+pub fn nets_matching_pattern(replica: &Replica, pattern: &str) -> Vec<String> {
+    if pattern.is_empty() {
+        return Vec::new();
+    }
+    let matches = pattern_matcher(pattern);
+    let names: BTreeSet<&str> = replica
+        .board()
+        .nets
+        .iter()
+        .map(|net| net.name.as_str())
+        .filter(|name| !name.is_empty() && matches(name))
+        .collect();
+    names.into_iter().map(String::from).collect()
+}
+
+/// What the component class conditions offer to pick from: `{fields, sheets}`, the names of the
+/// footprints' fields and of the sheets they came from, each sorted.
+pub fn component_class_choices(replica: &Replica) -> Value {
+    let board = replica.board();
+    let mut fields = BTreeSet::new();
+    let mut sheets = BTreeSet::new();
+    for (_, footprint) in board.footprints() {
+        if !footprint.sheetname.is_empty() {
+            sheets.insert(footprint.sheetname.as_str());
+        }
+        for id in &footprint.fields {
+            if let Some(BoardItem::Field(field)) = board.item(id) {
+                fields.insert(field.name());
+            }
+        }
+    }
+    json!({ "fields": fields, "sheets": sheets })
 }
 
 /// `list_nets`: the nets with their classes, or the one net called `filter` with its pads.
@@ -1174,6 +1211,42 @@ mod tests {
                 {"id": "00000000-0000-0000-0000-000000000006", "name": "Datasheet", "mandatory": true},
                 {"id": "00000000-0000-0000-0000-000000000007", "name": "Description", "mandatory": true},
             ])
+        );
+    }
+
+    #[test]
+    fn a_net_class_pattern_matches_whole_net_names_sorted() {
+        let board = BOARD.replace(
+            r#"(pad "1" smd rect (at 20 0) (size 1 1) (layers "F.Cu" "F.Mask")"#,
+            r#"(pad "3" smd rect (at 3 0) (size 1 1) (layers "F.Cu") (net "VCC_IN") (uuid "00000000-0000-0000-0000-000000000009"))
+    (pad "2" smd rect (at 2 0) (size 1 1) (layers "F.Cu") (net "VCC") (uuid "00000000-0000-0000-0000-000000000008"))
+    (pad "4" smd rect (at 4 0) (size 1 1) (layers "F.Cu") (net "AVCC") (uuid "00000000-0000-0000-0000-00000000000a"))
+    (pad "1" smd rect (at 20 0) (size 1 1) (layers "F.Cu" "F.Mask")"#,
+        );
+        let mut r = Replica::new((800.0, 600.0));
+        r.load_snapshot(&board, 0, "{}", "{}", "")
+            .expect("the board loads");
+        assert_eq!(nets_matching_pattern(&r, "VCC*"), ["VCC", "VCC_IN"]);
+        assert_eq!(nets_matching_pattern(&r, ".VCC"), ["AVCC"]);
+        assert!(nets_matching_pattern(&r, "").is_empty());
+    }
+
+    #[test]
+    fn component_class_choices_are_the_boards_field_and_sheet_names() {
+        let board = BOARD.replace(
+            r#"(property "Reference" "R1""#,
+            r#"(sheetname "/Power/") (property "MPN" "a" (at 0 0) (layer "F.Fab") (uuid "00000000-0000-0000-0000-000000000008"))
+    (property "Reference" "R1""#,
+        );
+        let mut r = Replica::new((800.0, 600.0));
+        r.load_snapshot(&board, 0, "{}", "{}", "")
+            .expect("the board loads");
+        assert_eq!(
+            component_class_choices(&r),
+            json!({
+                "fields": ["Datasheet", "Description", "MPN", "Reference", "Value"],
+                "sheets": ["/Power/"],
+            })
         );
     }
 
