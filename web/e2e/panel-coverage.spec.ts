@@ -230,6 +230,12 @@ test('the_panel_edits_every_property_it_shows', async ({ page, served }) => {
       }
       console.log(`${kind} ${name}: ${took ?? tried.join('; ')}`);
       const row = `${kind} ${name}`;
+      const listed = REFUSED[row] !== undefined || UNCHANGED[row] !== undefined;
+      if (listed && took !== null) {
+        // The list has to stay exact: a row on it that now takes a value is taken off it.
+        failed.push(`${row} is listed as refusing, but took ${took}`);
+        continue;
+      }
       const meant =
         took === null &&
         ((REFUSED[row] !== undefined && tried.every((t) => t.includes(REFUSED[row]))) ||

@@ -224,28 +224,50 @@ const pixel = (page: Page, [x, y]: Point) =>
     [x, y],
   );
 
-/** A page point where a click takes the footprint itself, or one of its pads, alone. */
-const grab = (page: Page, id: string) =>
-  page.evaluate((id) => {
-    const { viewer } = (window as any).__leadframe;
-    const r = document.querySelector('canvas')!.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const f = viewer.footprints().find((f: any) => f.id === id);
-    const [cx, cy] = viewer.to_screen(f.x, f.y);
-    for (let ring = 0; ring < 40; ring++) {
-      for (let dx = -ring; dx <= ring; dx++) {
-        for (let dy = -ring; dy <= ring; dy++) {
-          if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
-          const [px, py] = [cx + dx * 2, cy + dy * 2];
-          const { items } = viewer.selection_candidates(px, py);
-          if (items.length === 1 && (items[0].id === id || viewer.describe(items[0].id, '').owner === id)) {
-            return { x: r.left + px / dpr, y: r.top + py / dpr, own: items[0].id === id };
+/** A page point near the item where a click takes it alone: for a footprint, the footprint
+ * itself or, with `orPad`, one of its pads. The search starts from a footprint's anchor or
+ * another item's box middle and spirals out. */
+const grab = (page: Page, id: string, orPad = false) =>
+  page.evaluate(
+    ([id, orPad]) => {
+      const { viewer } = (window as any).__leadframe;
+      const r = document.querySelector('canvas')!.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const f = viewer.footprints().find((f: any) => f.id === id);
+      const box = f ? null : viewer.find(JSON.stringify({ limit: 10000 }), '').items.find((i: any) => i.id === id)?.bbox_mm;
+      const [x, y] = f ? [f.x, f.y] : [(box.x_min + box.x_max) / 2, (box.y_min + box.y_max) / 2];
+      const [cx, cy] = viewer.to_screen(x, y);
+      for (let ring = 0; ring < 40; ring++) {
+        for (let dx = -ring; dx <= ring; dx++) {
+          for (let dy = -ring; dy <= ring; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+            const [px, py] = [cx + dx * 2, cy + dy * 2];
+            const { items } = viewer.selection_candidates(px, py);
+            const own = items.length === 1 && items[0].id === id;
+            const pad = orPad && items.length === 1 && viewer.describe(items[0].id, '').owner === id;
+            if (own || pad) return { x: r.left + px / dpr, y: r.top + py / dpr };
           }
         }
       }
-    }
-    throw new Error(`no point on ${f.reference} takes it alone`);
-  }, id);
+      throw new Error(`no point near ${id} takes it alone`);
+    },
+    [id, orPad] as const,
+  );
+
+/** Selects an item with a click, as a person does. */
+async function clickToSelect(page: Page, id: string) {
+  const at = await grab(page, id);
+  await page.mouse.click(at.x, at.y);
+  await expect.poll(() => selection(page)).toEqual([id]);
+  return at;
+}
+
+const selection = (page: Page) =>
+  page.evaluate(() => {
+    let value: string[] = [];
+    (window as any).__leadframe.store.selection.subscribe((v: string[]) => (value = v))();
+    return value;
+  });
 
 const step = async (page: Page, from: number) => {
   await expect(revText(page)).toHaveText(`rev ${from + 1}`, { timeout: 10_000 });
@@ -267,7 +289,7 @@ test('an_agent_builds_a_board_and_a_person_corrects_it', async ({ page, served, 
   for (const reference of ['R4', 'D2']) {
     const { id } = await footprint(agent, reference);
     const before = await padsOf(agent, id);
-    const from = await grab(page, id);
+    const from = await grab(page, id, true);
     const [origin, down] = [await pixel(page, [0, 0]), await pixel(page, [0, 3])];
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
@@ -287,12 +309,12 @@ test('an_agent_builds_a_board_and_a_person_corrects_it', async ({ page, served, 
   }
 
   // The DATA track's width, typed into the panel.
-  const data = await page.evaluate(() => {
-    const { viewer, store } = (window as any).__leadframe;
-    const [found] = viewer.find(JSON.stringify({ kinds: ['track'], nets: ['DATA'] }), '').items;
-    store.select([found.id]);
-    return found.id as string;
-  });
+  const data = await page.evaluate(
+    () =>
+      (window as any).__leadframe.viewer.find(JSON.stringify({ kinds: ['track'], nets: ['DATA'] }), '').items[0]
+        .id as string,
+  );
+  await clickToSelect(page, data);
   const widthField = page.getByRole('region', { name: 'Properties' }).locator('dd[data-property="Width"] input');
   await widthField.fill('0.3');
   await widthField.press('Enter');
@@ -303,7 +325,7 @@ test('an_agent_builds_a_board_and_a_person_corrects_it', async ({ page, served, 
 
   // R3 copied from its anchor and pasted level with D2's old row, at x 50.
   const r3 = await footprint(agent, 'R3');
-  await page.evaluate((id) => (window as any).__leadframe.store.select([id]), r3.id);
+  await clickToSelect(page, r3.id);
   const anchor = await pixel(page, r3.at);
   await page.mouse.move(anchor.x, anchor.y);
   await page.evaluate(() => navigator.clipboard.writeText(''));
@@ -324,8 +346,7 @@ test('an_agent_builds_a_board_and_a_person_corrects_it', async ({ page, served, 
   const copy = copies[0].id as string;
 
   // The copy's reference and value, in the footprint dialog.
-  const body = await grab(page, copy);
-  await page.evaluate((id) => (window as any).__leadframe.store.select([id]), copy);
+  const body = await clickToSelect(page, copy);
   await page.mouse.move(body.x, body.y);
   await page.keyboard.press('e');
   const dialog = page.getByRole('dialog', { name: 'Footprint Properties' });
