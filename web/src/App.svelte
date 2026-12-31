@@ -16,6 +16,11 @@
   import MoveExact from './components/dialogs/MoveExact.svelte';
   import PasteSpecial from './components/dialogs/PasteSpecial.svelte';
   import PositionRelative from './components/dialogs/PositionRelative.svelte';
+  import CleanupTracksVias from './components/dialogs/CleanupTracksVias.svelte';
+  import ExchangeFootprints from './components/dialogs/ExchangeFootprints.svelte';
+  import GlobalEditTextGraphics from './components/dialogs/GlobalEditTextGraphics.svelte';
+  import GlobalEditTracksVias from './components/dialogs/GlobalEditTracksVias.svelte';
+  import RemoveUnusedPads from './components/dialogs/RemoveUnusedPads.svelte';
   import ItemBrowser from './components/ItemBrowser.svelte';
   import LayerList from './components/LayerList.svelte';
   import MenuBar from './components/MenuBar.svelte';
@@ -242,6 +247,21 @@
   {#key $dialog.key}
     {#if $dialog.name === 'boardSetup'}
       <BoardSetup {store} />
+    {:else if $dialog.name === 'exchangeFootprints'}
+      <ExchangeFootprints
+        {store}
+        mode={$dialog.props.mode as 'update' | 'change'}
+        ids={$dialog.props.ids as string[]}
+        selected={$dialog.props.selected as boolean}
+      />
+    {:else if $dialog.name === 'globalEditTracksVias'}
+      <GlobalEditTracksVias {store} />
+    {:else if $dialog.name === 'globalEditTextGraphics'}
+      <GlobalEditTextGraphics {store} />
+    {:else if $dialog.name === 'cleanupTracksVias'}
+      <CleanupTracksVias {store} />
+    {:else if $dialog.name === 'removeUnusedPads'}
+      <RemoveUnusedPads {store} />
     {:else if $dialog.name === 'moveExact'}
       <MoveExact {store} ids={$dialog.props.ids as string[]} />
     {:else if $dialog.name === 'pasteSpecial'}

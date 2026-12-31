@@ -61,6 +61,9 @@ test('the_edit_menu_lists_undo_redo_and_the_actions_with_their_keys', async ({ p
     /Duplicate\s*Ctrl\+D/,
     /Select All\s*Ctrl\+A/,
     /Unselect All\s*Ctrl\+Shift\+A/,
+    /Edit Track & Via Properties…/,
+    /Edit Text & Graphics Properties…/,
+    /Change Footprints…/,
     /Properties…\s*E/,
   ]);
   await page.keyboard.press('Escape');

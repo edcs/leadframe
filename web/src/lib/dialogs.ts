@@ -6,6 +6,13 @@ import { get } from 'svelte/store';
 
 import { toNm, type Point } from './frame';
 import type { BoardStore, EditStart, Fields, ViewerLike } from './stores';
+import type {
+  CleanupOptions,
+  ExchangeMemory,
+  TextEditForm,
+  TrackEditForm,
+  UnusedPadsForm,
+} from './tools';
 import { formatNumber, parseValue, UNIT_OF } from './units';
 
 /** Two fields that are X and Y, or distance and angle, as typed. */
@@ -56,6 +63,12 @@ export interface DialogMemory {
   /** The `Library:Name` last chosen in the footprint chooser, which it opens on, as KiCad's
    * opens on the latest of its history. */
   lastFootprint?: string;
+  /** The board-wide tools' dialogs, see `tools.ts`. */
+  exchange?: ExchangeMemory;
+  trackEdit?: TrackEditForm;
+  textEdit?: TextEditForm;
+  cleanup?: CleanupOptions;
+  unusedPads?: UnusedPadsForm;
 }
 
 export interface Problem {

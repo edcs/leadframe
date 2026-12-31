@@ -1,8 +1,8 @@
 <!-- Ported from KiCad: pcbnew/menubar_pcb_editor.cpp (PCB_EDIT_FRAME::doReCreateMenuBar: the menus and their order) @ 97647cd -->
-<!-- Deliberate differences: only the entries that work here, so no Tools or Preferences menu yet, and no submenus. -->
+<!-- Deliberate differences: only the entries that work here, so no Route, Inspect or Preferences menu yet, and no submenus. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
-  import { editMenu, fileMenu, placeMenu, viewMenu, type MenuEntry } from '../lib/actions';
+  import { editMenu, fileMenu, placeMenu, toolsMenu, viewMenu, type MenuEntry } from '../lib/actions';
   import { isMac } from '../lib/selection';
   import type { BoardStore } from '../lib/stores';
   import ContextMenu from './ContextMenu.svelte';
@@ -14,6 +14,7 @@
     { name: 'Edit', entries: editMenu },
     { name: 'View', entries: viewMenu },
     { name: 'Place', entries: placeMenu },
+    { name: 'Tools', entries: toolsMenu },
   ];
 
   let bar: HTMLDivElement;

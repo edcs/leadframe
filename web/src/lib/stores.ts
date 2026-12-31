@@ -1320,22 +1320,30 @@ export class BoardStore {
    * the items the command names, for the message to call by their titles. It expects the
    * revision the user has seen, or for a dialog that holds what it read, the one its `edit`
    * started from (moved past this client's own edits since). `explain` may word a refusal
-   * itself, and `stale` says what to show once the page has caught up with a newer board. */
+   * itself, and `stale` says what to show once the page has caught up with a newer board.
+   * With `done`, the result goes to it and the dialog stays open. */
   async submitDialog(
     fields: Fields,
     ids: string[],
     edit?: EditStart,
     stale?: () => string | Promise<string>,
     explain?: (error: unknown) => string | null,
+    done?: (result: Record<string, unknown>) => void,
   ): Promise<boolean> {
     const open = get(this.dialog);
     if (!open || open.busy) return false;
     this.dialog.set({ ...open, error: '', busy: true });
     const still = () => get(this.dialog)?.key === open.key;
     try {
-      await (edit
+      const result = await (edit
         ? this.serial(() => this.transmit(fields, this.walkOwn(edit.revision), edit.generation))
         : this.send(fields, true));
+      // A dialog that shows what was done stays open for it.
+      if (done) {
+        if (still()) this.dialog.update((d) => d && { ...d, busy: false });
+        done((result ?? {}) as Record<string, unknown>);
+        return true;
+      }
     } catch (e) {
       const behind = edit && stale && still() ? await this.outdated(e, edit) : null;
       // Cancelled while the page caught up, there is no dialog to move to the newer board.

@@ -346,6 +346,9 @@ describe('menu entries', () => {
       ['Duplicate', 'Ctrl+D', false],
       ['Select All', 'Ctrl+A', true],
       ['Unselect All', 'Ctrl+Shift+A', false],
+      ['Edit Track & Via Properties…', undefined, true],
+      ['Edit Text & Graphics Properties…', undefined, true],
+      ['Change Footprints…', undefined, true],
       ['Properties…', 'E', false],
     ]);
   });
@@ -354,6 +357,8 @@ describe('menu entries', () => {
     store.select(['a']);
     const one = labels(actions.contextMenu(store, false));
     expect(one).toContain('Rotate Counterclockwise');
+    expect(one).toContain('Update Footprint…');
+    expect(one).toContain('Change Footprint…');
     expect(one).not.toContain('Align to Top');
     expect(one).not.toContain('Ungroup');
     store.select(['a', 'b2']);

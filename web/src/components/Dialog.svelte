@@ -13,6 +13,8 @@
     onok,
     oncancel,
     okDisabled = false,
+    okLabel = 'OK',
+    cancelLabel = 'Cancel',
     children,
     options,
   }: {
@@ -24,6 +26,9 @@
     onok: () => void;
     oncancel: () => void;
     okDisabled?: boolean;
+    /** The buttons' names, where KiCad's dialog names its own. */
+    okLabel?: string;
+    cancelLabel?: string;
     children: Snippet;
     /** What sits beside the buttons. */
     options?: Snippet;
@@ -61,8 +66,8 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <div class="foot">
     <div class="options">{@render options?.()}</div>
-    <button type="button" class="primary" disabled={okDisabled} onclick={ok}>OK</button>
-    <button type="button" onclick={oncancel}>Cancel</button>
+    <button type="button" class="primary" disabled={okDisabled} onclick={ok}>{okLabel}</button>
+    <button type="button" onclick={oncancel}>{cancelLabel}</button>
   </div>
 </dialog>
 

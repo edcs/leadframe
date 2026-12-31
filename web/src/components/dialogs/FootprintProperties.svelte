@@ -1,5 +1,5 @@
 <!-- Ported from KiCad: pcbnew/dialogs/dialog_footprint_properties.cpp, dialog_footprint_properties_base.cpp and dialog_footprint_properties_base.fbp (DIALOG_FOOTPRINT_PROPERTIES: the pages, their boxes and labels, the page kept for the next opening) @ 97647cd -->
-<!-- Deliberate differences: those of lib/footprint.ts. The Embedded Files page and the buttons that update, change or edit the footprint are left out. -->
+<!-- Deliberate differences: those of lib/footprint.ts. The Embedded Files page and the buttons that edit the footprint are left out. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
@@ -35,6 +35,15 @@
 
   const dialog = $derived(store.dialog);
   const ok = () => void submitFootprint(store, was, form, edit, rebase);
+
+  /** KiCad's buttons apply the dialog's values, then open the exchange on this footprint. */
+  async function exchange(mode: 'update' | 'change') {
+    // The prop goes with the dialog, which the OK closes.
+    const footprint = id;
+    if (!(await submitFootprint(store, was, form, edit, rebase))) return;
+    await store.settled();
+    store.openDialog('exchangeFootprints', { mode, ids: [footprint], selected: true });
+  }
 
   function rebase(): string {
     const next = rebaseFootprint(store, was, edit);
@@ -106,6 +115,12 @@
       </fieldset>
     </div>
     <p class="library">Library link: <span class="mono">{form.libraryLink}</span></p>
+    <p class="exchange">
+      <button type="button" onclick={() => void exchange('update')}>
+        Update Footprint from Library…
+      </button>
+      <button type="button" onclick={() => void exchange('change')}>Change Footprint…</button>
+    </p>
   </div>
   <div class="page" role="tabpanel" aria-label={PAGES[1]} hidden={page !== 1}>
     <fieldset>
@@ -179,5 +194,10 @@ If blank, the global value is used."
   }
   .library {
     margin: 0;
+  }
+  .exchange {
+    display: flex;
+    gap: var(--sp-3);
+    margin: var(--sp-3) 0 0;
   }
 </style>
