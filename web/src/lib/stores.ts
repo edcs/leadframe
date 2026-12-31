@@ -94,6 +94,9 @@ export interface ViewerLike {
     projectClasses?: boolean,
   ): void;
   apply_change_set(json: string): boolean;
+  /** Takes a snapshot's `stale_fills`, as a JSON array, for `describe`'s `fill_stale`; a
+   * change set carries its own. */
+  set_stale_fills(idsJson: string): void;
   is_stale(): boolean;
   layers(): LayerInfo[];
   footprints(): FootprintInfo[];
@@ -399,6 +402,8 @@ export class BoardStore {
   readonly footprints = writable<FootprintInfo[]>([]);
   /** The selected items' IDs, in the order they were selected. */
   readonly selection = writable<string[]>([]);
+  /** The zones whose fills are out of date, as the server last listed them. */
+  readonly staleFills = writable<string[]>([]);
   /** How many items are selected and the length of their tracks and arcs, in mm, while more
    * than one is; null otherwise. */
   readonly selectionSummary = writable<{ count: number; length: number } | null>(null);
@@ -635,6 +640,9 @@ export class BoardStore {
       frame.nets ? JSON.stringify(frame.nets) : '',
       frame.project_classes ?? undefined,
     );
+    const stale = frame.stale_fills ?? [];
+    this.viewer.set_stale_fills(JSON.stringify(stale));
+    this.staleFills.set(stale);
     this.board.set(frame.board);
     this.revision.set(frame.revision);
     // Revisions count from this snapshot: a board switched to, or a server restarted, starts
@@ -674,6 +682,7 @@ export class BoardStore {
     }
     this.revision.set(frame.revision);
     this.origin.set(frame.origin);
+    this.staleFills.set(frame.stale_fills ?? []);
     // A change to Board Setup can change every net's classes, and a net renamed or gone may
     // have no missing connection to tell of it, so the list is read again; otherwise the
     // counts of missing connections follow the board.
@@ -753,6 +762,7 @@ export class BoardStore {
     this.nets.set([]);
     this.netIndex.clear();
     this.unconnectedCount.set(null);
+    this.staleFills.set([]);
     this.hiddenNets.set(new Set());
     this.openNet.set(null);
     this.onlyUnconnected.set(false);
@@ -779,6 +789,11 @@ export class BoardStore {
   /** Changes the selection by `ids`, as the mode says; items the board lacks are left out. */
   select(ids: string[], mode: SelectMode = 'replace'): void {
     this.setSelection(applySelection(get(this.selection), ids, mode));
+  }
+
+  /** Selects the zones whose fills are out of date. */
+  selectStaleFills(): void {
+    this.select(get(this.staleFills));
   }
 
   /** Makes the selection the items of `ids` the board has, and draws them as selected. */

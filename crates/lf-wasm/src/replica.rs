@@ -59,6 +59,9 @@ pub struct ChangeSet {
     /// The change to Board Setup, if the step made one. Absent from an older server.
     #[serde(default)]
     pub setup: Option<SetupChanged>,
+    /// Every zone whose fill is out of date after the change. Empty from an older server.
+    #[serde(default)]
+    pub stale_fills: Vec<String>,
 }
 
 /// What a change set says of a change to Board Setup: the board's header sections as replica
@@ -157,6 +160,9 @@ pub struct Replica {
     loaded: bool,
     /// A change set failed: see [`Replica::apply_change_set`].
     stale: bool,
+    /// The zones whose fills the server says are out of date. The board's text doesn't hold
+    /// this, so it comes beside each snapshot and change set.
+    stale_fills: HashSet<ItemId>,
     /// The board's connectivity, built from the snapshot and followed through change sets.
     connectivity: Connectivity,
     /// The ratsnest's lines: the static ones from the connectivity and the dynamic ones of the
@@ -254,6 +260,7 @@ impl Replica {
             emphasis: Emphasis::default(),
             loaded: false,
             stale: false,
+            stale_fills: HashSet::new(),
             connectivity,
             ratsnest: Ratsnest::default(),
             ratsnest_generation: 0,
@@ -508,6 +515,7 @@ impl Replica {
             .set_net_settings(self.net_settings.clone());
         self.revision = revision;
         self.stale = false;
+        self.stale_fills.clear();
         self.prune_switched();
         // The browser reads every net after a snapshot, so no net is left to report.
         self.missing = missing_by_net(&self.connectivity);
@@ -528,6 +536,20 @@ impl Replica {
             self.camera.view_scale(),
         );
         Ok(())
+    }
+
+    /// Takes the zones whose fills are out of date, a JSON array of their UUIDs, as a
+    /// snapshot lists them: [`Replica::load_snapshot`] forgets the ones before.
+    pub fn set_stale_fills(&mut self, ids: &str) -> Result<(), String> {
+        let ids: Vec<String> =
+            serde_json::from_str(ids).map_err(|e| format!("not a list of item IDs: {e}"))?;
+        self.stale_fills = item_ids(&ids);
+        Ok(())
+    }
+
+    /// Whether the server says the fill of the zone `id` is out of date.
+    pub(crate) fn fill_is_stale(&self, id: &ItemId) -> bool {
+        self.stale_fills.contains(id)
     }
 
     /// Sets the project's text variables and redraws the text that uses them.
@@ -618,6 +640,7 @@ impl Replica {
         {
             self.scene.clear_preview();
         }
+        self.stale_fills = item_ids(&change_set.stale_fills);
         // The server's renames come first, each net keeping its place, then its new nets go on
         // the end, in its order, so the items' nets get the server's numbers whatever order the
         // items come in.
@@ -1388,6 +1411,11 @@ fn give_net_settings(board: &mut Board, net_settings: &NetSettings, project: Opt
     } else {
         board.clear_project_net_settings();
     }
+}
+
+/// The keys of `ids`; text that isn't an item ID names no item.
+fn item_ids(ids: &[String]) -> HashSet<ItemId> {
+    ids.iter().filter_map(|id| Kiid::parse(id)).collect()
 }
 
 fn parse_net_settings(json: &str) -> Result<NetSettings, String> {

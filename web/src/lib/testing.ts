@@ -370,6 +370,11 @@ export class FakeViewer {
     this.reported = new Map(this.netList.map((n) => [n.name, n.unconnected]));
     this.moved = [];
   }
+  /** The last list `set_stale_fills` got. */
+  staleFills = '';
+  set_stale_fills(ids: string) {
+    this.staleFills = ids;
+  }
   apply_change_set(json: string) {
     if (this.throwOnApply) throw new Error('bad change set');
     const set = JSON.parse(json) as { revision: number };

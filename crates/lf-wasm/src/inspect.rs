@@ -337,10 +337,13 @@ pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, Strin
     if let BoardItem::Via(via) = item {
         map.insert("padstack".into(), to_value(&lf_api::tools::via_stack(via))?);
     }
-    if let BoardItem::Zone(zone) = item
-        && let Some(settings) = lf_api::tools::zone_settings(zone)
-    {
-        map.insert("zone_settings".into(), to_value(&settings)?);
+    if let BoardItem::Zone(zone) = item {
+        if let Some(settings) = lf_api::tools::zone_settings(zone) {
+            map.insert("zone_settings".into(), to_value(&settings)?);
+        }
+        // A rule area has no fill.
+        let stale = !zone.is_rule_area && replica.fill_is_stale(&key);
+        map.insert("fill_stale".into(), json!(stale));
     }
     if matches!(item, BoardItem::Pad(_) | BoardItem::Via(_)) {
         let layers = replica

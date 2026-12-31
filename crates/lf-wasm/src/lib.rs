@@ -107,6 +107,14 @@ impl Viewer {
             .map_err(js_error)
     }
 
+    /// Takes a snapshot's `stale_fills` (a JSON array of zone UUIDs), which `describe`'s
+    /// `fill_stale` reads. Each snapshot and change set replaces the list.
+    pub fn set_stale_fills(&mut self, ids_json: &str) -> Result<(), JsValue> {
+        self.replica
+            .set_stale_fills(ids_json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
     /// Sets the project's text variables (a JSON object of strings) without a new snapshot.
     pub fn set_text_variables(&mut self, json: &str) -> Result<(), JsValue> {
         self.replica.set_text_variables(json).map_err(js_error)

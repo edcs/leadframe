@@ -947,6 +947,10 @@ export type ChangeSet = {
    * The change to the board's setup and the project's settings, as `set_board_setup` and its undo make. Left out when the change made none.
    */
   setup?: SetupChanged | null;
+  /**
+   * The UUIDs of every zone whose fill is out of date after the change, as `get_item`'s `fill_stale` says: the full list each time, empty when none are.
+   */
+  stale_fills?: string[];
 };
 
 /**
@@ -3294,7 +3298,7 @@ export type ItemDetail = {
    */
   copper_layers?: string[] | null;
   /**
-   * For a zone, true when a property the fill depends on, or a pad, track, via, shape or zone on one of its layers near it, changed after the fill was made: the fill shown is the old one until the zone is filled again. Never saved to the file.
+   * For a zone, true when a property the fill depends on, or a pad, track, via, shape or zone on one of its layers near it, changed after the fill was made: the fill shown is the old one until the zone is filled again. False for a rule area, which has no fill. Never saved to the file.
    */
   fill_stale?: boolean | null;
   footprint?: FootprintDetail | null;

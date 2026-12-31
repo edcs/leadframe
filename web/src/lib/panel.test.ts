@@ -263,3 +263,24 @@ describe('positionCommands', () => {
     ]);
   });
 });
+
+describe('a stale zone fill', () => {
+  const zone = (fill_stale: boolean): PanelItem => {
+    const it = item('zone', [[locked, 'false']]);
+    return { ...it, detail: { ...it.detail, fill_stale } };
+  };
+  const row = (items: PanelItem[]) =>
+    panelRows(items)
+      .flatMap((g) => g.rows)
+      .find((r) => r.name === 'Fill Out of Date');
+
+  it('has a read-only row, for one zone or for several that are all stale', () => {
+    expect(row([zone(true)])).toMatchObject({ value: 'Yes', readOnly: true });
+    expect(row([zone(true), zone(true)])).toMatchObject({ value: 'Yes' });
+  });
+
+  it('has none for a fill that is current, or where one of the items is', () => {
+    expect(row([zone(false)])).toBeUndefined();
+    expect(row([zone(true), zone(false)])).toBeUndefined();
+  });
+});

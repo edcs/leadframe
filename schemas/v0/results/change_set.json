@@ -182,6 +182,14 @@
         }
       ],
       "description": "The change to the board's setup and the project's settings, as `set_board_setup` and its undo make. Left out when the change made none."
+    },
+    "stale_fills": {
+      "default": [],
+      "description": "The UUIDs of every zone whose fill is out of date after the change, as `get_item`'s `fill_stale` says: the full list each time, empty when none are.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

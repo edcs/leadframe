@@ -575,6 +575,8 @@ impl Pair {
         self.replica
             .load_snapshot(&text, doc.revision(), "{}", "{}", &nets)
             .unwrap();
+        let stale = json!(doc.stale_fills()).to_string();
+        self.replica.set_stale_fills(&stale).unwrap();
     }
 
     /// Runs a command on the server and gives its change set, as the browser gets it.
@@ -3306,4 +3308,42 @@ fn the_replica_follows_a_new_padstack() {
     assert!((width(1) - 4.0).abs() < 0.02 && (width(0) - 2.4).abs() < 0.03);
     let after = lf_wasm::inspect::describe(&pair.replica, pad, "").unwrap();
     assert_eq!(after["padstack"], mine["padstack"]);
+}
+
+#[test]
+fn the_replica_reports_fill_stale_as_get_item_does() {
+    // The demo's B.Cu zone.
+    const ZONE: &str = "00000000-0000-0000-0000-00005b22134f";
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let check = |pair: &mut Pair, expected: bool| {
+        let command: Command =
+            serde_json::from_value(json!({"command": "get_item", "id": ZONE})).unwrap();
+        let (theirs, _) = pair.ws.execute(Envelope::new(command), agent()).unwrap();
+        let mine = lf_wasm::inspect::describe(&pair.replica, ZONE, "").unwrap();
+        assert_eq!(theirs["fill_stale"], json!(expected));
+        assert_eq!(mine["fill_stale"], theirs["fill_stale"]);
+    };
+    let apply = |pair: &mut Pair, command: Value| {
+        let set = pair
+            .run(serde_json::from_value(command).unwrap())
+            .expect("a change set");
+        let set = serde_json::to_string(&set).unwrap();
+        assert!(pair.replica.apply_change_set(&set).unwrap());
+    };
+    check(&mut pair, false);
+    apply(
+        &mut pair,
+        json!({"command": "add_items", "items": [
+            {"sexpr": "(segment (start 100 100) (end 110 100) (width 0.25) (layer \"B.Cu\") (net \"\"))"}
+        ]}),
+    );
+    check(&mut pair, true);
+    apply(&mut pair, json!({"command": "undo"}));
+    check(&mut pair, true);
+    // A new snapshot's text holds no flag: the replica takes the list again.
+    pair.snapshot();
+    check(&mut pair, true);
 }

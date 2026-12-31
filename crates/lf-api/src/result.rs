@@ -723,7 +723,8 @@ pub struct ItemDetail {
     pub copper_layers: Option<Vec<String>>,
     /// For a zone, true when a property the fill depends on, or a pad, track, via, shape or
     /// zone on one of its layers near it, changed after the fill was made: the fill shown is
-    /// the old one until the zone is filled again. Never saved to the file.
+    /// the old one until the zone is filled again. False for a rule area, which has no fill.
+    /// Never saved to the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_stale: Option<bool>,
     /// The frame the coordinates are in, when the command was given one.
@@ -1207,6 +1208,10 @@ pub struct ChangeSet {
     /// its undo make. Left out when the change made none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<SetupChanged>,
+    /// The UUIDs of every zone whose fill is out of date after the change, as `get_item`'s
+    /// `fill_stale` says: the full list each time, empty when none are.
+    #[serde(default)]
+    pub stale_fills: Vec<String>,
 }
 
 /// What a change set says of a change to Board Setup: each part it changed, as it is now.

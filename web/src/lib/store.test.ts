@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { rotateCcw } from './actions';
 import { handleKey } from './keys';
+import { staleFillsStatus } from './selection';
 import { BoardStore } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 
@@ -57,6 +58,40 @@ describe('a snapshot', () => {
     store.openBoard('x.kicad_pcb');
     store.handleFrame(snap('x.kicad_pcb', 1));
     expect(viewer.loaded[0].nets).toBe('');
+  });
+});
+
+describe('the stale fill note', () => {
+  it('the_status_note_counts_stale_fills', () => {
+    expect(staleFillsStatus(1)).toBe('1 zone fill is out of date');
+    expect(staleFillsStatus(2)).toBe('2 zone fills are out of date');
+    store.openBoard('x.kicad_pcb');
+    store.handleFrame({ ...snap('x.kicad_pcb', 1), stale_fills: ['a'] });
+    expect(get(store.staleFills)).toEqual(['a']);
+    expect(viewer.staleFills).toBe('["a"]');
+    store.handleFrame({ ...set(2), stale_fills: ['a', 't'] });
+    expect(get(store.staleFills)).toEqual(['a', 't']);
+    store.selectStaleFills();
+    expect(get(store.selection)).toEqual(['a', 't']);
+    store.handleFrame({ ...set(3), stale_fills: [] });
+    expect(get(store.staleFills)).toEqual([]);
+  });
+
+  it('keeps the list of the revision it has when a change set is old or refused', () => {
+    store.handleFrame({ ...snap('x.kicad_pcb', 4), stale_fills: ['a'] });
+    store.handleFrame({ ...set(4), stale_fills: [] });
+    viewer.throwOnApply = true;
+    store.handleFrame({ ...set(5), stale_fills: [] });
+    expect(get(store.staleFills)).toEqual(['a']);
+  });
+
+  it('is empty for another board, and from a server that sends no list', () => {
+    store.openBoard('x.kicad_pcb');
+    store.handleFrame({ ...snap('x.kicad_pcb', 1), stale_fills: ['a'] });
+    store.openBoard('y.kicad_pcb');
+    expect(get(store.staleFills)).toEqual([]);
+    store.handleFrame(snap('y.kicad_pcb', 1));
+    expect(get(store.staleFills)).toEqual([]);
   });
 });
 

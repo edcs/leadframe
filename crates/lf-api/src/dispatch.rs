@@ -1553,6 +1553,7 @@ impl Document {
             fonts_used: BTreeMap::new(),
         };
         let change_set = ChangeSet {
+            stale_fills: self.stale_fills(),
             revision,
             origin,
             items,
@@ -2153,7 +2154,7 @@ impl Document {
                     .collect()
             }),
             fill_stale: match item {
-                BoardItem::Zone(zone) => Some(zone.fill_stale || self.stale_zones.contains(&key)),
+                BoardItem::Zone(zone) => Some(self.fill_stale(&key, zone)),
                 _ => None,
             },
             frame: at.echo,

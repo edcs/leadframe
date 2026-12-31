@@ -14,7 +14,7 @@ use lf_board::effective_shape::board_net_settings;
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
 use lf_board::{
     Board, BoardChild, BoardItem, EmbeddedFileType, Flashing, FontResolver, ItemId,
-    ProjectSettings, RelayoutReport,
+    ProjectSettings, RelayoutReport, Zone,
 };
 use lf_commit::{Change, History, SetupChange};
 use lf_connectivity::Connectivity;
@@ -81,7 +81,8 @@ pub struct Document {
     pub(crate) nets_sent: usize,
     /// The zones whose stored fills edits since the board was read have left stale: zones they
     /// changed, and zones on copper they changed nearby. Undo leaves a zone stale, and a save
-    /// doesn't clear it, since neither refills it. It isn't in the history or change sets.
+    /// doesn't clear it, since neither refills it. It isn't in the history; change sets list
+    /// [`Document::stale_fills`].
     pub stale_zones: HashSet<ItemId>,
     /// The board's top-level zones, which edits can leave stale, so a commit needn't look
     /// through every item for them.
@@ -486,6 +487,25 @@ impl Document {
                 &changes,
             ));
         }
+    }
+
+    /// Whether the fill of `zone`, the item `id`, is out of date: a setting it depends on
+    /// changed, or an edit changed copper near it. A rule area has no fill.
+    pub(crate) fn fill_stale(&self, id: &ItemId, zone: &Zone) -> bool {
+        !zone.is_rule_area && (zone.fill_stale || self.stale_zones.contains(id))
+    }
+
+    /// The UUIDs of the zones whose fills are out of date, sorted.
+    pub fn stale_fills(&self) -> Vec<String> {
+        // A setting that leaves a fill stale is an edit of its zone, so every stale zone is in
+        // `stale_zones`; the top-level zones are looked at too for their own flags.
+        let ids: BTreeSet<&ItemId> = self.zones.iter().chain(&self.stale_zones).collect();
+        ids.into_iter()
+            .filter(|id| {
+                matches!(self.board.item(id), Some(BoardItem::Zone(zone)) if self.fill_stale(id, zone))
+            })
+            .map(ToString::to_string)
+            .collect()
     }
 
     /// The project file, absolute: the board's path with the `.kicad_pro` extension.

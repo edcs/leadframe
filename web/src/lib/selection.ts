@@ -153,6 +153,11 @@ export function selectionNote(summary: { count: number; length: number }): strin
   return summary.length > 0 ? `${count}, length ${summary.length.toFixed(2)} mm` : count;
 }
 
+/** The status bar's note of `n` zone fills that are out of date. */
+export function staleFillsStatus(n: number): string {
+  return n === 1 ? '1 zone fill is out of date' : `${n} zone fills are out of date`;
+}
+
 /** Millimetres as the properties give them: up to four decimals, no trailing zeros. */
 function mm(v: number): string {
   return `${Number(v.toFixed(4))} mm`;
