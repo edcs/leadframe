@@ -47,11 +47,11 @@ class = "EDA_TEXT"
 properties = ["Color"]
 owner = "colours"
 
-# Masked on every board class, so no item shows it; listed for the browser's panel.
+# Masked on every board class, so no item shows it, and no later work brings it to the board.
 [[pending]]
 class = "EDA_TEXT"
 properties = ["Hyperlink"]
-owner = "the browser properties panel"
+owner = "none: KiCad masks it on every board item"
 
 # Hidden from KiCad's panel; custom DRC rules read it.
 [[pending]]
@@ -78,8 +78,8 @@ owner = "drawing tools"
 
 # A pad whose padstack differs between layers (front/inner/back or custom) hides `Pad Shape`,
 # `Size X`, `Size Y` and the corner radius, as KiCad's panel does; editing each layer's shape is
-# the pad dialog's, which registers no property, so it has no entry here. Owner: the browser
-# properties panel's pad dialog.
+# the pad dialog's, which registers no property, so it has no entry here. The browser's Pad
+# Properties dialog edits them.
 
 # A time (`PT_TIME`) needs a value format and a unit.
 [[pending]]
@@ -98,7 +98,7 @@ owner = "custom rules"
 [[pending]]
 class = "PCB_REFERENCE_IMAGE"
 properties = ["Transform Offset X", "Transform Offset Y", "Width", "Height"]
-owner = "edit actions"
+owner = "drawing tools"
 
 # Grid items are drawn with the drawing tools.
 [[pending]]
