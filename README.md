@@ -394,7 +394,7 @@ cargo xtask pending  # list the boards on each pending list of corpus/allowlist.
 LEADFRAME_REQUIRE_ORACLE=1 cargo test -j 8 -p lf-conformance
 ```
 
-The nightly moves every day. `corpus/oracle.toml` records the package the baselines in `corpus/allowlist.toml` were made with, and `cargo xtask oracle-check` fails with the steps to re-baseline when the installed one differs. Once the baselines are updated, `cargo xtask oracle-check --record` writes the new package. CI installs the recorded build for as long as COPR keeps it, which is a few days. After that it installs the newest, and the check fails until someone re-baselines.
+The nightly moves every day. `corpus/oracle.toml` records the package the baselines in `corpus/allowlist.toml` were made with, and `cargo xtask oracle-check` fails with the steps to re-baseline when the installed one differs. Once the baselines are updated, `cargo xtask oracle-check --record` writes the new package. CI keeps its own copy of the recorded build in an Actions cache, downloaded from COPR while COPR still has it (about a week), and the `KiCad cache` workflow reads that cache daily so GitHub doesn't evict it. Without a copy it installs the newest, and the check fails until someone re-baselines.
 
 The oracle output is cached by input hash, with the `kicad-cli version` and the package that made it. `cargo xtask oracle` clears the cache when that package isn't the installed one, so output from an older build can't stand in for the new one's. Without the output, the oracle checks skip the boards they have none for and print a count. `LEADFRAME_REQUIRE_ORACLE=1` turns a skip into a failure, as in CI. Three checks use the output:
 
