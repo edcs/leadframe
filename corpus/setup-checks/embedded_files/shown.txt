@@ -1,0 +1,2 @@
+text	Search	
+check box	Embed fonts	ticked

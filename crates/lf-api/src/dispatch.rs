@@ -1564,6 +1564,10 @@ impl Document {
                         .board
                         .as_ref()
                         .map(|_| lf_pcb_io::write_board_header_transport(&self.board)),
+                    embedded: s
+                        .embedded
+                        .as_ref()
+                        .map(|_| lf_pcb_io::write_board_embedded_transport(&self.board)),
                     project: s.project.as_ref().map(|(_, after)| (**after).clone()),
                     text_variables: project.then_some(text_variables),
                     net_settings: project
@@ -1604,7 +1608,7 @@ impl Document {
         // The board's setup and the project's settings as the batch found them, once a step
         // changes either. Taking the steps off puts the board's back; the project's is put back
         // from here.
-        let mut setup_before: Option<(lf_board::BoardSetup, Value)> = None;
+        let mut setup_before: Option<(lf_board::BoardSetup, Value, lf_board::BoardEmbedded)> = None;
         let mut failure = None;
         // The names of the nets the steps so far added, renamed or deleted. A commit renames
         // and adds nets before its items change and deletes them after, so no two steps may
@@ -1654,8 +1658,11 @@ impl Document {
                     .with_places(&self.board);
                 if let Some(staged) = staged.take() {
                     if setup_before.is_none() {
-                        setup_before =
-                            Some((self.board.setup(), self.project().settings().clone()));
+                        setup_before = Some((
+                            self.board.setup(),
+                            self.project().settings().clone(),
+                            self.board.embedded(),
+                        ));
                     }
                     commit = commit.with_setup(staged);
                 }
@@ -1681,17 +1688,19 @@ impl Document {
             }
         }
         // The merged change to the setup, from before the batch to now.
-        let staged = setup_before.map(|(board, project)| {
+        let staged = setup_before.map(|(board, project, embedded)| {
             let setup = SetupChange {
                 board: Some((Box::new(board), Box::new(self.board.setup()))),
                 project: Some((
                     Box::new(project),
                     Box::new(self.project().settings().clone()),
                 )),
+                embedded: Some((Box::new(embedded), Box::new(self.board.embedded()))),
             };
             SetupChange {
                 board: setup.board.filter(|(a, b)| a != b),
                 project: setup.project.filter(|(a, b)| a != b),
+                embedded: setup.embedded.filter(|(a, b)| a != b),
             }
         });
         let project_before = staged

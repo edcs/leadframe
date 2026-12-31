@@ -52,6 +52,15 @@ fn format_data(data: &str) -> Node {
     Node::List(items)
 }
 
+/// `(embedded_fonts yes|no)` and the board's own files as it holds them, font files and all,
+/// without its footprints'.
+pub(crate) fn format_own_embedded(board: &Board) -> (Node, Option<Node>) {
+    (
+        boolean("embedded_fonts", board.embedded_fonts),
+        format_embedded_files(board.embedded_files.values(), true),
+    )
+}
+
 /// The end of `format( const BOARD* )`: `(embedded_fonts yes|no)`, then the board's files and
 /// those of its footprints, taken in the order the footprints are written. A board that
 /// doesn't embed its fonts drops the font files (`ClearEmbeddedFonts`).

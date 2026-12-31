@@ -138,8 +138,8 @@ pub const GROUPS: &[ToolGroup] = &[
             `set_board_setup` (`page`, `fields`: those given change, a grid given replaces its \
             list; KiCad's checks apply; one undo step; gives `removed`) or `new_board` (`path` \
             of a new .kicad_pcb, `copper_layers`; writes it and its .kicad_pro as KiCad's New \
-            Project does and opens it; refuses files already there). Rule, zone, tuning and \
-            embedded file pages are refused. Errors: `invalid_argument`, `not_found`, `io`, \
+            Project does and opens it; refuses files already there). Rule, zone and tuning \
+            pages are refused. Errors: `invalid_argument`, `not_found`, `io`, \
             `revision_mismatch`.",
         actions: &["get_board_setup", "set_board_setup", "new_board"],
     },

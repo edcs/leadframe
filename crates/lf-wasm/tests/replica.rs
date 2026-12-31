@@ -2530,6 +2530,35 @@ fn without_project(name: &str, pro: Option<&str>) -> Pair {
     Pair::open(dir.to_str().unwrap(), "nets.kicad_pcb")
 }
 
+/// A change to the embedded files, and its undo, reach the replica.
+#[test]
+fn the_replica_follows_the_embedded_files() {
+    let mut pair = without_project("embedded", None);
+    let doc = pair.doc();
+    let (text, nets) = snapshot_of(&doc.board);
+    let (variables, net_settings) = project_of(doc);
+    let revision = doc.revision();
+    pair.replica
+        .load_snapshot(&text, revision, &variables, &net_settings, &nets)
+        .unwrap();
+    for command in [
+        json!({"command": "set_board_setup", "page": "embedded_files",
+               "fields": {"embed_fonts": true,
+                          "files": [{"name": "a.txt", "data_base64": "YWJj"}]}}),
+        json!({"command": "undo"}),
+        json!({"command": "redo"}),
+    ] {
+        let set = pair
+            .run(serde_json::from_value(command).unwrap())
+            .expect("a change set");
+        pair.replica
+            .apply_change_set(&serde_json::to_string(&set).unwrap())
+            .unwrap();
+        assert_eq!(pair.replica.board().embedded(), pair.doc().board.embedded());
+        pair.assert_agree("after the change");
+    }
+}
+
 /// With no project file, the undo puts back what the board read when it opened (nothing),
 /// not KiCad's default project, and the replica follows that.
 #[test]

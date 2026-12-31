@@ -62,12 +62,14 @@ pub struct ChangeSet {
 }
 
 /// What a change set says of a change to Board Setup: the board's header sections as replica
-/// text, and the project's whole settings tree with the text variables and net settings the
-/// board reads from it, each when it changed.
+/// text, its embedded files the same way, and the project's whole settings tree with the text
+/// variables and net settings the board reads from it, each when it changed.
 #[derive(Debug, Deserialize)]
 pub struct SetupChanged {
     #[serde(default)]
     pub board: Option<String>,
+    #[serde(default)]
+    pub embedded: Option<String>,
     #[serde(default)]
     pub project: Option<serde_json::Value>,
     #[serde(default)]
@@ -575,6 +577,17 @@ impl Replica {
             }
             None => None,
         };
+        let embedded = match setup.and_then(|s| s.embedded.as_deref()).map(read_board) {
+            Some(Ok(text)) => Some(text.embedded()),
+            Some(Err(e)) => {
+                self.stale = true;
+                return Err(format!(
+                    "the board's embedded files can't be read: {e}; the replica needs a new \
+                     snapshot"
+                ));
+            }
+            None => None,
+        };
         let project = match setup.filter(|s| s.project.is_some()).map(project_settings) {
             Some(Ok(project)) => Some(project),
             Some(Err(e)) => {
@@ -661,6 +674,10 @@ impl Replica {
         if !change_set.nets_removed.is_empty() {
             let gone = &change_set.nets_removed;
             self.board.nets.retain(|net| !gone.contains(&net.name));
+        }
+        // Nothing drawn or joined reads them.
+        if let Some(embedded) = embedded {
+            self.board.set_embedded(embedded);
         }
         let project_changed = project.is_some();
         let mut drills = false;

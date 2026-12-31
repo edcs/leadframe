@@ -9,6 +9,7 @@ import BoardFinish from './BoardFinish.svelte';
 import ComponentClasses from './ComponentClasses.svelte';
 import Defaults from './Defaults.svelte';
 import DrillChart from './DrillChart.svelte';
+import EmbeddedFiles from './EmbeddedFiles.svelte';
 import Formatting from './Formatting.svelte';
 import MicroviaStacks from './MicroviaStacks.svelte';
 import NetClasses from './NetClasses.svelte';
@@ -69,4 +70,5 @@ export const PANELS: Record<string, Panel> = {
       },
     }),
   },
+  embedded_files: { component: EmbeddedFiles },
 };

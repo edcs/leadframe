@@ -1,0 +1,40 @@
+# Board Data > Embedded Files on the styled empty board. The files' grid is drawn by KiCad and
+# isn't on the accessibility bus, so the files are checked through the board KiCad saves after
+# OK: KiCad reads each one's data and checksum, and writes back the files the page holds.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
+resave = true
+
+[[leadframe]]
+command = "set_board_setup"
+page = "embedded_files"
+fields = { embed_fonts = true, files = [{ name = "notes.txt", data_base64 = "TGVhZGZyYW1lIGVtYmVkZGVkIGZpbGUK" }, { name = "sheet.pdf", data_base64 = "JVBERi0xLjcKJSUgTGVhZGZyYW1lCiUlRU9GCg==" }] }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+# Embedded Files is the only page whose title starts with E.
+[[kicad]]
+type = "E"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+click = "OK"
+
+[[shown]]
+field = "embed_fonts"
+label = "Embed fonts"

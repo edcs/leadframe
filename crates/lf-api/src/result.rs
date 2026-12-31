@@ -1205,6 +1205,10 @@ pub struct SetupChanged {
     /// design settings and properties. Left out when the board's setup didn't change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
+    /// The board's `embedded_fonts` and its own embedded files, with their data, in replica
+    /// text: a `kicad_pcb` with no items. Left out when neither changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded: Option<String>,
     /// The project's whole settings tree, as the `.kicad_pro` holds it, or KiCad's default
     /// project for a board with no project file. Left out when the project didn't change.
     #[serde(default, skip_serializing_if = "Option::is_none")]

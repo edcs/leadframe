@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
-use lf_board::{Board, BoardChild, BoardItem, BoardSetup, ItemId, Kiid, NetInfo};
+use lf_board::{Board, BoardChild, BoardEmbedded, BoardItem, BoardSetup, ItemId, Kiid, NetInfo};
 use rustc_hash::FxHashSet;
 
 /// Who made a commit. In JSON it is tagged by `kind`: `{"kind": "agent", "client": "..."}`.
@@ -36,13 +36,14 @@ pub struct Change {
 }
 
 /// A change to the board's setup or the project's settings, each as its state before and after.
-/// The board's pair is applied with the commit's items; the project's is the caller's to apply,
+/// The board's pairs are applied with the commit's items; the project's is the caller's to apply,
 /// as the project isn't part of the board: it is the project's whole settings tree
 /// (`lf_project::ProjectFile::settings`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetupChange {
     pub board: Option<(Box<BoardSetup>, Box<BoardSetup>)>,
     pub project: Option<(Box<serde_json::Value>, Box<serde_json::Value>)>,
+    pub embedded: Option<(Box<BoardEmbedded>, Box<BoardEmbedded>)>,
 }
 
 impl SetupChange {
@@ -51,6 +52,7 @@ impl SetupChange {
         SetupChange {
             board: self.board.as_ref().map(|(a, b)| (b.clone(), a.clone())),
             project: self.project.as_ref().map(|(a, b)| (b.clone(), a.clone())),
+            embedded: self.embedded.as_ref().map(|(a, b)| (b.clone(), a.clone())),
         }
     }
 
@@ -58,6 +60,7 @@ impl SetupChange {
     pub fn is_empty(&self) -> bool {
         self.board.as_ref().is_none_or(|(a, b)| a == b)
             && self.project.as_ref().is_none_or(|(a, b)| a == b)
+            && self.embedded.as_ref().is_none_or(|(a, b)| a == b)
     }
 }
 
@@ -512,6 +515,12 @@ fn apply_checked(board: &mut Board, commit: &Commit, restoring: bool) -> Result<
     {
         return Err(CommitError::StaleSetup);
     }
+    let embedded = commit.setup.as_ref().and_then(|s| s.embedded.as_ref());
+    if let Some((before, _)) = embedded
+        && board.embedded() != **before
+    {
+        return Err(CommitError::StaleSetup);
+    }
     // KiCad's layers panel removes the items on a dropped layer while the layer is still
     // there, then changes the layers. A commit that puts a state back mirrors that: the layers
     // come back first, then the items on them.
@@ -521,11 +530,17 @@ fn apply_checked(board: &mut Board, commit: &Commit, restoring: bool) -> Result<
             board.set_setup(with_board_symbols(board, before));
             return Err(e);
         }
+        if let Some((_, after)) = embedded {
+            board.set_embedded((**after).clone());
+        }
         return Ok(());
     }
     apply_items(board, commit, restoring)?;
     if let Some((_, after)) = board_setup {
         board.set_setup(with_board_symbols(board, after));
+    }
+    if let Some((_, after)) = embedded {
+        board.set_embedded((**after).clone());
     }
     Ok(())
 }

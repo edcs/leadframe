@@ -76,7 +76,7 @@ pub mod typeinfo;
 pub mod zone;
 
 pub use arena::Arena;
-pub use board::{Board, BoardChild, BoardError, BoardSetup, Header, Variant};
+pub use board::{Board, BoardChild, BoardEmbedded, BoardError, BoardSetup, Header, Variant};
 pub use board_index::BoardIndex;
 pub use board_item::BoardItem;
 pub use board_stackup::{

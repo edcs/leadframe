@@ -1,12 +1,12 @@
-// Ported from KiCad: libs/kimath/include/mmh3_hash.h (MMH3_HASH, addData, addDataV1, digest), libs/kimath/include/hash_128.h (HASH_128::ToString), common/embedded_files.cpp (EMBEDDED_FILES::DecompressAndDecode, Seed) @ 97647cd
-// Deliberate differences: the hash takes the whole data at once, where KiCad's streams it in pieces; the result is the same. The zstd frame's own checksum isn't verified, and a frame that doesn't state its content size is read all the same, where KiCad refuses it. The data is decompressed to be hashed and then dropped; `embedded_file_content` decodes it again for a caller that reads it, such as the font lookup.
+// Ported from KiCad: libs/kimath/include/mmh3_hash.h (MMH3_HASH, addData, addDataV1, digest), libs/kimath/include/hash_128.h (HASH_128::ToString), common/embedded_files.cpp (EMBEDDED_FILES::AddFile, CompressAndEncode, DecompressAndDecode, Seed) @ 97647cd
+// Deliberate differences: a file added here is compressed with ruzstd, where KiCad uses libzstd at level 15, so its data differs from what KiCad would write of the same file; the content and checksum are the same. The hash takes the whole data at once, where KiCad's streams it in pieces; the result is the same. The zstd frame's own checksum isn't verified, and a frame that doesn't state its content size is read all the same, where KiCad refuses it. The data is decompressed to be hashed and then dropped; `embedded_file_content` decodes it again for a caller that reads it, such as the font lookup.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The checksum of an embedded file, and the decoding it needs.
 
 use std::io::Read;
 
-use lf_board::EmbeddedFile;
+use lf_board::{EmbeddedFile, EmbeddedFileType};
 use sha2::{Digest, Sha256};
 
 use crate::base64;
@@ -135,6 +135,56 @@ pub(crate) fn mmh3_v1(data: &[u8]) -> String {
     state.finish(len)
 }
 
+/// The most `DecompressAndDecode` reads back.
+const MAX_CONTENT: usize = 1_000_000_000;
+
+/// The embedded file `EMBEDDED_FILES::AddFile` makes of `data`: compressed with zstd, in base64,
+/// with its checksum (`CompressAndEncode`). `None` for a file KiCad can't add: an empty one, or
+/// one too large for it to read back.
+pub fn embed_file(name: &str, file_type: EmbeddedFileType, data: &[u8]) -> Option<EmbeddedFile> {
+    if data.is_empty() || data.len() > MAX_CONTENT {
+        return None;
+    }
+    Some(EmbeddedFile {
+        name: name.to_string(),
+        file_type,
+        data: base64::encode(&compress(data)?),
+        checksum: mmh3(data),
+    })
+}
+
+/// `data` as a zstd frame that states its content size, which KiCad's reader requires and
+/// ruzstd's encoder leaves out. Blocks that don't read back are replaced by stored ones.
+fn compress(data: &[u8]) -> Option<Vec<u8>> {
+    use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+
+    [CompressionLevel::Fastest, CompressionLevel::Uncompressed]
+        .into_iter()
+        .filter_map(|level| with_content_size(&compress_to_vec(data, level), data.len()))
+        .find(|frame| decode(&base64::encode(frame)).is_ok_and(|read| read == data))
+}
+
+/// ruzstd's frame (the magic number, a descriptor, a window descriptor, the blocks and perhaps
+/// a checksum) with its content size stated in four bytes and no checksum, as `ZSTD_compress`
+/// writes none. `None` for a frame of another shape.
+fn with_content_size(frame: &[u8], size: usize) -> Option<Vec<u8>> {
+    let (magic, rest) = frame.split_first_chunk::<4>()?;
+    let (&descriptor, rest) = rest.split_first()?;
+    let (&window, blocks) = rest.split_first()?;
+    // Anything but a checksum flag means fields this doesn't expect.
+    if descriptor & !0b100 != 0 {
+        return None;
+    }
+    let trailer = if descriptor & 0b100 != 0 { 4 } else { 0 };
+    let blocks = blocks.get(..blocks.len().checked_sub(trailer)?)?;
+    let mut out = Vec::with_capacity(blocks.len() + 10);
+    out.extend_from_slice(magic);
+    out.extend_from_slice(&[0b1000_0000, window]);
+    out.extend_from_slice(&u32::try_from(size).ok()?.to_le_bytes());
+    out.extend_from_slice(blocks);
+    Some(out)
+}
+
 /// The content of an embedded file: its data decoded and decompressed, as
 /// `EMBEDDED_FILES::DecompressAndDecode` leaves it. `None` for data that can't be decoded.
 pub fn embedded_file_content(file: &EmbeddedFile) -> Option<Vec<u8>> {
@@ -152,7 +202,7 @@ fn decode(text: &str) -> Result<Vec<u8>, ()> {
     let mut data = Vec::new();
     decoder.read_to_end(&mut data).map_err(|_| ())?;
     // KiCad refuses more than a gigabyte.
-    if data.len() > 1_000_000_000 {
+    if data.len() > MAX_CONTENT {
         return Err(());
     }
     Ok(data)
@@ -251,6 +301,20 @@ mod tests {
         let block = [7u8; 16];
         assert_eq!(mmh3(&block), mmh3_v1(&block));
         assert_ne!(mmh3(&[1, 2, 3, 4]), mmh3_v1(&[1, 2, 3, 4]));
+    }
+
+    /// The frame states its content size and carries no checksum, and reads back.
+    #[test]
+    fn an_added_file_states_its_size_and_reads_back() {
+        for len in [1, 100, 70_000, 600_000] {
+            let data = pattern(len);
+            let file = embed_file("a", EmbeddedFileType::Other, &data).unwrap();
+            let frame = base64::decode(&file.data).unwrap();
+            assert_eq!(frame[4], 0b1000_0000);
+            assert_eq!(frame[6..10], (len as u32).to_le_bytes());
+            assert_eq!(embedded_file_content(&file), Some(data));
+        }
+        assert!(embed_file("a", EmbeddedFileType::Other, &[]).is_none());
     }
 
     #[test]

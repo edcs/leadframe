@@ -380,8 +380,9 @@ impl Document {
             self.connectivity
                 .set_threads(lf_connectivity::default_threads());
         }
-        if layers {
-            // Each footprint child's text is written for the board's layers.
+        if layers || setup.embedded.is_some() {
+            // Each footprint child's text is written for the board's layers, and outline-font
+            // text for the fonts the board embeds.
             self.footprint_texts = FootprintTexts::default();
         }
         let (nets, variables) = index_settings(self.project_view.as_ref());

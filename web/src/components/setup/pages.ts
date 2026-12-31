@@ -15,8 +15,6 @@ export interface SetupNode {
 const RULES = 'waits for design rule checks';
 const ZONES = 'waits for zones and teardrops';
 const ROUTING = 'waits for routing';
-/** A page that neither the server nor this dialog has. */
-const EMBEDDING = 'waits for embedded file editing';
 
 const offered = (title: string, page: string): SetupNode => ({ title, page });
 const waits = (title: string, page: string, note: string): SetupNode => ({ title, page, note });
@@ -66,7 +64,7 @@ export const SETUP_PAGES: SetupNode[] = [
       waits('Violation Severity', 'violation_severity', RULES),
     ],
   },
-  { title: 'Board Data', children: [waits('Embedded Files', 'embedded_files', EMBEDDING)] },
+  { title: 'Board Data', children: [offered('Embedded Files', 'embedded_files')] },
 ];
 
 /** The tree as a list, each node with how deep it is. */

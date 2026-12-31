@@ -53,8 +53,9 @@ use crate::session::{Frame, SessionHandle, Subscription};
 /// (and the client resynced if it falls further behind).
 const OUTGOING_CAPACITY: usize = 64;
 
-/// The largest message a client may send, in bytes.
-pub const MAX_INCOMING: usize = 1 << 20;
+/// The largest message a client may send, in bytes. A file embedded from the browser comes
+/// in its command in base64, so this holds one of nearly 48 MiB.
+pub const MAX_INCOMING: usize = 64 << 20;
 
 /// Upgrades a request to a WebSocket, if its origin is the server's own.
 pub async fn upgrade(
@@ -66,8 +67,7 @@ pub async fn upgrade(
     if !state.guard.allows_origin(request.headers(), &host) {
         return forbidden("WebSocket connections are only taken from this server's own pages");
     }
-    // A frame from the browser is one command; a megabyte is far more than any needs, and
-    // stops a client from making the server hold the default 64 MiB per message.
+    // A frame from the browser is one command.
     let ws = ws
         .max_message_size(MAX_INCOMING)
         .max_frame_size(MAX_INCOMING);

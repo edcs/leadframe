@@ -362,7 +362,6 @@ describe('Board Setup', () => {
       constraints: 'waits for design rule checks',
       zones: 'waits for zones and teardrops',
       tuning_profiles: 'waits for routing',
-      embedded_files: 'waits for embedded file editing',
     });
     const offered = pages.filter(({ node }) => !node.note).map(({ node }) => node.page);
     expect(offered).toEqual(Object.keys(PANELS));

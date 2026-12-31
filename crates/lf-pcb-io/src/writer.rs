@@ -14,7 +14,7 @@ use lf_board::{Board, BoardChild, BoardItem, ItemId, KicadT, LayerTable, PcbLaye
 use lf_geom::TransformTrs;
 use lf_sexpr::Node;
 
-use crate::format::embedded_files::format_board_embedded;
+use crate::format::embedded_files::{format_board_embedded, format_own_embedded};
 use crate::format::format_item;
 use crate::format::header::{format_header, format_net_chains, format_transport_net_classes};
 use crate::format::zone::compare_zones;
@@ -405,6 +405,25 @@ pub fn write_board_header_transport(board: &Board) -> String {
     // A legacy board's own net classes follow the setup, as the board's replica text has them.
     let at = setup_at.unwrap_or(list.len());
     list.splice(at..at, format_transport_net_classes(board));
+    lf_sexpr::to_kicad_text(&Node::List(list))
+}
+
+/// The board's `embedded_fonts` and its own embedded files as replica text: a `kicad_pcb` with
+/// no items, which [`crate::read_board`] reads into a board whose [`Board::embedded`] is this
+/// board's. For telling a replica of a change to them.
+pub fn write_board_embedded_transport(board: &Board) -> String {
+    let mut list = vec![
+        Node::Symbol("kicad_pcb".into()),
+        pair(
+            "version",
+            Node::Number(SEXPR_BOARD_FILE_VERSION.to_string()),
+        ),
+        pair("generator", Node::Str(GENERATOR.into())),
+        pair("generator_version", Node::Str(GENERATOR_VERSION.into())),
+    ];
+    let (fonts, files) = format_own_embedded(board);
+    list.push(fonts);
+    list.extend(files);
     lf_sexpr::to_kicad_text(&Node::List(list))
 }
 

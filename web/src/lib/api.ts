@@ -5158,6 +5158,10 @@ export type SetupChanged = {
    */
   board?: string | null;
   /**
+   * The board's `embedded_fonts` and its own embedded files, with their data, in replica text: a `kicad_pcb` with no items. Left out when neither changed.
+   */
+  embedded?: string | null;
+  /**
    * The net classes and assignments the board reads now, as a snapshot gives them, in the `.kicad_pro`'s `net_settings` form; empty for a board with no project file whose project is as it was read. Left out when the project didn't change.
    */
   net_settings?: unknown;
