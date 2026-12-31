@@ -537,6 +537,37 @@ mod tests {
         assert_eq!(a.intersect(&Seg::new(v(0, 1), v(10, 1))), None);
     }
 
+    /// KiCad's `IntersectZeroLengthSegments`, the case from Alex's list: a point beside a
+    /// diagonal segment doesn't meet it, in either order.
+    #[test]
+    fn a_point_beside_a_segment_does_not_meet_it() {
+        let point = Seg::new(v(56_800_000, 84_576_000), v(56_800_000, 84_576_000));
+        let seg = Seg::new(v(57_985_600, 84_350_400), v(56_800_000, 85_536_000));
+        assert_eq!(point.intersect(&seg), None);
+        assert_eq!(seg.intersect(&point), None);
+        // A point on the segment still meets it.
+        let on = Seg::new(v(5, 5), v(5, 5));
+        assert_eq!(on.intersect(&Seg::new(v(5, 0), v(5, 10))), Some(v(5, 5)));
+    }
+
+    /// `SquaredDistance` works an axis-aligned segment out exactly, where the projection in
+    /// doubles loses the low digits at large coordinates.
+    #[test]
+    fn an_axis_aligned_segment_gives_the_exact_squared_distance() {
+        let across = Seg::new(v(-1_234_567_891, 0), v(1_987_654_321, 0));
+        assert_eq!(
+            across.squared_distance(v(7, 1_234_567_897)),
+            1_524_157_892_303_002_609
+        );
+        let down = Seg::new(v(0, -1_234_567_891), v(0, 1_987_654_321));
+        assert_eq!(
+            down.squared_distance(v(1_234_567_897, 7)),
+            1_524_157_892_303_002_609
+        );
+        // Past an end, the distance is to that end.
+        assert_eq!(across.squared_distance(v(1_987_654_331, 0)), 100);
+    }
+
     #[test]
     fn the_wide_rescale_agrees_with_the_narrow_one() {
         // Products just under the 128-bit limit take the narrow path; both paths agree.
