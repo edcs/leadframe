@@ -1,4 +1,4 @@
-<!-- Ported from KiCad: common/dialogs/panel_embedded_files.cpp (PANEL_EMBEDDED_FILES: TransferDataToWindow, AddEmbeddedFile, RemoveEmbeddedFile, onFontEmbedClick, common/dialogs/panel_embedded_files_base.cpp (the layout and labels) @ 97647cd -->
+<!-- Ported from KiCad: common/dialogs/panel_embedded_files.cpp (PANEL_EMBEDDED_FILES: TransferDataToWindow, AddEmbeddedFile, RemoveEmbeddedFile, onFontEmbedClick), common/dialogs/panel_embedded_files_base.cpp (the layout and labels) @ 97647cd -->
 <!-- Deliberate differences: a name already listed is asked about whatever the new file holds, where KiCad compares the contents first, and a file only footprints hold is refused. "Embed fonts" hides the font files it takes out, as the board was when the page was read, and changing it back shows them again, so only a box left changed at OK takes any out; the fonts the text uses are embedded by the server at OK, so they are listed when the dialog is next opened. Files added at once are limited by the size of one command. There is no Export... and no menu to copy a reference. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
