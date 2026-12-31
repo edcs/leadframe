@@ -60,10 +60,17 @@ diff <(grep -v '(uuid ' A.kicad_pcb) <(grep -v '(uuid ' B.kicad_pcb)
 - The two saved boards match apart from UUIDs (same footprints, positions, nets, track):
   Result:
 
-Repeat steps 3 to 6 with Ctrl+Shift+V (Paste Special) in both programs, choosing "Clear
-reference designators" and ticking "Clear net assignments", into
-`target/hand/leadframe/second.kicad_pcb` and a fresh copy of `corpus/edits/empty.kicad_pcb` in
-KiCad.
+Then the same with Paste Special:
+
+1. Make a fresh KiCad target: `cp corpus/edits/empty.kicad_pcb target/hand/kicad/special.kicad_pcb`.
+2. In Leadframe, open `http://127.0.0.1:4320/?board=second.kicad_pcb`.
+3. Copy in KiCad as in step 3 above. In Leadframe's tab press Ctrl+Shift+V, choose "Clear
+   reference designators on all pasted symbols", tick "Clear net assignments" and press OK.
+   Click on the sheet, press Shift+P for X 100, Y 100 from the grid origin, and press Ctrl+S.
+4. In KiCad, open `target/hand/kicad/special.kicad_pcb`, press Ctrl+Shift+V with the same
+   choices, click, Shift+P to X 100, Y 100 from the grid origin, and save.
+5. Compare `target/hand/kicad/special.kicad_pcb` with `target/hand/leadframe/second.kicad_pcb`
+   using the `diff` above.
 
 - Paste Special gives the same board in both:
   Result:
