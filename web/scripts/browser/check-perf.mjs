@@ -3,12 +3,13 @@
 // pick takes (what a click selects, and the items under the pointer) and the cost of each
 // update of a footprint drag. The drags end with Esc and commit nothing, but run it on a
 // scratch copy of the board all the same. A width typed into the Properties panel is then sent
-// for one track, again and again, which does change the board. Exits 1 when the median pick
-// takes 2 ms or more, when the frame after a drag update is too slow (see the drag section), or
-// when a property change takes too long (see the property section).
+// for one track, again and again, and 1000 copied items are pasted, which do change the board.
+// Exits 1 when the median pick takes 2 ms or more, when the frame after a drag update is too slow
+// (see the drag section), when a property change takes too long (see the property section), or
+// when a paste does (see the paste section).
 //
 //   node web/scripts/browser/check-perf.mjs --board vcu118.kicad_pcb [--webgpu] [--drag-only]
-//     [--property-only]
+//     [--property-only] [--paste-only]
 import { flags, launch, openBoard } from './lib.mjs';
 
 const f = flags();
@@ -25,9 +26,11 @@ try {
   }));
   console.log(JSON.stringify({ loadMs: load, ...info }));
   let pickFailed = false;
-  // `--drag-only` skips to the drags, and `--property-only` to the property change: the pan,
-  // zoom and pick figures take minutes on a software rasteriser.
-  if (!f['drag-only'] && !f['property-only']) {
+  // `--drag-only` skips to the drags, `--property-only` to the property change and
+  // `--paste-only` to the paste: the pan, zoom and pick figures take minutes on a software
+  // rasteriser.
+  const only = f['drag-only'] || f['property-only'] || f['paste-only'];
+  if (!only) {
     await page.evaluate(() => {
       window.__gaps = [];
       let last = performance.now();
@@ -145,9 +148,9 @@ try {
   // the baseline itself is over that (a software rasteriser on a big board), it must instead
   // be within DRAG_OVER_BASELINE_MS of the baseline's median. The largest footprint's figures
   // are reported, not checked.
-  if (f['property-only']) await property(page);
-  else await drags(page);
-  if (!f['property-only'] && !f['drag-only']) await property(page);
+  if (!only || f['drag-only']) await drags(page);
+  if (!only || f['property-only']) await property(page);
+  if (!only || f['paste-only']) await paste(page);
   if (pickFailed) process.exitCode = 1;
 } finally {
   await browser.close();
@@ -361,4 +364,119 @@ async function property(page) {
     });
   });
   console.log(JSON.stringify({ selectionWithPanel: large }));
+}
+
+// Pasting 1000 items: 100 footprints and 900 tracks and vias near the middle of the board are
+// copied with `copy_items`, as Ctrl+C copies them, and the text put on the system clipboard.
+// Ctrl+V then draws them at the pointer and a click drops them, PASTES times at different
+// points. Each paste is timed in the page from the Ctrl+V key to the ghost drawn, and from the
+// click to the change set applied and on to the frame after; their sum, the paste as a person
+// waits for it, must take a median of PASTE_MS or less. The click's figures are split into when
+// the command left, when the change set reached the viewer and how long the viewer took to apply
+// it.
+async function paste(page) {
+  const PASTES = 5;
+  const PASTE_MS = 1000;
+  const q = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))];
+  const stat = (a) => ({ median: q(a, 0.5), p95: q(a, 0.95), samples: a.length });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.keyboard.press('Home');
+  await page.waitForTimeout(300);
+  const copied = await page.evaluate(async () => {
+    const { viewer, store } = window.__leadframe;
+    const middle = (() => {
+      const r = document.querySelector('canvas').getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      return viewer.cursor((r.width / 2) * dpr, (r.height / 2) * dpr, '');
+    })();
+    const near = (items, n) =>
+      items
+        .map((i) => ({ i, d: Math.hypot(i.position_mm.x - middle.x, i.position_mm.y - middle.y) }))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, n)
+        .map(({ i }) => i.id);
+    const footprints = near(viewer.find(JSON.stringify({ kinds: ['footprint'], limit: 10000 }), '').items, 100);
+    const copper = near(viewer.find(JSON.stringify({ kinds: ['track', 'via'], limit: 10000 }), '').items, 900);
+    const ids = [...footprints, ...copper];
+    const result = await store.read({ command: 'copy_items', ids, x: middle.x, y: middle.y });
+    await navigator.clipboard.writeText(result.text);
+    store.select([]);
+    window.__pastes = [];
+    let start = null;
+    let sample = null;
+    addEventListener(
+      'keydown',
+      (e) => {
+        if (e.key === 'v' && (e.ctrlKey || e.metaKey)) sample = { pressed: performance.now() };
+      },
+      true,
+    );
+    addEventListener(
+      'pointerdown',
+      () => {
+        if (sample?.ghost !== undefined) start = performance.now();
+      },
+      true,
+    );
+    const show = viewer.show_ghost.bind(viewer);
+    viewer.show_ghost = (...args) => {
+      const out = show(...args);
+      if (sample) sample.ghost = performance.now() - sample.pressed;
+      return out;
+    };
+    // When the paste command left for the server after the click.
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      if (start !== null && sample && typeof data === 'string' && data.includes('"command":"paste"')) {
+        sample.sent = performance.now() - start;
+      }
+      return send.call(this, data);
+    };
+    // When the change set reached the viewer after the click, and how long the viewer took to
+    // apply it: the rest of `applied` is the server's paste and the wait for the main thread.
+    const apply = viewer.apply_change_set.bind(viewer);
+    viewer.apply_change_set = (text) => {
+      const at = performance.now();
+      const out = apply(text);
+      if (start !== null && sample) sample.apply = { reached: at - start, ms: performance.now() - at };
+      return out;
+    };
+    store.revision.subscribe(() => {
+      if (start === null || !sample) return;
+      const done = { ghost: sample.ghost, applied: performance.now() - start, sent: sample.sent, ...sample.apply };
+      const from = start;
+      start = sample = null;
+      requestAnimationFrame(() => window.__pastes.push({ ...done, frame: performance.now() - from }));
+    });
+    return { items: ids.length, footprints: footprints.length, bytes: result.text.length };
+  });
+  const box = await page.evaluate(() => {
+    const r = document.querySelector('canvas').getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  });
+  for (let i = 0; i < PASTES; i++) {
+    const x = box.left + box.width * (0.2 + 0.15 * i);
+    const y = box.top + box.height * (0.3 + 0.1 * (i % 2));
+    await page.mouse.move(x, y);
+    await page.keyboard.press('Control+v');
+    await page.waitForFunction(() => window.__leadframe.store.mover.moving(), null, { timeout: 60000 });
+    await page.mouse.click(x, y);
+    await page.waitForFunction((n) => window.__pastes.length > n, i, { timeout: 60000 });
+  }
+  const pastes = await page.evaluate(() => window.__pastes);
+  const out = {
+    ...copied,
+    ghostMs: stat(pastes.map((p) => p.ghost)),
+    appliedMs: stat(pastes.map((p) => p.applied)),
+    commandSentMs: stat(pastes.map((p) => p.sent)),
+    changeSetReachedMs: stat(pastes.map((p) => p.reached)),
+    applyChangeSetMs: stat(pastes.map((p) => p.ms)),
+    nextFrameMs: stat(pastes.map((p) => p.frame)),
+    totalMs: stat(pastes.map((p) => p.ghost + p.frame)),
+  };
+  console.log(JSON.stringify({ paste: out }));
+  if (out.totalMs.median > PASTE_MS) {
+    console.log(`FAIL pasting ${copied.items} items takes a median over ${PASTE_MS} ms`);
+    process.exitCode = 1;
+  }
 }
