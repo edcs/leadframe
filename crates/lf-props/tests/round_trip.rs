@@ -2032,6 +2032,24 @@ fn drill_chart_settings_rebuild_its_cells() {
     );
 }
 
+/// A drill chart goes on a documentation layer, as KiCad's reader refuses one anywhere else.
+#[test]
+fn a_drill_chart_is_kept_on_a_documentation_layer() {
+    let board = board(EVERY_ITEM_BOARDS[2]);
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::DrillChart(_)));
+    let result = set(&board, &id, "Layer", json!("F.Cu"), &frame);
+    assert!(
+        matches!(&result, Err(PropError::BadValue(m)) if m.contains("documentation layer")),
+        "{result:?}"
+    );
+    let item = set(&board, &id, "Layer", json!("Cmts.User"), &frame).expect("it sets");
+    let BoardItem::DrillChart(chart) = &item else {
+        panic!("a drill chart")
+    };
+    assert_eq!(chart.table.layer, lf_board::PcbLayerId::CMTS_USER);
+}
+
 /// A setting that would give a hole class a new drill symbol changes the board's symbol
 /// profile, which a property can't, so it is refused until board-wide tools come.
 #[test]

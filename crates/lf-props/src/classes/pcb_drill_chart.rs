@@ -1,15 +1,18 @@
 // Ported from KiCad: pcbnew/pcb_drill_chart.cpp (PCB_DRILL_CHART_DESC, SetShowTotals), pcbnew/pcb_drill_chart.h (SetIncludePlated, SetIncludeNonPlated, SetIncludeVias, SetIncludeSlots, SetIncludeBackdrills, SetIncludeCastellated), pcbnew/pcb_generated_table.cpp (PCB_GENERATED_TABLE_DESC, GetRowHeightProp, GetFontNameProp, GetFontSizeProp, dataRows, firstCell), pcbnew/pcb_generated_table.h (SetUnits, GetUnits, SetPrecision, GetPrecision) @ 97647cd
-// Deliberate differences: KiCad leaves a changed chart to the commit, which rebuilds a generated table whose settings changed; here the setters of `Show Totals`, the `Include Holes` flags, `Units` and `Decimal Places` rebuild the cells at once when the setting changed, as the commit's `RefreshGeneratedTables` would (`RebuildCells` with a `GENERATED_TABLE_REFRESH`). A change that would give a hole class a new drill symbol is refused until board-wide tools come: the symbol goes into the board's drill symbol profile, which is board state, not an item a property can change. `Row Height`, `Font Name` and `Font Size` are read as KiCad reads them (the first data row's height, the first cell's font) and a change is refused until board-wide tools come: setting them lays every cell out again. A chart that differs between cells shows the first one's value, where KiCad's panel shows it as mixed.
+// Deliberate differences: KiCad leaves a changed chart to the commit, which rebuilds a generated table whose settings changed; here the setters of `Show Totals`, the `Include Holes` flags, `Units` and `Decimal Places` rebuild the cells at once when the setting changed, as the commit's `RefreshGeneratedTables` would (`RebuildCells` with a `GENERATED_TABLE_REFRESH`). A change that would give a hole class a new drill symbol is refused until board-wide tools come: the symbol goes into the board's drill symbol profile, which is board state, not an item a property can change. `Row Height`, `Font Name` and `Font Size` are read as KiCad reads them (the first data row's height, the first cell's font) and a change is refused until board-wide tools come: setting them lays every cell out again. A chart that differs between cells shows the first one's value, where KiCad's panel shows it as mixed. `Layer` offers the documentation layers only and refuses any other: KiCad's panel takes every layer, but its reader refuses a drill chart that isn't on a documentation layer, so the board would no longer load.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `PCB_DRILL_CHART`'s and `PCB_GENERATED_TABLE`'s properties, and the drill chart table.
 
-use lf_board::{Board, BoardItem, DrillChart, GeneratedTableRefresh, GeneratedUnits, ItemId};
+use lf_board::{
+    Board, BoardItem, DrillChart, GeneratedTableRefresh, GeneratedUnits, ItemId, PcbLayerId,
+    is_documentation_layer,
+};
 
 use crate::classes::{board_item, pcb_table};
 use crate::desc::{PropError, PropType, PropertyDesc};
 use crate::frame::ResolvedFrame;
-use crate::value::{PropValue, as_bool, as_number, choice, choice_name, length};
+use crate::value::{PropValue, as_bool, as_number, as_text, choice, choice_name, length};
 
 const CHART: &str = "PCB_DRILL_CHART";
 const GENERATED: &str = "PCB_GENERATED_TABLE";
@@ -228,6 +231,33 @@ pub static PLATED: PropertyDesc = PropertyDesc::new(
     get_plated,
 )
 .with_set(set_plated);
+/// `BOARD_ITEM`'s `SetLayer`, refusing a layer a drill chart can't be read back on.
+fn set_layer_prop(
+    board: &Board,
+    id: &ItemId,
+    item: &mut BoardItem,
+    v: PropValue,
+    frame: &ResolvedFrame,
+) -> Result<(), PropError> {
+    let name = as_text(&LAYER, &v)?;
+    if PcbLayerId::from_name(name).is_some_and(|l| !is_documentation_layer(l)) {
+        return Err(PropError::BadValue(format!(
+            "a drill chart goes on a documentation layer, not {name}"
+        )));
+    }
+    board_item::set_layer_prop(board, id, item, v, frame)
+}
+
+/// Replaces `BOARD_ITEM`'s `Layer`, with the documentation layers for its choices.
+pub static LAYER: PropertyDesc = PropertyDesc::new(
+    "Layer",
+    board_item::BASIC,
+    board_item::CLASS,
+    PropType::Layer,
+    board_item::get_layer,
+)
+.with_set(set_layer_prop)
+.with_documentation_layers();
 pub static NON_PLATED: PropertyDesc = PropertyDesc::new(
     "Non-plated Holes",
     INCLUDE_GROUP,
@@ -335,7 +365,7 @@ pub static PROPERTIES: &[&PropertyDesc] = &[
 pub static TABLE: &[&PropertyDesc] = &[
     &board_item::POSITION_X,
     &board_item::POSITION_Y,
-    &board_item::LAYER,
+    &LAYER,
     &board_item::LOCKED,
     &pcb_table::START_X,
     &pcb_table::START_Y,
