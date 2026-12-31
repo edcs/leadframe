@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/board_exchange_footprint.cpp (BOARD::ExchangeFootprint, processTextItem, matchItemsBySimilarity), pcbnew/dialogs/dialog_exchange_footprints.cpp (DIALOG_EXCHANGE_FOOTPRINTS constructor defaults, isMatch, processMatchingFootprints, processFootprint), pcbnew/footprint_utils.cpp (ComputeFootprintShift), common/item_realignment.cpp (Snap90Degrees, ORTHO_ITEM_REALIGNER::GetTransform), pcbnew/pad.cpp, pcbnew/padstack.cpp, pcbnew/pcb_shape.cpp, common/eda_shape.cpp, common/eda_text.cpp (Levenshtein), pcbnew/pcb_text.cpp, pcbnew/pcb_textbox.cpp, pcbnew/pcb_field.cpp, pcbnew/zone.cpp, pcbnew/pcb_group.cpp, pcbnew/pcb_point.cpp, pcbnew/pcb_dimension.cpp, pcbnew/pcb_barcode.cpp, pcbnew/pcb_table.cpp, pcbnew/pcb_reference_image.cpp, common/reference_image.cpp (the Similarity of each), libs/core/include/core/kicad_algo.h (longest_common_subset) @ e3efa3e
+// Ported from KiCad: pcbnew/board_exchange_footprint.cpp (BOARD::ExchangeFootprint, processTextItem, matchItemsBySimilarity), pcbnew/dialogs/dialog_exchange_footprints.cpp (DIALOG_EXCHANGE_FOOTPRINTS constructor defaults, isMatch, processMatchingFootprints, processFootprint), pcbnew/footprint_utils.cpp (ComputeFootprintShift), common/item_realignment.cpp (Snap90Degrees, ORTHO_ITEM_REALIGNER::GetTransform), pcbnew/pad.cpp, pcbnew/padstack.cpp, pcbnew/pcb_shape.cpp, common/eda_shape.cpp, common/eda_text.cpp (Levenshtein), pcbnew/pcb_text.cpp, pcbnew/pcb_textbox.cpp, pcbnew/pcb_field.cpp, pcbnew/zone.cpp, pcbnew/pcb_group.cpp, pcbnew/pcb_point.cpp, pcbnew/pcb_dimension.cpp, pcbnew/pcb_barcode.cpp, pcbnew/pcb_table.cpp, pcbnew/pcb_reference_image.cpp, common/reference_image.cpp (the Similarity of each), libs/core/include/core/kicad_algo.h (longest_common_subset) @ 97647cd
 // Deliberate differences: the dialog's choices are the command's arguments, with the dialog's defaults for the mode; "selected footprints" is a list of UUIDs or references. A footprint's library footprint that can't be read is listed `not_found`, as one that isn't there. A footprint scaled by its transform is refused (`unsupported`) unless `reset_transform`, as Leadframe can't rescale one yet. Pad numbers pair up for the pad-position match in the order the existing footprint lists its pads, where KiCad's go through a hash map, and ties between equally similar items go to the earlier item in each footprint's list, where KiCad's go by pointer order. Similarity compares pad, point, text and shape positions on the board, and a zone's corners, a text box's position and a barcode's or image's position as Leadframe keeps them, in the library frame; derived data it doesn't keep (a bezier's flattened points, a custom padstack name, a pad's local ratsnest setting, a text's hyperlink) isn't compared or copied. A group with no members is 0 similar, where KiCad divides by zero. A footprint has at most one extruded 3D body here, so the existing footprint's body replaces the library's when 3D models are kept, where KiCad appends it to the library's list. A footprint unchanged by the exchange makes no change to the board, where KiCad's commit replaces it with an equal copy; one that changed is one commit for the whole call, as KiCad's is. The reporter's text is `status`, `shifted` and, in update mode, `pads` (`ComparePads`), and no revision text is formed. Outline-font text the exchange leaves without glyphs is refused when no font is found for it, as `set_properties` refuses it (`text_layout::check_layout`), where KiCad would set it in its stroke font; the library footprint's own text isn't checked as it is read, since the board's text effects may replace its face.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -429,7 +429,7 @@ fn exchange_footprint(
         }
     };
 
-    // Pads: matched pads keep their UUID, pin data, overrides unless reset, and net.
+    // Pads: matched pads keep their UUID and overrides unless reset.
     let pad_matches = match_by_similarity(&ex_fp.pads, &new_fp.pads, |a, b| {
         let mut s = sim(a, b);
         if let (Some(BoardItem::Pad(pa)), Some(BoardItem::Pad(pb))) = (board.item(a), work.item(b))
@@ -470,14 +470,44 @@ fn exchange_footprint(
         remap.insert(*n, *old);
     }
 
+    let mut matched_pads: HashMap<ItemId, ItemId> = HashMap::new();
     for (old, n) in &pad_matches {
         remap.insert(*n, *old);
+        matched_pads.insert(*n, *old);
         let Some(BoardItem::Pad(old_pad)) = board.item(old) else {
             continue;
         };
         work.edit_item(n, |item| {
             if let BoardItem::Pad(pad) = item {
                 take_from_matched_pad(pad, old_pad, o.reset_clearance_overrides);
+            }
+        });
+    }
+    // Pin data and net come from the matched pad, or, as the closest pad may be another pin,
+    // from the old pad with the same number, which is always the same pin.
+    let old_pad = |k: &ItemId| match board.item(k) {
+        Some(BoardItem::Pad(p)) => Some(p),
+        _ => None,
+    };
+    for n in &new_fp.pads {
+        let Some(BoardItem::Pad(new_pad)) = work.item(n) else {
+            continue;
+        };
+        let mut pin = matched_pads.get(n).and_then(old_pad);
+        let number = &new_pad.number;
+        if !number.is_empty()
+            && pin.is_none_or(|p| p.number != *number)
+            && let Some(same) = ex_fp
+                .pads
+                .iter()
+                .filter_map(old_pad)
+                .find(|p| p.number == *number)
+        {
+            pin = Some(same);
+        }
+        work.edit_item(n, |item| {
+            if let BoardItem::Pad(pad) = item {
+                take_pin(pad, pin.map(|p| &**p));
             }
         });
     }
@@ -626,11 +656,17 @@ fn exchange_footprint(
     })
 }
 
-/// A matched pad takes the old pad's pin data, its clearance overrides unless they are reset,
-/// and its net when it is on copper.
+/// A pad takes the pin data and net of the old pad that is its pin, and with none is unconnected.
+fn take_pin(pad: &mut Pad, pin: Option<&Pad>) {
+    if let Some(old) = pin {
+        pad.pin_function = old.pin_function.clone();
+        pad.pin_type = old.pin_type.clone();
+    }
+    pad.net = pin.and_then(|old| old.net.clone());
+}
+
+/// A matched pad takes the old pad's clearance overrides unless they are reset.
 fn take_from_matched_pad(pad: &mut Pad, old: &Pad, reset_clearance_overrides: bool) {
-    pad.pin_function = old.pin_function.clone();
-    pad.pin_type = old.pin_type.clone();
     if !reset_clearance_overrides {
         let all = PcbLayerId::F_CU;
         *pad.padstack.clearance_mut(all) = old.padstack.clearance(all);
@@ -646,8 +682,6 @@ fn take_from_matched_pad(pad: &mut Pad, old: &Pad, reset_clearance_overrides: bo
             to.thermal_gap = from.thermal_gap;
         }
     }
-    let on_copper = pad.layer_set().seq().iter().any(|l| l.is_copper());
-    pad.net = if on_copper { old.net.clone() } else { None };
 }
 
 /// The rest of `ExchangeFootprint`: fabrication attributes, clearance overrides and 3D models

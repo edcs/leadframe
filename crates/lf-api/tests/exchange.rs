@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_exchange_pad_changes.cpp (EXCHANGE_PAD_CHANGES_FIXTURE, PadMoveIsCounted, SharedPadNumbersPairByPosition) @ e3efa3e
+// Ported from KiCad: qa/tests/pcbnew/test_exchange_pad_changes.cpp (EXCHANGE_PAD_CHANGES_FIXTURE, PadMoveIsCounted, SharedPadNumbersPairByPosition) @ 97647cd
 // Deliberate differences: the `exchange_footprints` tests after the two ported ones are Leadframe's own, run through the public interface on a board and library written here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -416,6 +416,40 @@ fn pad_nets_follow_kicads_matching_when_pads_change() {
         let fp = footprint(&mut ws, "R1");
         assert_eq!(fp["position_mm"], json!({"x": x, "y": 100.0}));
     }
+}
+
+/// A library pad left without a match takes the pin, and so the net, of the old pad with its
+/// number, as KiCad's `ExchangeFootprint` does: the closest pad may be another pin, but pads
+/// that share a number are always the same pin.
+#[test]
+fn an_unmatched_pad_takes_the_net_of_the_old_pad_with_its_number() {
+    let (mut ws, dir) = opened("nets-shared-number");
+    let text = footprint_text(
+        "R_Two2",
+        "REF**",
+        (-1.0, 0.0),
+        (1.0, 0.0),
+        Some((1.0, 1.5)),
+        false,
+        "",
+    )
+    .replace("(pad \"3\"", "(pad \"2\"");
+    std::fs::write(dir.join("fix.pretty/R_Two2.kicad_mod"), text).unwrap();
+    exchange(
+        &mut ws,
+        json!({"mode": "change", "match": {"ids": ["R1"]}, "new_lib_id": "Fix:R_Two2"}),
+    )
+    .unwrap();
+    let mut nets = pad_nets(&footprint(&mut ws, "R1"));
+    nets.sort();
+    assert_eq!(
+        nets,
+        [
+            ("1".into(), "SIG".into()),
+            ("2".into(), "GND".into()),
+            ("2".into(), "GND".into())
+        ]
+    );
 }
 
 #[test]
