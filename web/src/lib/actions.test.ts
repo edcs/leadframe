@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 import * as actions from './actions';
-import { BoardStore, type Mover } from './stores';
+import { BoardStore, SHOW_LIMIT_MS, type Mover } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 import { CommandError } from './ws';
 
@@ -35,7 +35,34 @@ const refuse = (message: string) => {
   };
 };
 
+describe('select all', () => {
+  it('takes a box as wide as board coordinates reach', async () => {
+    viewer.inBox = ['a', 't'];
+    await actions.selectAll(store);
+    const far = 2147.483648;
+    expect(viewer.areas).toEqual([[-far, -far, far, far, false]]);
+    expect(get(store.selection)).toEqual(['a', 't']);
+  });
+});
+
+describe('refusals', () => {
+  it('titles an item whose ID has regular expression characters', async () => {
+    const id = 'a(+.*[$';
+    viewer.footprintList.push({ ...viewer.footprintList[0], id, reference: 'U9' });
+    refuse(`${id} is locked`);
+    store.select([id]);
+    await actions.rotateCcw(store);
+    expect(get(store.notice)?.text).toBe('Footprint U9 is locked');
+  });
+});
+
 describe('turns and flips', () => {
+  it('turns a selected group as a whole', async () => {
+    store.select(['g']);
+    await actions.rotateCcw(store);
+    expect(sent()).toMatchObject([{ command: 'rotate_items', ids: ['g'] }]);
+  });
+
   it('rotate_sends_rotate_items_with_90_and_the_selection', async () => {
     store.select(['a', 't']);
     expect(await actions.rotateCcw(store)).toBe(true);
@@ -208,12 +235,61 @@ describe('duplicate', () => {
     expect(sent().at(-1)).toEqual({ expected_revision: 3, command: 'undo' });
   });
 
-  it('moves nothing when the copies never arrive', async () => {
+  it('waits for its own revision, however late the change set is', async () => {
+    vi.useFakeTimers();
+    let started = 0;
+    store.mover = mover({ startMoveTool: () => void started++ });
+    link.reply = async () => ({ revision: 4, added: ['t'] });
+    store.select(['a']);
+    const done = actions.duplicate(store);
+    await vi.advanceTimersByTimeAsync(10_000);
+    change(3);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get(store.selection)).toEqual(['a']);
+    change(4);
+    expect(await done).toBe(true);
+    expect(get(store.selection)).toEqual(['t']);
+    expect(started).toBe(1);
+    vi.useRealTimers();
+  });
+
+  it('says so and moves nothing when the change set never arrives', async () => {
+    vi.useFakeTimers();
+    let started = 0;
+    store.mover = mover({ startMoveTool: () => void started++ });
+    link.reply = async () => ({ revision: 3, added: ['t'] });
+    store.select(['a']);
+    const done = actions.duplicate(store);
+    await vi.advanceTimersByTimeAsync(SHOW_LIMIT_MS);
+    await done;
+    expect(started).toBe(0);
+    expect(get(store.selection)).toEqual(['a']);
+    expect(get(store.notice)?.text).toMatch(/haven’t reached this page/);
+    vi.useRealTimers();
+  });
+
+  it('gives up quietly when another board is opened meanwhile', async () => {
+    let started = 0;
+    store.mover = mover({ startMoveTool: () => void started++ });
+    link.reply = async () => ({ revision: 3, added: ['t'] });
+    store.select(['a']);
+    const done = actions.duplicate(store);
+    await settle();
+    store.openBoard('c');
+    await done;
+    expect(started).toBe(0);
+    expect(get(store.notice)).toBeNull();
+  });
+
+  it('moves nothing when the change set lacks the copies', async () => {
     let started = 0;
     store.mover = mover({ startMoveTool: () => void started++ });
     link.reply = async () => ({ revision: 3, added: ['nowhere'] });
     store.select(['a']);
-    await actions.duplicate(store);
+    const done = actions.duplicate(store);
+    await settle();
+    change(3);
+    await done;
     expect(started).toBe(0);
   });
 });

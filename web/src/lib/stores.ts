@@ -350,6 +350,8 @@ export function sameBoard(requested: string | null, served: string): boolean {
 const NOTICE_MS = 4000;
 /** How long a command waits for the change set of the one before it. */
 const SETTLE_MS = 500;
+/** How long `shows` waits for a change set before saying it hasn't come. */
+export const SHOW_LIMIT_MS = 30_000;
 
 /** The ratsnest's view options as `set_view_options` takes them: those given. */
 function ratsnestJson(o: Partial<ViewOptions>): Record<string, unknown> {
@@ -1720,6 +1722,40 @@ export class BoardStore {
     return this.settle();
   }
 
+  /** Tells this board from the next one shown; read before a command `shows` waits for. */
+  boardGeneration(): number {
+    return this.generation;
+  }
+
+  /** Waits for the board to show the revision a command of this board made. False if another
+   * board or snapshot takes its place first, or, saying so, if the change never arrives. */
+  shows(revision: unknown, generation: number): Promise<boolean> {
+    if (typeof revision !== 'number') return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let stop: (() => void) | undefined;
+      const finish = (shown: boolean) => {
+        done = true;
+        clearTimeout(timer);
+        stop?.();
+        resolve(shown);
+      };
+      stop = this.revision.subscribe((now) => {
+        if (done) return;
+        // A snapshot of the same board that has the revision shows it too.
+        if (now >= revision) finish(true);
+        else if (generation !== this.generation) finish(false);
+      });
+      // The first call comes from `subscribe` itself, before `stop` is set.
+      if (done) return stop();
+      timer = setTimeout(() => {
+        this.say('The new items haven’t reached this page, so they aren’t selected.');
+        finish(false);
+      }, SHOW_LIMIT_MS);
+    });
+  }
+
   /** Undoes, if the board is still at `revision`: takes back the edit that made it. */
   undoAt(revision: number): Promise<boolean> {
     return this.attempt(() => this.send({ command: 'undo' }, true, revision));
@@ -1740,8 +1776,12 @@ export class BoardStore {
     let { message } = error.error;
     for (const id of ids) {
       // Whole words only: an ID is never part of one.
-      const whole = new RegExp(`(?<![\\w-])${id}(?![\\w-])`, 'g');
-      if (whole.test(message)) message = message.replace(whole, this.titleOf(id));
+      const literal = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const whole = new RegExp(`(?<![\\w-])${literal}(?![\\w-])`, 'g');
+      if (message.search(whole) >= 0) {
+        const title = this.titleOf(id);
+        message = message.replace(whole, () => title);
+      }
     }
     return new CommandError({ ...error.error, message });
   }

@@ -410,6 +410,7 @@ export class PointerController implements Mover {
     if (!p || !spot || !('text' in p.what)) return;
     const { text, options } = p.what;
     this.endPaste();
+    const generation = this.store.boardGeneration();
     const result = await this.store.edit({
       command: 'paste',
       text,
@@ -420,7 +421,7 @@ export class PointerController implements Mover {
       ...(p.flip ? { flip: true } : {}),
     });
     if (result === null) return;
-    await this.store.settled();
+    if (!(await this.store.shows(result.revision, generation))) return;
     if (!this.moving()) this.store.select((result.added as string[] | undefined) ?? []);
   }
 

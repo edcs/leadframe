@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { get } from 'svelte/store';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { rotateCcw } from './actions';
 import { PointerController } from './drag';
 import { handleKey } from './keys';
-import { BoardStore } from './stores';
+import { BoardStore, SHOW_LIMIT_MS } from './stores';
 import { CommandError } from './ws';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 
@@ -967,6 +967,32 @@ describe('pasting', () => {
     expect(pointer.startPaste('hello', options)).toBe(false);
     expect(pointer.moving()).toBe(false);
     expect(get(store.notice)?.text).toMatch(/clipboard/);
+  });
+
+  it('selects what it pasted once its change set lands, however late', async () => {
+    vi.useFakeTimers();
+    link.reply = async () => ({ revision: 8, added: ['t'] });
+    hover(100, 200);
+    pointer.startPaste('(kicad_pcb)', options);
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(get(store.selection)).toEqual([]);
+    store.handleFrame({ type: 'change_set', board: 'b', revision: 8, origin: { kind: 'browser', client: 'me' }, items: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get(store.selection)).toEqual(['t']);
+    vi.useRealTimers();
+  });
+
+  it('says so when the change set of a paste never arrives', async () => {
+    vi.useFakeTimers();
+    link.reply = async () => ({ revision: 8, added: ['t'] });
+    hover(100, 200);
+    pointer.startPaste('(kicad_pcb)', options);
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    await vi.advanceTimersByTimeAsync(SHOW_LIMIT_MS);
+    expect(get(store.selection)).toEqual([]);
+    expect(get(store.notice)?.text).toMatch(/haven’t reached this page/);
+    vi.useRealTimers();
   });
 
   it('a paste the server refuses shows its message and leaves no ghost', async () => {
