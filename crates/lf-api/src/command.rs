@@ -890,7 +890,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         global: Option<bool>,
         /// The row's fields: for `add`, the new row's (`uri` required); for `change`, those to
-        /// set. Not given for `remove`.
+        /// set, left out when `position` only moves the row. Not given for `remove`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         row: Option<LibraryTableRow>,
         /// Where the row goes, counted from 0 among the table's rows: for `add`, in place of

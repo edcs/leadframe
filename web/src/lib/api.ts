@@ -2401,7 +2401,7 @@ export type Envelope = ({
    */
   position?: number | null;
   /**
-   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
+   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set, left out when `position` only moves the row. Not given for `remove`.
    */
   row?: LibraryTableRow | null;
 } | {
@@ -5044,7 +5044,7 @@ export type SetLibraryTableCommand = {
    */
   position?: number | null;
   /**
-   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
+   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set, left out when `position` only moves the row. Not given for `remove`.
    */
   row?: LibraryTableRow | null;
 };

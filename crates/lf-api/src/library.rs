@@ -190,9 +190,11 @@ impl Document {
                 table.rows.insert(at, row);
             }
             "change" => {
-                let fields = fields.ok_or_else(|| {
-                    ApiError::invalid("change needs `row`, with the fields to set")
-                })?;
+                if fields.is_none() && position.is_none() {
+                    return Err(ApiError::invalid(
+                        "change needs `row`, with the fields to set, or `position`",
+                    ));
+                }
                 let index = find(&table.rows)?;
                 if let Some(at) = position
                     && at >= table.rows.len()
@@ -200,7 +202,9 @@ impl Document {
                     return Err(past_the_end(at, table.rows.len()));
                 }
                 let mut row = table.rows.remove(index);
-                set_fields(&mut row, fields);
+                if let Some(fields) = fields {
+                    set_fields(&mut row, fields);
+                }
                 table.rows.insert(position.unwrap_or(index), row);
             }
             "remove" => {

@@ -152,10 +152,14 @@ function steps(scope: LibraryScope, table: EditTable): Step[] {
     const renamed = trim(row.name) !== trim(held.name);
     const wanted = rows.some((r) => r.key !== held.key && trim(r.name) === trim(held.name));
     if (!renamed || !wanted) continue;
-    let passing = `${held.name}~`;
-    while ([...rows, ...file].some((r) => trim(r.name) === passing)) passing += '~';
-    const to = { ...held, name: passing };
-    const fields = { action: 'change', name: held.name, row: { name: passing } };
+    let name = trim(row.name);
+    // Its own new nickname is another row's for now, as in a swap: it passes through a third.
+    if (file.some((b) => b.key !== held.key && trim(b.name) === name)) {
+      name = `${held.name}~`;
+      while ([...rows, ...file].some((r) => trim(r.name) === name)) name += '~';
+    }
+    const to = { ...held, name };
+    const fields = { action: 'change', name: held.name, row: { name } };
     push(held.key, row.name, fields, change(held, to, fields));
   }
 
@@ -225,7 +229,18 @@ export async function writeTables(
       const [first, ...others] = [...new Map(rest.map((s) => [s.key, s.label])).values()];
       const list = [...new Set(written.map((s) => s.label))].join(', ') || 'none';
       const refused = [`${first} (${why})`, ...others].join(', ');
-      return { tables: done, error: `Written: ${list}. Not written: ${refused}.` };
+      // A row with a command run and another left is on disk as neither it was nor it will be.
+      const partly = new Map(
+        all
+          .slice(0, i)
+          .filter((s) => unfinished.has(s.key))
+          .map((s) => {
+            const now = done[s.scope].base.find((b) => b.key === s.key)?.name;
+            return [s.key, `${s.label} is now “${now}”`];
+          }),
+      );
+      const between = partly.size ? ` Partly written: ${[...partly.values()].join(', ')}.` : '';
+      return { tables: done, error: `Written: ${list}.${between} Not written: ${refused}.` };
     }
     done[step.scope] = { ...done[step.scope], base: step.base };
   }

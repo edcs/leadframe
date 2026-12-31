@@ -893,6 +893,34 @@ fn adding_a_project_row_writes_fp_lib_table_beside_the_board() {
 }
 
 #[test]
+fn a_change_that_only_moves_a_row_needs_no_row() {
+    let (mut ws, dir) = opened("move-only");
+    let names = |ws: &mut Workspace| {
+        let list = run(ws, json!({"command": "list_libraries", "table": "project"})).unwrap();
+        list["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&mut ws), ["Device", "Mine"]);
+    let change = json!({"command": "set_library_table", "action": "change", "name": "Mine",
+        "position": 0});
+    run(&mut ws, change).unwrap();
+    assert_eq!(names(&mut ws), ["Mine", "Device"]);
+    let table = std::fs::read_to_string(dir.join("fp-lib-table")).unwrap();
+    assert!(
+        table.contains("(hidden)"),
+        "the row keeps its fields: {table}"
+    );
+
+    let nothing = json!({"command": "set_library_table", "action": "change", "name": "Mine"});
+    let refused = run(&mut ws, nothing).unwrap_err();
+    assert!(refused.to_string().contains("`row`"), "{refused}");
+}
+
+#[test]
 fn rows_are_added_changed_and_removed_in_place() {
     let (mut ws, dir) = opened("table-edit");
     let file = dir.join("fp-lib-table");

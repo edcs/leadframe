@@ -107,4 +107,19 @@ test.describe('with the project’s own libraries', () => {
     const chooser = page.getByRole('dialog', { name: 'Footprint Chooser' });
     await expect(chooser.getByRole('treeitem', { name: /^Mine/ })).toBeVisible();
   });
+
+  test('a_row_that_is_only_moved_is_written_where_it_went', async ({ page, served }) => {
+    await openApp(page, served, 'chooser.kicad_pcb');
+    await page.getByRole('menuitem', { name: 'Preferences' }).click();
+    await page.getByRole('menuitem', { name: 'Manage Footprint Libraries…' }).click();
+    const editor = page.getByRole('dialog', { name: 'Footprint Libraries' });
+    await editor.getByRole('tab', { name: 'Project Specific Libraries' }).click();
+    await editor.getByRole('textbox', { name: 'Nickname' }).nth(1).click();
+    await editor.getByRole('button', { name: 'Move up' }).click();
+    await editor.getByRole('button', { name: 'OK' }).click();
+    await expect(editor).toHaveCount(0);
+    const table = readFileSync(join(served.project, 'fp-lib-table'), 'utf8');
+    expect(table.indexOf('(name "Gone")')).toBeLessThan(table.indexOf('(name "Resistor_SMD")'));
+    expect(table).toContain('Resistors for the browser tests');
+  });
 });
