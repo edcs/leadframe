@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_SHAPE* ), unbakeLinear), pcbnew/pcb_shape.cpp (GetWidth, GetStroke, SetWidth), common/stroke_params.cpp (STROKE_PARAMS::Format), common/line_ending.cpp (LINE_ENDING::Format) @ 97647cd
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A shape writes the values it holds, which are the library-frame values inside a footprint, so no inverse transform is applied to the geometry here; the footprint family converts to and from the board frame. The stroke width is the exception: it goes through the footprint's scale and back, as KiCad's writer does. A shape that writes nothing, a polygon with fewer than three points, gives `None`.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A shape writes the values it holds, which are the library-frame values inside a footprint, so no inverse transform is applied to the geometry here; the footprint family converts to and from the board frame. The stroke width is the exception: it goes through the footprint's scale and back, as KiCad's writer does. A shape that writes nothing, a polygon with fewer than three points, gives `None`. Text for a replica (`write_board_transport`) writes a line ending of style `none` that holds a length, width or stroke width, so the replica keeps them; KiCad writes no `none` ending.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `gr_line`, `gr_rect`, `gr_arc`, `gr_circle`, `gr_poly`, `gr_curve`, `gr_ellipse` and
@@ -70,9 +70,11 @@ pub(super) fn format_stroke(stroke: &Stroke) -> Node {
     list("stroke", items)
 }
 
-/// `LINE_ENDING::Format`: nothing for the `none` style.
+/// `LINE_ENDING::Format`: nothing for the `none` style. Text for a replica writes a `none`
+/// ending that holds sizes of its own, which the Properties panel can set before a style.
 fn format_line_ending(ending: &LineEnding, token: &str) -> Option<Node> {
-    if ending.style == LineEndingStyle::None {
+    let sized = ending.length > 0 || ending.width > 0 || ending.stroke.width > 0;
+    if ending.style == LineEndingStyle::None && !(sized && crate::writer::replica_text()) {
         return None;
     }
     let mut items = vec![sym(ending.style.token())];

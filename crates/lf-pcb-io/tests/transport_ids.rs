@@ -446,3 +446,35 @@ fn the_header_text_carries_the_setup() {
         assert_eq!(read, given, "{file}");
     }
 }
+
+/// A line's ending of style `none` with sizes of its own, as the Properties panel leaves one
+/// when a length is typed before a shape is chosen: a save writes no ending, where text for
+/// transport keeps the sizes.
+#[test]
+fn transport_text_keeps_the_sizes_of_a_line_ending_with_no_style() {
+    let mut board = read_board(
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
+         (general (thickness 1.6)) (paper \"A4\")
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (37 \"F.SilkS\" user))
+         (gr_line (start 0 0) (end 10 0) (stroke (width 0.1) (type solid)) (layer \"F.SilkS\")
+           (uuid \"00000000-0000-4000-8000-000000000002\")))",
+    )
+    .unwrap();
+    let id = *board.items().next().unwrap().0;
+    let Some(BoardItem::Shape(shape)) = board.item_mut(&id) else {
+        panic!("not a shape");
+    };
+    shape.start_ending.length = 100_000;
+    shape.end_ending.width = 200_000;
+    let ends = |board: &Board| match board.item(&id) {
+        Some(BoardItem::Shape(s)) => (s.start_ending, s.end_ending),
+        _ => panic!("not a shape"),
+    };
+    let sent = read_board(&write_board_transport(&board).unwrap()).unwrap();
+    assert_eq!(ends(&sent), ends(&board));
+    let saved = write_board(&board).unwrap();
+    assert!(
+        !saved.contains("start_shape") && !saved.contains("end_shape"),
+        "{saved}"
+    );
+}
