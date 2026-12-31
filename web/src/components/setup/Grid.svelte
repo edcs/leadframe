@@ -1,5 +1,5 @@
 <!-- Ported from KiCad: common/widgets/wx_grid.cpp (WX_GRID: OnAddRow, OnDeleteRows, OnMoveRowUp, OnMoveRowDown), common/grid_tricks.cpp (GRID_TRICKS: Enter, Tab and Delete) @ 97647cd -->
-<!-- Deliberate differences: a cell is a box of its own, which holds everything selected when it is reached, so typing replaces it and Delete clears it. One row is deleted at a time, the one last in. There is no copy and paste of blocks of cells, no context menu, and columns aren't hidden or sized. -->
+<!-- Deliberate differences: a cell is a box of its own, which holds everything selected when it is reached, so typing replaces it and Delete clears it, and Enter on the last row adds a row at once, where KiCad's first Enter ends a cell's edit. Tab keeps the browser's order: it passes over greyed cells and goes on to the next row. One row is deleted at a time, the one last in. There is no copy and paste of blocks of cells, no context menu, and columns aren't hidden or sized. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts" module>
   import type { Row } from './grid';
@@ -39,6 +39,7 @@
     remove,
     move,
     sort,
+    enterAdds = false,
     oncommit,
     oncursor,
     onheader,
@@ -53,9 +54,11 @@
     rowLabels?: string[];
     add?: { label: string; row: () => Row; at?: 'start' | 'end' };
     /** `remove` takes the row out itself when it has more to change than the rows. */
-    remove?: { label: string; remove?: (index: number) => void };
+    remove?: { label: string; remove?: (index: number) => boolean };
     move?: { can: (index: number, delta: -1 | 1) => boolean };
     sort?: { label: string; keys: string[] };
+    /** Enter on the last row adds one, as in the grids KiCad gives an add handler. */
+    enterAdds?: boolean;
     /** A text cell was left with another text than it was reached with. */
     oncommit?: (id: number, index: number, key: string, before: string) => void;
     /** The row the focus is in. */
@@ -94,9 +97,12 @@
 
   function removeRow() {
     const index = at!;
-    ids = withoutRow(ids, index);
-    if (remove!.remove) remove!.remove(index);
-    else onchange(withoutRow(rows, index));
+    const kept = withoutRow(ids, index);
+    if (remove!.remove) {
+      // A row that stays keeps its number, and so what is typed in it.
+      if (!remove!.remove(index)) return;
+    } else onchange(withoutRow(rows, index));
+    ids = kept;
     cursor = null;
   }
 
@@ -141,16 +147,22 @@
       // Enter is the grid's, and not the dialog's OK.
       e.preventDefault();
       e.stopPropagation();
-      const to = nextRow(cell.row, e.shiftKey ? -1 : 1, rows.length);
+      const to = nextRow(cell.row, rows.length);
       if (to !== null) inputAt(to, cell.col)?.focus();
-    } else if (e.key === 'Delete' && columns[cell.col].kind === 'check') {
-      // A box holds its text selected, so the key clears it by itself.
-      set(cell.row, columns[cell.col].key, false);
+      else if (enterAdds && !e.shiftKey) void addRow();
+    } else if (e.key === 'Delete' && !(e.target as HTMLInputElement).disabled) {
+      // A text box holds its text selected, so the key clears it by itself.
+      const { kind, key } = columns[cell.col];
+      if (kind === 'check') set(cell.row, key, false);
+      else if (kind === 'select') set(cell.row, key, '');
     }
   }
 
-  const choicesOf = (column: Column, row: Row) =>
-    typeof column.choices === 'function' ? column.choices(row) : (column.choices ?? []);
+  /** A select's choices, and the value it holds when that isn't one, such as an emptied cell. */
+  function choicesOf(column: Column, row: Row): readonly string[] {
+    const choices = typeof column.choices === 'function' ? column.choices(row) : column.choices!;
+    return choices.includes(row[column.key]) ? choices : [...choices, row[column.key]];
+  }
 
   function typed(index: number, column: Column, input: HTMLInputElement) {
     if (column.filter) {

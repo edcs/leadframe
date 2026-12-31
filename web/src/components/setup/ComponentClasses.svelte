@@ -141,7 +141,7 @@
               />
             {/if}
           </label>
-          {#if condition.type === 'ROTATION'}<span>deg</span>{/if}
+          {#if condition.type === 'ROTATION'}<span>°</span>{/if}
           {#if condition.type === 'FOOTPRINT_FIELD'}
             <label>
               Field value:

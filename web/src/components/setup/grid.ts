@@ -34,8 +34,7 @@ export function sortedRows<T extends Row>(rows: T[], keys: string[]): T[] {
     });
 }
 
-/** The row Enter (1) or Shift+Enter (-1) goes to, or null at an end of the grid. */
-export function nextRow(row: number, delta: -1 | 1, rows: number): number | null {
-  const to = row + delta;
-  return to >= 0 && to < rows ? to : null;
+/** The row Enter goes to, or null on the last. */
+export function nextRow(row: number, rows: number): number | null {
+  return row + 1 < rows ? row + 1 : null;
 }

@@ -1,5 +1,5 @@
 <!-- Ported from KiCad: pcbnew/dialogs/panel_setup_via_stacks.cpp (PANEL_SETUP_VIA_STACKS), pcbnew/dialogs/dialog_microvia_stack.cpp (DIALOG_MICROVIA_STACK: TransferDataToWindow, updateEnableState) and its _base.cpp (the labels) @ 97647cd -->
-<!-- Deliberate differences: a preset's values are cells of the grid, where KiCad edits them in a dialog. A new preset's name is typed in its cell, not asked for first, and it starts from F.Cu to the next copper layer. With "Use netclass values" the size boxes keep their values, greyed, where KiCad shows the net class's. -->
+<!-- Deliberate differences: a preset's values are cells of the grid, where KiCad edits them in a dialog. A new preset's name is typed in its cell, not asked for first, and it starts from F.Cu to the next copper layer. A duplicate or empty name is refused at OK, where KiCad puts the old name back at once. With "Use netclass values" the size boxes keep their values, greyed, where KiCad shows the net class's. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import type { Row } from './grid';
@@ -21,13 +21,11 @@
 
   const netclass = (row: Row) => row.use_netclass_values;
   const stacked = (row: Row) => row.type === 'Stacked';
-  /** The board's copper layers, and the one a preset names though the board lacks it. */
-  const layers = (layer: string) => (copper.includes(layer) ? copper : [...copper, layer]);
   const COLUMNS: Column[] = [
     { key: 'name', label: 'Name', kind: 'text' },
     { key: 'type', label: 'Type', kind: 'select', choices: ['Stacked', 'Staggered'] },
-    { key: 'start_layer', label: 'Start layer', kind: 'select', choices: (r) => layers(r.start_layer) },
-    { key: 'end_layer', label: 'End layer', kind: 'select', choices: (r) => layers(r.end_layer) },
+    { key: 'start_layer', label: 'Start layer', kind: 'select', choices: () => copper },
+    { key: 'end_layer', label: 'End layer', kind: 'select', choices: () => copper },
     { key: 'use_netclass_values', label: 'Use netclass values', kind: 'check' },
     { key: 'via_diameter', label: 'Via diameter', kind: 'length', disabled: netclass },
     { key: 'via_hole', label: 'Via hole', kind: 'length', disabled: netclass },

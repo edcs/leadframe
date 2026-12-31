@@ -52,6 +52,7 @@ export const PANELS: Record<string, Panel> = {
     component: NetClasses,
     props: (_, session) => ({
       matching: (pattern: string) => matchingNets(session.store.viewer, pattern),
+      refuse: (message: string) => session.store.dialogError(message),
     }),
   },
   component_classes: {

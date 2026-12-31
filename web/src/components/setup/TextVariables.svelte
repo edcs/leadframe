@@ -35,5 +35,6 @@
     {onproblem}
     add={{ label: 'Add text variable', row: () => ({ name: '', value: '' }) }}
     remove={{ label: 'Delete text variable' }}
+    enterAdds
   />
 </div>

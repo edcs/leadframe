@@ -64,6 +64,7 @@
         add={{ label: grid.add, row: () => Object.fromEntries(keys.map((k) => [k, null])) }}
         sort={{ label: grid.sort, keys }}
         remove={{ label: grid.remove }}
+        enterAdds
       />
     </div>
   {/each}

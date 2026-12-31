@@ -7,7 +7,7 @@ import { withoutRow, type Row } from './grid';
 
 /** The board's nets an assignment's pattern matches. */
 export function matchingNets(viewer: ViewerLike, pattern: string): string[] {
-  return pattern ? (viewer.nets_matching_pattern(pattern) as string[]) : [];
+  return pattern ? viewer.nets_matching_pattern(pattern) : [];
 }
 
 /** The patterns with those of a renamed class following it. */
@@ -22,6 +22,17 @@ export function withoutClass(fields: Row, index: number): Row {
     classes: withoutRow(classes, index),
     patterns: renamedClass(fields.patterns, classes[index].name, 'Default'),
   };
+}
+
+/** Why the rows can't go back as a map by net name, or null when they can. */
+export function netProblem(rows: Row[]): string | null {
+  const seen = new Set<string>();
+  for (const { net } of rows) {
+    if (net === '') return 'Every row needs a net name.';
+    if (seen.has(net)) return `The net “${net}” has two rows.`;
+    seen.add(net);
+  }
+  return null;
 }
 
 /** The page's `net_colors`, one row per net. */

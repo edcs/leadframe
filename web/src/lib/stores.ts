@@ -156,9 +156,9 @@ export interface ViewerLike {
   /** The nets whose names contain the text, ignoring case: `list_nets`'s `name_contains`. */
   nets_matching(contains: string): NetList;
   /** The names of the nets a net class pattern matches, sorted. */
-  nets_matching_pattern(pattern: string): unknown;
+  nets_matching_pattern(pattern: string): string[];
   /** `{fields, sheets}`: the footprints' field names and sheet names. */
-  component_class_choices(): unknown;
+  component_class_choices(): { fields: string[]; sheets: string[] };
   /** Every missing connection, or a net's, in page mm, from the replica's own connectivity:
    * `list_unconnected`'s entries. Throws for a net the board lacks. */
   unconnected(net: string | null): UnconnectedItem[];

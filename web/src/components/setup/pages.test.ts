@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
 
 import { BoardStore } from '../../lib/stores';
 import { FakeLink, FakeViewer, MemoryStorage } from '../../lib/testing';
+// The generated bindings: `pnpm -C web build:wasm` writes them.
+import init, { Viewer } from '../../lib/wasm/lf_wasm.js';
 import { movedRow, nextRow, sortedRows, withoutRow, withRow } from './grid';
 import {
   assignmentMap,
@@ -11,6 +14,7 @@ import {
   colourMap,
   colourRows,
   matchingNets,
+  netProblem,
   renamedClass,
   withoutClass,
 } from './netclasses';
@@ -88,18 +92,35 @@ describe('the grid', () => {
     expect(sortedRows(rows, ['diameter', 'hole'])).toEqual([rows[3], rows[2], rows[0]]);
   });
 
-  it('enter_moves_down_and_shift_enter_up_and_stops_at_the_ends', () => {
-    expect(nextRow(0, 1, 3)).toBe(1);
-    expect(nextRow(2, 1, 3)).toBeNull();
-    expect(nextRow(0, -1, 3)).toBeNull();
+  it('enter_moves_down_and_stops_at_the_last_row', () => {
+    expect(nextRow(0, 3)).toBe(1);
+    expect(nextRow(2, 3)).toBeNull();
   });
 });
 
 describe('net classes', () => {
-  it('a_net_class_pattern_shows_the_nets_it_matches', () => {
-    viewer.netList = ['VCC', 'GND', 'VCC_IN'].map((name) => ({ ...viewer.netList[0], name }));
-    expect(matchingNets(viewer, 'VCC*')).toEqual(['VCC', 'VCC_IN']);
-    expect(matchingNets(viewer, '')).toEqual([]);
+  it('a_net_class_pattern_shows_the_nets_it_matches', async () => {
+    // The wasm viewer itself, so the patterns are read as the replica reads them.
+    const wasm = new URL('../../lib/wasm/lf_wasm_bg.wasm', import.meta.url);
+    const demo = new URL(
+      '../../../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb',
+      import.meta.url,
+    );
+    await init({ module_or_path: readFileSync(wasm) });
+    const board = Viewer.headless(800, 600);
+    board.load_snapshot(readFileSync(demo, 'utf8'), 0, '{}', '{}');
+    expect(matchingNets(board, '(VCC|GND)')).toEqual(['GND', 'VCC']);
+    expect(matchingNets(board, 'G?D')).toEqual(['GND']);
+    // A pattern matches a whole name, not a part of one.
+    expect(matchingNets(board, 'VC')).toEqual([]);
+    expect(matchingNets(board, '')).toEqual([]);
+    board.free();
+  });
+
+  it('a_net_named_twice_or_not_at_all_is_a_problem', () => {
+    expect(netProblem([{ net: 'GND' }, { net: 'VCC' }])).toBeNull();
+    expect(netProblem([{ net: 'GND' }, { net: 'GND' }])).toBe('The net “GND” has two rows.');
+    expect(netProblem([{ net: '' }])).toBe('Every row needs a net name.');
   });
 
   it('net_colours_and_assignments_are_rows_and_go_back_as_maps', () => {

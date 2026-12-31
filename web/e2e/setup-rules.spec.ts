@@ -29,7 +29,11 @@ test('a_new_net_class_with_a_pattern_saves_into_the_project_file', async ({ page
   // The grid's keys: Enter moves down, Tab right and Delete clears, and Enter isn't OK.
   await dialog.getByLabel('Track Width 1').press('Enter');
   await expect(dialog.getByLabel('Track Width 2')).toBeFocused();
+  // Shift+Enter moves down too, and no row is added past a net class grid's last one.
   await dialog.getByLabel('Track Width 2').press('Shift+Enter');
+  await expect(dialog.getByLabel('Track Width 3')).toBeFocused();
+  await dialog.getByLabel('Track Width 3').press('Enter');
+  await expect(dialog.getByLabel('Track Width 4')).toHaveCount(0);
   await dialog.getByLabel('Track Width 1').press('Tab');
   await expect(dialog.getByLabel('Via Size 1', { exact: true })).toBeFocused();
   await dialog.getByLabel('Via Size 1', { exact: true }).fill('1');
@@ -45,6 +49,18 @@ test('a_new_net_class_with_a_pattern_saves_into_the_project_file', async ({ page
   await dialog.getByRole('button', { name: 'Delete net class' }).click();
   await expect(dialog.getByLabel('Name 1', { exact: true })).toHaveValue('Supply');
   await expect(dialog.getByLabel('Track Width 1')).toHaveValue('0.5');
+
+  // The Default class stays, with what is half typed in it.
+  const clearance = await dialog.getByLabel('Clearance 3').inputValue();
+  await dialog.getByLabel('Clearance 3').fill('1e');
+  await dialog.getByRole('button', { name: 'Delete net class' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('The default net class is required.');
+  await expect(dialog.getByLabel('Clearance 3')).toHaveValue('1e');
+  await dialog.getByLabel('Clearance 3').fill(clearance);
+  // Delete empties a list's cell.
+  await dialog.getByLabel('Net Class 1').press('Delete');
+  await expect(dialog.getByLabel('Net Class 1')).toHaveValue('');
+  await dialog.getByLabel('Net Class 1').selectOption('POWER');
 
   await dialog.getByRole('button', { name: 'Add net colour' }).click();
   await dialog
@@ -130,6 +146,10 @@ test('every_rule_page_reads_and_a_change_on_each_is_one_undo_step', async ({
   await dialog.getByRole('button', { name: 'Add a via size' }).click();
   const vias = dialog.getByRole('table', { name: 'Vias', exact: true });
   const last = await vias.getByRole('row').count() - 1;
+  // Enter on the last row adds one, as KiCad's grid does.
+  await vias.getByLabel(`Diameter ${last}`).press('Enter');
+  await expect(vias.getByLabel(`Diameter ${last + 1}`)).toBeFocused();
+  await dialog.getByRole('button', { name: 'Delete the selected via sizes' }).click();
   await vias.getByLabel(`Diameter ${last}`).fill('0.9');
   await vias.getByLabel(`Hole ${last}`).fill('0.5');
   await dialog.getByRole('button', { name: 'Microvia Stacks' }).click();

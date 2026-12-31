@@ -110,9 +110,10 @@ export class FakeViewer {
     this.netChanges.push({ ids: JSON.parse(ids) as string[], net });
     return this.netChange;
   }
+  /** What `nets_matching_pattern` answers, by pattern; matching is the wasm viewer's own. */
+  patternNets: Record<string, string[]> = {};
   nets_matching_pattern(pattern: string): string[] {
-    const wildcard = new RegExp(`^${pattern.replace(/\*/g, '.*')}$`);
-    return this.netList.map((n) => n.name).filter((n) => wildcard.test(n)).sort();
+    return this.patternNets[pattern] ?? [];
   }
   component_class_choices() {
     return { fields: ['Reference', 'Value'], sheets: [] };

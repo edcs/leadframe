@@ -1,5 +1,5 @@
 <!-- Ported from KiCad: common/dialogs/panel_setup_netclasses.cpp (PANEL_SETUP_NETCLASSES), common/dialogs/panel_setup_netclasses_base.cpp (the layout and labels) @ 97647cd -->
-<!-- Deliberate differences: the nets' own colours and the classes assigned to nets by name are grids here, where KiCad edits them in the Appearance panel and the schematic; a net's classes are one box, separated by commas. The schematic columns, which KiCad's board editor hides, aren't shown. A colour is typed as CSS text, with no picker, and the tuning profile is typed, not picked. A name's check and a clearance over 500 mm are refused at OK, where KiCad vetoes the cell and clips the value. There is no "Import colors from schematic". -->
+<!-- Deliberate differences: the nets' own colours and the classes assigned to nets by name are grids here, where KiCad edits them in the Appearance panel and the schematic; a net's classes are one box, separated by commas. A net named on two rows, or a row with no net, stops OK. The schematic columns, which KiCad's board editor hides, aren't shown. A colour is typed as CSS text, with no picker, and the tuning profile is typed, not picked. A name's check and a clearance over 500 mm are refused at OK, where KiCad vetoes the cell and clips the value. There is no "Import colors from schematic". -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { untrack } from 'svelte';
@@ -11,6 +11,7 @@
     assignmentRows,
     colourMap,
     colourRows,
+    netProblem,
     renamedClass,
     withoutClass,
   } from './netclasses';
@@ -22,12 +23,15 @@
     onchange,
     onproblem,
     matching,
+    refuse,
   }: {
     fields: PageFields;
     onchange: (fields: PageFields) => void;
     onproblem: (box: string, message: string | null) => void;
     /** The board's nets a pattern matches. */
     matching: (pattern: string) => string[];
+    /** Says why a row can't go. */
+    refuse: (message: string) => void;
   } = $props();
 
   const classes = $derived(fields.classes as Row[]);
@@ -62,7 +66,7 @@
       key: 'net_class',
       label: 'Net Class',
       kind: 'select',
-      choices: (row) => (names.includes(row.net_class) ? names : [...names, row.net_class]),
+      choices: names,
     },
   ]);
 
@@ -141,8 +145,12 @@
     remove={{
       label: 'Delete net class',
       remove: (index) => {
-        if (index === classes.length - 1) return;
+        if (index === classes.length - 1) {
+          refuse('The default net class is required.');
+          return false;
+        }
         onchange(withoutClass(fields, index));
+        return true;
       },
     }}
     oncommit={renamed}
@@ -173,6 +181,7 @@
     rows={colours}
     onchange={(rows) => {
       colours = rows;
+      onproblem('net_colors', netProblem(rows));
       onchange({ ...fields, net_colors: colourMap(rows) });
     }}
     {onproblem}
@@ -186,6 +195,7 @@
     rows={assigned}
     onchange={(rows) => {
       assigned = rows;
+      onproblem('assignments', netProblem(rows));
       onchange({ ...fields, assignments: assignmentMap(rows) });
     }}
     {onproblem}
