@@ -60,16 +60,22 @@
     </nav>
     <section aria-label={pageTitle($setup.page)}>
       {#if $setup.question}
-        <div role="alertdialog" aria-label="Warning" class="question">
+        <div
+          role="alertdialog"
+          aria-label={$setup.question.about === 'layers' ? 'Warning' : 'Confirmation'}
+          class="question"
+        >
           <p>{$setup.question.text}</p>
-          <details>
-            <summary>Show Details</summary>
-            <ul>
-              {#each $setup.question.items as item, i (i)}<li>{item}</li>{/each}
-            </ul>
-          </details>
-          <button type="button" onclick={() => void session.answer(true)}>Continue</button>
-          <button type="button" onclick={() => void session.answer(false)}>Go Back</button>
+          {#if $setup.question.items.length > 0}
+            <details>
+              <summary>Show Details</summary>
+              <ul>
+                {#each $setup.question.items as item, i (i)}<li>{item}</li>{/each}
+              </ul>
+            </details>
+          {/if}
+          <button type="button" onclick={() => void session.answer(true)}>{$setup.question.yes}</button>
+          <button type="button" onclick={() => void session.answer(false)}>{$setup.question.no}</button>
         </div>
       {/if}
       {#if !ready($setup.page)}<p>Reading the page…</p>{/if}
@@ -129,6 +135,9 @@
   }
   nav small {
     color: var(--text-dim);
+  }
+  .question p {
+    white-space: pre-line;
   }
   .question {
     margin-bottom: var(--sp-4);

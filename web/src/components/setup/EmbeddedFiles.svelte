@@ -1,10 +1,10 @@
-<!-- Ported from KiCad: common/dialogs/panel_embedded_files.cpp (PANEL_EMBEDDED_FILES: TransferDataToWindow, AddEmbeddedFile, RemoveEmbeddedFile, onFontEmbedClick, TransferDataFromWindow's question), common/dialogs/panel_embedded_files_base.cpp (the layout and labels) @ 97647cd -->
-<!-- Deliberate differences: a name already listed is asked about whatever the new file holds, where KiCad compares the contents first, and a file only footprints hold is refused. The question about footprints is a box shown once a file they hold is removed, ticked as the question's default is, where KiCad asks at OK. "Embed fonts" hides the font files when unticked and shows them again when ticked; the fonts the text uses are embedded by the server at OK, so they are listed when the dialog is next opened. Files added at once are limited by the size of one command. There is no Export... and no menu to copy a reference. -->
+<!-- Ported from KiCad: common/dialogs/panel_embedded_files.cpp (PANEL_EMBEDDED_FILES: TransferDataToWindow, AddEmbeddedFile, RemoveEmbeddedFile, onFontEmbedClick, common/dialogs/panel_embedded_files_base.cpp (the layout and labels) @ 97647cd -->
+<!-- Deliberate differences: a name already listed is asked about whatever the new file holds, where KiCad compares the contents first, and a file only footprints hold is refused. "Embed fonts" hides the font files it takes out, as the board was when the page was read, and changing it back shows them again, so only a box left changed at OK takes any out; the fonts the text uses are embedded by the server at OK, so they are listed when the dialog is next opened. Files added at once are limited by the size of one command. There is no Export... and no menu to copy a reference. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { untrack } from 'svelte';
 
-  import { added, conflict, dropped, fits, held, panelFields, type FileRow } from './embeddedfiles';
+  import { added, conflict, dropped, fits, panelFields, type FileRow } from './embeddedfiles';
   import type { PageFields } from './setup';
   import './setup.css';
 
@@ -23,7 +23,6 @@
   let picker: HTMLInputElement;
   let questions = $state<{ name: string; data_base64: string }[]>([]);
   let message = $state('');
-  let deleteToo = $state(true);
 
   const rows = $derived(fields.files as FileRow[]);
   const was = (name: string) => read.find((r) => r.name === name);
@@ -31,8 +30,8 @@
   const asRead = { read, fontsRead };
   const shown = $derived(rows.filter((r) => !dropped(asRead, r, fields.embed_fonts)));
 
-  function emit(list: FileRow[], embed: boolean, fromFootprints = deleteToo) {
-    onchange(panelFields(asRead, list, embed, fromFootprints));
+  function emit(list: FileRow[], embed: boolean) {
+    onchange(panelFields(asRead, list, embed));
   }
 
   function remove(name: string) {
@@ -130,20 +129,6 @@
     </label>
   </div>
 
-  {#if held(asRead, rows, fields.embed_fonts)}
-    <p>Deleted embedded files are also referenced in some footprints.</p>
-    <label>
-      <input
-        type="checkbox"
-        checked={deleteToo}
-        onchange={(e) => {
-          deleteToo = e.currentTarget.checked;
-          emit(rows, fields.embed_fonts, deleteToo);
-        }}
-      />
-      Delete from footprints as well
-    </label>
-  {/if}
   {#if message}<p role="status">{message}</p>{/if}
   {#if questions.length > 0}
     <div role="alertdialog" aria-label="Embedded File Conflict" class="question">

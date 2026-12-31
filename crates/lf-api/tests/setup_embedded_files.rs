@@ -436,6 +436,62 @@ fn ticking_embed_fonts_embeds_the_fonts_the_text_uses() {
 }
 
 #[test]
+fn ticking_takes_an_unused_font_a_footprint_holds_and_says_so_first() {
+    let (mut ws, dir) = with_texts("unused_font", Arc::new(Faces), &["Held", "Added"]);
+    // Added as other files and then marked as fonts: a save with the box off leaves fonts out.
+    let other = |name: &str, data: &[u8]| {
+        let mut entry = file(name, data);
+        entry["type"] = json!("other");
+        entry
+    };
+    set(
+        &mut ws,
+        json!({"files": [other("held.ttf", b"held"), other("old.ttf", b"old"),
+                         other("Added.ttf", b"Added"), file("sheet.pdf", b"sheet")]}),
+    )
+    .unwrap();
+    let text = saved(&mut ws, &dir).replace("(type other)", "(type font)");
+    // A footprint holds the font no text uses.
+    let start = text.find("(name \"old.ttf\")").unwrap();
+    let start = text[..start].rfind("(file").unwrap();
+    let mut depth = 0;
+    let end = start
+        + text[start..]
+            .find(|c| {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            })
+            .unwrap();
+    let own = format!("(footprint \"a:b\" (embedded_files {})", &text[start..=end]);
+    let text = text.replacen("(footprint \"a:b\"", &own, 1);
+    std::fs::write(dir.join("b.kicad_pcb"), text).unwrap();
+    let mut ws = Workspace::new(&dir);
+    ws.set_fonts(Arc::new(Faces));
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "b.kicad_pcb"}),
+    );
+
+    let rows = page(&mut ws)["files"].as_array().unwrap().clone();
+    let row = |name: &str| rows.iter().find(|r| r["name"] == name).unwrap();
+    assert_eq!(row("old.ttf")["in_footprints"], true);
+    // Ticking takes the unused font; one the text takes, from the board or the system, stays.
+    assert_eq!(row("old.ttf")["leaves_on_embed"], true);
+    for stays in ["held.ttf", "Added.ttf", "sheet.pdf"] {
+        assert!(row(stays).get("leaves_on_embed").is_none(), "{stays}");
+    }
+
+    set(&mut ws, json!({"embed_fonts": true})).unwrap();
+    assert!(!names(&mut ws).contains(&"old.ttf".to_string()));
+    let ticked = page(&mut ws)["files"].as_array().unwrap().clone();
+    assert!(ticked.iter().all(|r| r.get("leaves_on_embed").is_none()));
+}
+
+#[test]
 fn a_save_embeds_the_fonts_the_text_uses() {
     let (mut ws, dir) = with_texts("save_fonts", Arc::new(Faces), &["Used"]);
     assert!(!saved(&mut ws, &dir).contains("Used.ttf"));

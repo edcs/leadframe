@@ -17,13 +17,13 @@ const sent = (...args: Parameters<typeof panelFields>) =>
 
 describe('the embedded files panel', () => {
   it('an_unchanged_list_is_not_sent', () => {
-    expect(sent(as, read, true, true)).toBeNull();
-    expect(sent(as, read, false, true)).toEqual({ embed_fonts: false });
+    expect(sent(as, read, true)).toBeNull();
+    expect(sent(as, read, false)).toEqual({ embed_fonts: false });
   });
 
   it('a_changed_list_is_sent_as_names_and_new_data', () => {
     const rows = added(read.slice(1), { name: 'e.txt', data_base64: 'ZQ==' });
-    expect(sent(as, rows, true, true)).toEqual({
+    expect(sent(as, rows, true)).toEqual({
       files: [
         { name: 'b.pdf' },
         { name: 'c.txt' },
@@ -41,6 +41,18 @@ describe('the embedded files panel', () => {
     expect(dropped({ read, fontsRead: false }, read[0], false)).toBe(false);
   });
 
+  it('ticking_the_box_takes_the_read_fonts_that_leave', () => {
+    const rows = [{ ...read[0], leaves_on_embed: true }, ...read.slice(1)];
+    const unticked = { read: rows, fontsRead: false };
+    expect(dropped(unticked, rows[0], true)).toBe(true);
+    expect(dropped(unticked, rows[1], true)).toBe(false);
+    expect(dropped(unticked, rows[0], false)).toBe(false);
+    expect(held(unticked, rows, false)).toBe(false);
+    expect(held(unticked, rows, true)).toBe(true);
+    // Without the mark every font stays, as one the text uses does.
+    expect(held({ read, fontsRead: false }, read, true)).toBe(false);
+  });
+
   it('a_file_footprints_hold_that_leaves_is_asked_about', () => {
     expect(held(as, read, true)).toBe(false);
     // A font the box takes out, and a file removed.
@@ -48,13 +60,6 @@ describe('the embedded files panel', () => {
     expect(held(as, [read[0], ...read.slice(2)], true)).toBe(true);
     // The footprint's own file and one none holds aren't.
     expect(held(as, read.slice(0, 2), true)).toBe(false);
-  });
-
-  it('the_footprints_box_is_sent_only_when_unticked_and_a_held_file_leaves', () => {
-    const rows = read.slice(1);
-    expect(sent(as, rows, true, false)).toMatchObject({ delete_from_footprints: false });
-    expect(sent(as, rows, true, true)).not.toHaveProperty('delete_from_footprints');
-    expect(sent(as, read, true, false)).toBeNull();
   });
 
   it('a_name_already_listed_is_asked_about', () => {

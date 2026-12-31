@@ -11,6 +11,8 @@ export interface FileRow {
   inherited?: boolean;
   in_footprints?: boolean;
   data_base64?: string;
+  /** A font file of the board that ticking "Embed fonts" takes out. */
+  leaves_on_embed?: boolean;
 }
 
 /** The page as it was read. */
@@ -21,8 +23,6 @@ export interface FilesRead {
 
 /** The most base64 the new files may hold, so that OK's command fits in one message. */
 export const MOST = (64 << 20) - (1 << 16);
-/** The extensions that make a new file a font, as the server takes them. */
-const FONT = /.\.(woff2?|ttf|otf)$/i;
 
 const was = ({ read }: FilesRead, name: string) => read.find((r) => r.name === name);
 
@@ -32,10 +32,11 @@ export function fits(rows: FileRow[], size: number): boolean {
   return size > 0 && used + Math.ceil(size / 3) * 4 <= MOST;
 }
 
-/** Whether unticking the box takes a file out. */
+/** Whether changing the box takes a file out. */
 export function dropped(as: FilesRead, row: FileRow, embed: boolean): boolean {
-  if (!as.fontsRead || embed || row.data_base64 !== undefined) return false;
-  return (was(as, row.name)?.type ?? (FONT.test(row.name) ? 'font' : '')) === 'font';
+  if (row.data_base64 !== undefined || embed === as.fontsRead) return false;
+  const read = was(as, row.name);
+  return embed ? read?.leaves_on_embed === true : read?.type === 'font';
 }
 
 /** Whether a file footprints hold is to leave the board. */
@@ -70,12 +71,7 @@ export function added(rows: FileRow[], file: FileRow): FileRow[] {
 
 /** The page's fields for the list `rows`. An unchanged list is the one that was read, so that
  * OK sends none. */
-export function panelFields(
-  as: FilesRead,
-  rows: FileRow[],
-  embed: boolean,
-  deleteFromFootprints: boolean,
-): PageFields {
+export function panelFields(as: FilesRead, rows: FileRow[], embed: boolean): PageFields {
   const unchanged =
     rows.length === as.read.length &&
     rows.every((r) => r.data_base64 === undefined && was(as, r.name) !== undefined);
@@ -84,7 +80,5 @@ export function panelFields(
     : rows.map(({ name, data_base64 }) =>
         data_base64 === undefined ? { name } : { name, data_base64 },
       );
-  const fields: PageFields = { embed_fonts: embed, files };
-  if (!deleteFromFootprints && held(as, rows, embed)) fields.delete_from_footprints = false;
-  return fields;
+  return { embed_fonts: embed, files };
 }

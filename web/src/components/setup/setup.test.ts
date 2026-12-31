@@ -27,6 +27,13 @@ const PAGES: Record<string, Record<string, unknown>> = {
   },
   board_finish: { has_edge_plating: false, copper_finish: 'None' },
   solder_mask_paste: { solder_mask_expansion: 0, solder_paste_clearance: 0 },
+  embedded_files: {
+    embed_fonts: false,
+    files: [
+      { name: 'old.ttf', type: 'font', size: 1, in_footprints: true, leaves_on_embed: true },
+      { name: 'used.ttf', type: 'font', size: 1, in_footprints: true },
+    ],
+  },
 };
 
 let viewer: FakeViewer;
@@ -169,6 +176,47 @@ describe('Board Setup', () => {
     expect(batches()).toEqual([]);
     await session.answer(true);
     expect(batches()).toHaveLength(1);
+  });
+
+  it('ticking_embed_fonts_asks_about_a_font_footprints_hold', async () => {
+    for (const [answer, ticked] of [
+      [true, true],
+      [false, true],
+    ]) {
+      await session.show('embedded_files');
+      session.change('embedded_files', { ...fields('embedded_files'), embed_fonts: ticked });
+      await session.ok();
+      expect(get(session.state).question).toMatchObject({
+        text: 'Deleted embedded files are also referenced in some footprints.\nDelete from footprints as well?',
+        yes: 'Yes',
+        no: 'No',
+      });
+      expect(batches()).toEqual([]);
+      await session.answer(answer);
+      expect(batches()).toMatchObject([
+        {
+          commands: [
+            { page: 'embedded_files', fields: { embed_fonts: true, delete_from_footprints: answer } },
+          ],
+        },
+      ]);
+      link.commands.length = 0;
+      store.openDialog('boardSetup');
+      session = new BoardSetupSession(store);
+    }
+  });
+
+  it('a_change_that_takes_no_file_footprints_hold_is_not_asked_about', async () => {
+    await session.show('embedded_files');
+    const page = fields('embedded_files');
+    session.change('embedded_files', {
+      ...page,
+      files: [...page.files, { name: 'new.txt', data_base64: 'ZQ==' }],
+    });
+    await session.ok();
+    expect(get(session.state).question).toBeNull();
+    expect(batches()).toHaveLength(1);
+    expect(JSON.stringify(batches())).not.toContain('delete_from_footprints');
   });
 
   it('a_new_copper_count_sends_the_count_and_only_the_rows_the_user_changed', () => {

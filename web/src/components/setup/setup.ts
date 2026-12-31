@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/dialogs/dialog_board_setup.cpp (DIALOG_BOARD_SETUP: a page is made when it is first shown), common/widgets/paged_dialog.cpp (PAGED_DIALOG: the page it opens on, and a page that fails its check is shown), pcbnew/board_stackup_manager/panel_board_stackup.cpp (onCopperLayersSelCount; TransferDataFromWindow: the layers panel follows the count), pcbnew/dialogs/panel_setup_layers.cpp (PANEL_SETUP_LAYERS::SyncCopperLayers; TransferDataFromWindow: the questions before layers with items go) @ 97647cd
-// Deliberate differences: OK sends what changed as one `batch` of `set_board_setup`, with only the fields, rows and cells that changed, so it is one undo step and a stored value no one touched isn't checked. The checks run at OK and one page's refusal is shown at a time. It is conditional on the revision the dialog opened at; refused because the board changed elsewhere, the next OK goes on the newer revision if the pages it changes are as they were read. A new copper count's rows are worked out here as the server will work them out from the board's stackup, with the dialog's own thickness spread over the dielectric layers. Layers that hold items are asked about once, and the items' removal can be undone.
+// Ported from KiCad: pcbnew/dialogs/dialog_board_setup.cpp (DIALOG_BOARD_SETUP: a page is made when it is first shown), common/widgets/paged_dialog.cpp (PAGED_DIALOG: the page it opens on, and a page that fails its check is shown), pcbnew/board_stackup_manager/panel_board_stackup.cpp (onCopperLayersSelCount; TransferDataFromWindow: the layers panel follows the count), pcbnew/dialogs/panel_setup_layers.cpp (PANEL_SETUP_LAYERS::SyncCopperLayers; TransferDataFromWindow: the questions before layers with items go), common/dialogs/panel_embedded_files.cpp (TransferDataFromWindow: the question about footprints) @ 97647cd
+// Deliberate differences: OK sends what changed as one `batch` of `set_board_setup`, with only the fields, rows and cells that changed, so it is one undo step and a stored value no one touched isn't checked. The checks run at OK and one page's refusal is shown at a time. It is conditional on the revision the dialog opened at; refused because the board changed elsewhere, the next OK goes on the newer revision if the pages it changes are as they were read. A new copper count's rows are worked out here as the server will work them out from the board's stackup, with the dialog's own thickness spread over the dielectric layers. Layers that hold items are asked about once, and the items' removal can be undone. The question about footprints is worked out from the page as read, and shows in the dialog.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the Board Setup dialog holds: the pages read so far, what changed on them, and OK.
 import { get, writable, type Writable } from 'svelte/store';
@@ -8,6 +8,7 @@ import type { FoundItem } from '../../lib/api';
 import { rebaseDialog } from '../../lib/dialogs';
 import type { BoardStore, EditStart, Fields } from '../../lib/stores';
 import { CommandError } from '../../lib/ws';
+import { held } from './embeddedfiles';
 import { PANELS } from './registry';
 
 export type PageFields = Record<string, any>;
@@ -23,10 +24,14 @@ export interface PageState {
   problems: Record<string, string>;
 }
 
-/** What OK asks before it deletes items with their layers. */
+/** What OK asks before it deletes items with their layers, or files footprints hold. */
 export interface Question {
+  about: 'layers' | 'footprints';
   text: string;
   items: string[];
+  /** The buttons' labels. */
+  yes: string;
+  no: string;
 }
 
 export interface SetupState {
@@ -134,6 +139,8 @@ export class BoardSetupSession {
   private stackupRows = new Map<string, Row>();
   /** OK was answered with a question, and the answer was to go on. */
   private confirmed = false;
+  /** Whether the files that go leave the footprints too, once answered. */
+  private fromFootprints: boolean | null = null;
 
   constructor(readonly store: BoardStore) {
     const page = store.dialogMemory.setupPage ?? 'board_editor_layers';
@@ -212,6 +219,7 @@ export class BoardSetupSession {
 
   change(page: string, fields: PageFields): void {
     this.confirmed = false;
+    this.fromFootprints = null;
     const before = get(this.state).pages[page];
     this.updatePage(page, (p) => ({ ...p, fields }));
     if (page === 'board_editor_layers' && before) this.followLayers(before.fields, fields);
@@ -307,9 +315,11 @@ export class BoardSetupSession {
 
   /** The answer to the question OK asked. */
   async answer(go: boolean): Promise<void> {
+    const about = get(this.state).question?.about;
     this.state.update((s) => ({ ...s, question: null }));
-    if (!go) return;
-    this.confirmed = true;
+    if (about === 'footprints') this.fromFootprints = go;
+    else if (go) this.confirmed = true;
+    else return;
     await this.ok();
   }
 
@@ -323,7 +333,7 @@ export class BoardSetupSession {
       this.store.dialogError(Object.values(state!.problems)[0]);
       return;
     }
-    const commands = this.commands();
+    let commands = this.commands();
     if (commands.length === 0) {
       this.store.closeDialog();
       return;
@@ -331,6 +341,20 @@ export class BoardSetupSession {
     if (!this.confirmed && (await this.ask())) return;
     // Cancelled while the question was being worked out.
     if (this.closed) return;
+    if (this.takesFootprintFiles()) {
+      const answer = this.fromFootprints;
+      if (answer === null) {
+        this.askAboutFootprints();
+        return;
+      }
+      commands = commands.map((c) =>
+        c.page === 'embedded_files'
+          ? { ...c, fields: { ...c.fields, delete_from_footprints: answer } }
+          : c,
+      );
+    }
+    // The next OK, after a refusal, asks again.
+    this.fromFootprints = null;
     await this.store.submitDialog(
       { command: 'batch', commands } as Fields,
       [],
@@ -338,6 +362,26 @@ export class BoardSetupSession {
       () => this.rebase(commands),
       (error) => this.refusal(error, commands),
     );
+  }
+
+  /** Whether OK deletes a board file that a footprint holds too. */
+  private takesFootprintFiles(): boolean {
+    const page = get(this.state).pages.embedded_files;
+    if (!page) return false;
+    const { original, fields } = page;
+    const as = { read: original.files, fontsRead: original.embed_fonts };
+    return held(as, fields.files, fields.embed_fonts);
+  }
+
+  private askAboutFootprints(): void {
+    const question: Question = {
+      about: 'footprints',
+      text: 'Deleted embedded files are also referenced in some footprints.\nDelete from footprints as well?',
+      items: [],
+      yes: 'Yes',
+      no: 'No',
+    };
+    this.state.update((s) => ({ ...s, question }));
   }
 
   /** Puts the question about items on layers that go, when there are any. */
@@ -361,7 +405,14 @@ export class BoardSetupSession {
         ? 'Items have been found on removed layers. This operation will delete all items from removed layers.'
         : 'Footprints have some items on removed layers. These items will be no longer accessible.';
     const named = (lost.length > 0 ? lost : kept).map((i) => `${i.kind} on ${i.layers.join(', ')}`);
-    this.state.update((s) => ({ ...s, question: { text: `${text} Do you wish to continue?`, items: named } }));
+    const question: Question = {
+      about: 'layers',
+      text: `${text} Do you wish to continue?`,
+      items: named,
+      yes: 'Continue',
+      no: 'Go Back',
+    };
+    this.state.update((s) => ({ ...s, question }));
     return true;
   }
 
