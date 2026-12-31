@@ -478,3 +478,40 @@ fn transport_text_keeps_the_sizes_of_a_line_ending_with_no_style() {
         "{saved}"
     );
 }
+
+/// A surface-mount pad told to remove its unused layers, as its Copper Layers property can:
+/// a save writes the mode for a plated hole only, where text for transport keeps it.
+#[test]
+fn transport_text_keeps_a_surface_mount_pads_unused_layer_mode() {
+    let mut board = read_board(
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
+         (general (thickness 1.6)) (paper \"A4\")
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) (13 \"F.Paste\" user))
+         (footprint \"R\" (layer \"F.Cu\") (at 10 10)
+           (uuid \"00000000-0000-4000-8000-000000000003\")
+           (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\" \"F.Mask\" \"F.Paste\")
+             (uuid \"00000000-0000-4000-8000-000000000004\"))))",
+    )
+    .unwrap();
+    let mode = |board: &Board| {
+        board
+            .items()
+            .find_map(|(_, item)| match item {
+                BoardItem::Pad(p) => Some(p.padstack.unconnected_layer_mode),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let pad = board
+        .items()
+        .find_map(|(id, item)| matches!(item, BoardItem::Pad(_)).then_some(*id))
+        .unwrap();
+    let Some(BoardItem::Pad(p)) = board.item_mut(&pad) else {
+        panic!("not a pad");
+    };
+    p.set_keep_top_bottom(true);
+    let sent = read_board(&write_board_transport(&board).unwrap()).unwrap();
+    assert_eq!(mode(&sent), mode(&board));
+    let saved = write_board(&board).unwrap();
+    assert!(!saved.contains("remove_unused_layers"), "{saved}");
+}
