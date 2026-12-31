@@ -9,14 +9,24 @@
 // when a paste does (see the paste section).
 //
 //   node web/scripts/browser/check-perf.mjs --board vcu118.kicad_pcb [--webgpu] [--drag-only]
-//     [--property-only] [--paste-only]
+//     [--property-only] [--paste-only] [--width 1600] [--height 1000] [--scale 1]
 import { flags, launch, openBoard } from './lib.mjs';
+import { described, pasteSet } from './paste-set.mjs';
 
 const f = flags();
 const browser = await launch({ webgpu: !!f.webgpu });
 try {
   const t0 = Date.now();
-  const page = await openBoard(browser, f.board, { webgpu: !!f.webgpu });
+  // `--width` and `--height` size the page, 1600 by 1000 by default, and `--scale` sets the
+  // device pixel ratio, 1 by default. A scale below 1 keeps the layout but draws the canvas with
+  // fewer pixels, which leaves the software rasteriser little to fill and takes most of its cost
+  // out of the figures.
+  const size = {
+    width: Number(f.width ?? 1600),
+    height: Number(f.height ?? 1000),
+    deviceScaleFactor: Number(f.scale ?? 1),
+  };
+  const page = await openBoard(browser, f.board, { webgpu: !!f.webgpu, ...size });
   const load = Date.now() - t0;
   await page.waitForTimeout(2000);
   const info = await page.evaluate(async () => ({
@@ -366,42 +376,49 @@ async function property(page) {
   console.log(JSON.stringify({ selectionWithPanel: large }));
 }
 
-// Pasting 1000 items: 100 footprints and 900 tracks and vias near the middle of the board are
-// copied with `copy_items`, as Ctrl+C copies them, and the text put on the system clipboard.
-// Ctrl+V then draws them at the pointer and a click drops them, PASTES times at different
-// points. Each paste is timed in the page from the Ctrl+V key to the ghost drawn, and from the
-// click to the change set applied and on to the frame after; their sum, the paste as a person
-// waits for it, must take a median of PASTE_MS or less. The click's figures are split into when
-// the command left, when the change set reached the viewer and how long the viewer took to apply
-// it.
+// Pasting 1000 items: the fixed set `paste-set.mjs` picks (100 small footprints and 900 tracks
+// and vias near the middle of the board) is copied with `copy_items`, as Ctrl+C copies it, and
+// the text put on the system clipboard. Ctrl+V then draws the items at the pointer and a click
+// drops them, PASTES times at different points. Each paste is timed in the page from the Ctrl+V
+// key to the ghost drawn, and from the click to the change set applied, the frame after, and
+// the page settled (the end of the main thread's last long task, once QUIET_MS pass without
+// one). The ghost and the settled time add up to the paste as a person waits for it, which must
+// take a median of PASTE_MS or less.
+// The click's figures are split into when the command left, when the change set reached the
+// viewer and how long the viewer took to apply it. `server-perf.mjs` (`browser:server-perf`)
+// times the server's side of the same paste.
 async function paste(page) {
   const PASTES = 5;
   const PASTE_MS = 1000;
+  const QUIET_MS = 3000;
   const q = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))];
   const stat = (a) => ({ median: q(a, 0.5), p95: q(a, 0.95), samples: a.length });
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.keyboard.press('Home');
   await page.waitForTimeout(300);
-  const copied = await page.evaluate(async () => {
+  const found = await page.evaluate(() => {
+    const { viewer } = window.__leadframe;
+    const find = (kinds) => viewer.find(JSON.stringify({ kinds, limit: 10000 }), '').items;
+    const footprints = viewer.footprints().map((fp) => ({
+      id: fp.id,
+      reference: fp.reference,
+      position_mm: { x: fp.x, y: fp.y },
+    }));
+    return { footprints, copper: find(['track', 'via']) };
+  });
+  const set = pasteSet(found.footprints, found.copper);
+  const copied = await page.evaluate(async ({ ids, middle }) => {
     const { viewer, store } = window.__leadframe;
-    const middle = (() => {
-      const r = document.querySelector('canvas').getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
-      return viewer.cursor((r.width / 2) * dpr, (r.height / 2) * dpr, '');
-    })();
-    const near = (items, n) =>
-      items
-        .map((i) => ({ i, d: Math.hypot(i.position_mm.x - middle.x, i.position_mm.y - middle.y) }))
-        .sort((a, b) => a.d - b.d)
-        .slice(0, n)
-        .map(({ i }) => i.id);
-    const footprints = near(viewer.find(JSON.stringify({ kinds: ['footprint'], limit: 10000 }), '').items, 100);
-    const copper = near(viewer.find(JSON.stringify({ kinds: ['track', 'via'], limit: 10000 }), '').items, 900);
-    const ids = [...footprints, ...copper];
     const result = await store.read({ command: 'copy_items', ids, x: middle.x, y: middle.y });
     await navigator.clipboard.writeText(result.text);
     store.select([]);
     window.__pastes = [];
+    // The main thread's long tasks: the frames after a paste can block it well after the frame
+    // `requestAnimationFrame` reports, while the GPU process catches up.
+    window.__busyUntil = 0;
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) window.__busyUntil = Math.max(window.__busyUntil, e.startTime + e.duration);
+    }).observe({ entryTypes: ['longtask'] });
     let start = null;
     let sample = null;
     addEventListener(
@@ -446,10 +463,11 @@ async function paste(page) {
       const done = { ghost: sample.ghost, applied: performance.now() - start, sent: sample.sent, ...sample.apply };
       const from = start;
       start = sample = null;
-      requestAnimationFrame(() => window.__pastes.push({ ...done, frame: performance.now() - from }));
+      requestAnimationFrame(() => window.__pastes.push({ ...done, frame: performance.now() - from, from }));
     });
-    return { items: ids.length, footprints: footprints.length, bytes: result.text.length };
-  });
+    return result.text;
+  }, set);
+  const what = { items: set.ids.length, ...described(copied) };
   const box = await page.evaluate(() => {
     const r = document.querySelector('canvas').getBoundingClientRect();
     return { left: r.left, top: r.top, width: r.width, height: r.height };
@@ -462,21 +480,32 @@ async function paste(page) {
     await page.waitForFunction(() => window.__leadframe.store.mover.moving(), null, { timeout: 60000 });
     await page.mouse.click(x, y);
     await page.waitForFunction((n) => window.__pastes.length > n, i, { timeout: 60000 });
+    // Settled: QUIET_MS with no long task. The time to the end of the last one is the paste's.
+    await page.waitForFunction((quiet) => performance.now() - window.__busyUntil > quiet, QUIET_MS, {
+      timeout: 120000,
+      polling: 100,
+    });
+    await page.evaluate((n) => {
+      const p = window.__pastes[n];
+      p.settled = Math.max(p.frame, window.__busyUntil - p.from);
+    }, i);
   }
   const pastes = await page.evaluate(() => window.__pastes);
   const out = {
-    ...copied,
+    page: { ...page.viewportSize(), scale: await page.evaluate(() => window.devicePixelRatio) },
+    ...what,
     ghostMs: stat(pastes.map((p) => p.ghost)),
     appliedMs: stat(pastes.map((p) => p.applied)),
     commandSentMs: stat(pastes.map((p) => p.sent)),
     changeSetReachedMs: stat(pastes.map((p) => p.reached)),
     applyChangeSetMs: stat(pastes.map((p) => p.ms)),
     nextFrameMs: stat(pastes.map((p) => p.frame)),
-    totalMs: stat(pastes.map((p) => p.ghost + p.frame)),
+    settledMs: stat(pastes.map((p) => p.settled)),
+    totalMs: stat(pastes.map((p) => p.ghost + p.settled)),
   };
   console.log(JSON.stringify({ paste: out }));
   if (out.totalMs.median > PASTE_MS) {
-    console.log(`FAIL pasting ${copied.items} items takes a median over ${PASTE_MS} ms`);
+    console.log(`FAIL pasting ${what.items} items takes a median over ${PASTE_MS} ms`);
     process.exitCode = 1;
   }
 }

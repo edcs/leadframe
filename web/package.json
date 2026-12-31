@@ -13,6 +13,8 @@
     "browser:hero": "node scripts/browser/hero.mjs",
     "browser:drag": "node scripts/browser/check-drag.mjs",
     "browser:perf": "node scripts/browser/check-perf.mjs",
+    "browser:server-perf": "node scripts/browser/server-perf.mjs",
+    "browser:paste-trace": "node scripts/browser/paste-trace.mjs",
     "browser:webgpu": "node scripts/browser/check-webgpu.mjs"
   },
   "devDependencies": {

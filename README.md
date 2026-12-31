@@ -138,9 +138,10 @@ In the browser, `pnpm -C web browser:perf` times the viewer's calls on VCU118, o
 | `ratsnest_ms()`, the lines that follow a drag of a capacitor on the ground net | under 0.1 ms | 0.1 ms |
 | `ratsnest_ms()`, the same for the 2,104-pad FPGA | 2.2 ms | 3.0 ms |
 | A width typed into Properties, Enter to the change set applied | 22 ms | 27 ms |
-| `apply_change_set()`, a paste of 1,000 items (100 footprints, 900 tracks and vias) | 1.0 s | 1.0 s |
+| `apply_change_set()`, a paste of 1,000 items (100 passives with 200 pads, 900 tracks and vias) | 0.63 s | 0.68 s |
+| A paste of the same 1,000 items, Ctrl+V to the page settled after the click | 15.1 s | 15.2 s |
 
-The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. A drag leaves the board alone until the drop: the viewer draws the dragged footprint into meshes of its own once, hides its original triangles, and from then on moves those meshes on the GPU. So the frame after a drag update costs about what a frame with nothing changed does (0.7 ms against 0.6 ms), for a two-pad capacitor and for the board's 2,104-pad FPGA alike. Once the pointer rests for 100 ms, the footprint is tessellated again where it is and uploaded once, in a real frame; the figure above leaves that frame out, as it follows no drag update. The lines that follow a drag are timed by `pnpm -C web browser:drag`, which fails when they take more than 4 ms a frame at the 95th percentile. For the FPGA, most of that time falls in the preview call, 2.0 ms a move. Pasting 1,000 items is slow: the server's `paste` takes about 0.2 s, but the browser takes about a second to apply the change set, and under the software rasteriser the whole paste, from Ctrl+V to the frame after the click, takes about 7 s. The hardware figures are under "Not there yet".
+The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. A drag leaves the board alone until the drop: the viewer draws the dragged footprint into meshes of its own once, hides its original triangles, and from then on moves those meshes on the GPU. So the frame after a drag update costs about what a frame with nothing changed does (0.7 ms against 0.6 ms), for a two-pad capacitor and for the board's 2,104-pad FPGA alike. Once the pointer rests for 100 ms, the footprint is tessellated again where it is and uploaded once, in a real frame; the figure above leaves that frame out, as it follows no drag update. The lines that follow a drag are timed by `pnpm -C web browser:drag`, which fails when they take more than 4 ms a frame at the 95th percentile. For the FPGA, most of that time falls in the preview call, 2.0 ms a move. Pasting 1,000 items is slow: the server's `paste` takes about 0.25 s and the browser about 0.6 s to apply the change set, and the frames around it keep the page busy for about 15 s under the software rasteriser. `pnpm -C web browser:server-perf` times the server's side of the same paste, and `browser:paste-trace` shows where the browser's time goes. The hardware figures are under "Not there yet".
 
 ## Not there yet
 
@@ -395,16 +396,18 @@ pnpm -C web exec playwright test --workers=2
 
 A failed run keeps its trace in `target/tmp/playwright-results/` and an HTML report in `target/tmp/playwright-report/`. Set `LEADFRAME_CHROMIUM` to use another Chromium binary. Chromium refuses to start its sandbox when run as root, as in a container. Set `LEADFRAME_CHROMIUM_NO_SANDBOX=1` there to pass `--no-sandbox`; CI does this already. The scripts below read the same variable.
 
-Four scripts in `web/scripts/browser/` drive a real Chromium against a running `leadframe serve` on a scratch copy of a demo project. Set `LEADFRAME_CHROMIUM` to a Chromium binary, or install one with `pnpm -C web exec playwright-core install chromium`. `LEADFRAME_URL` points them at a server that isn't on the default address.
+The scripts in `web/scripts/browser/` drive a real Chromium, or an MCP client, against a running `leadframe serve` on a scratch copy of a demo project. Set `LEADFRAME_CHROMIUM` to a Chromium binary, or install one with `pnpm -C web exec playwright-core install chromium`. `LEADFRAME_URL` points them at a server that isn't on the default address.
 
 ```sh
 pnpm -C web browser:hero --select U3   # regenerate the README screenshot in .github/assets/hero.png
 pnpm -C web browser:drag     # drag in one browser, check a second one sees it; keys and save
-pnpm -C web browser:perf --board big.kicad_pcb   # load time, heap, frame times, pick and drag timings
+pnpm -C web browser:perf --board big.kicad_pcb   # load time, heap, frame times, pick, drag, property and paste timings
+pnpm -C web browser:server-perf --board big.kicad_pcb   # copy, paste and move timed on the server, no browser
+pnpm -C web browser:paste-trace --board big.kicad_pcb   # where one paste's time goes in the page
 pnpm -C web browser:webgpu --board demo.kicad_pcb --large big.kicad_pcb --headed   # WebGPU against WebGL2
 ```
 
-`browser:drag` expects a board nobody has edited since the server opened it. `browser:perf` exits non-zero when the median pick takes 2 ms or more, and its drag leaves the footprint moved, so give it a scratch copy too.
+`browser:drag` expects a board nobody has edited since the server opened it. `browser:perf` exits non-zero when the median pick takes 2 ms or more, or a property change or paste misses its limit; it changes the board, so give it a scratch copy too, and a fresh server for each of `--property-only` and `--paste-only`. `browser:server-perf` and `browser:paste-trace` change the board too. The pastes copy the same fixed set of 1,000 items, which `paste-set.mjs` picks.
 
 `browser:webgpu` checks that `?gpu=webgpu` gets a hardware adapter, draws the same picture as WebGL2, and drags and undoes. With `--large` it also times pan and zoom on both renderers. It exits non-zero on any failure. It needs a machine whose Chrome has WebGPU, so CI can't run it. On a Mac, set `LEADFRAME_CHROMIUM="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"` and pass `--headed`, which gives Chrome the real GPU. It moves a footprint and undoes the move, which leaves the board unsaved.
 
