@@ -1,4 +1,4 @@
-// Ported from KiCad: none @ e3efa3e
+// Ported from KiCad: none @ 97647cd
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/dialogs/panel_setup_formatting.cpp (PANEL_SETUP_FORMATTING::TransferDataToWindow, TransferDataFromWindow), pcbnew/dialogs/panel_setup_formatting_base.cpp (the labels) @ e3efa3e
+// Ported from KiCad: pcbnew/dialogs/panel_setup_formatting.cpp (PANEL_SETUP_FORMATTING::TransferDataToWindow, TransferDataFromWindow), pcbnew/dialogs/panel_setup_formatting_base.cpp (the labels) @ 97647cd
 // Deliberate differences: the dash and gap lengths are numbers, where the panel reads them from text (`DoubleValueFromString`); as there, any number is taken. The panel also redraws the board's shapes with the new ratios; here the change set carries the board's new setup and every browser draws again.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp @ e3efa3e
+// Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp @ 97647cd
 // Deliberate differences: COMMIT stages items by pointer and BOARD_COMMIT pushes them through the editor frame, the view and the connectivity; here a commit is a list of before and after states of arena items, applied to the board model alone. KiCad's undo list (PICKED_ITEMS_LIST) becomes the inverse commit. A footprint's pads and children are changes of their own, as the arena holds them as separate items. A commit can also rename, add and remove nets, so that the net inspector's rename and delete, which KiCad makes outside any commit, can be undone. A commit can also change the board's setup and the project's settings, which KiCad's Board Setup dialog changes outside the undo history, so that they can be undone too.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

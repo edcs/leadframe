@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (PCB_IO_KICAD_SEXPR_PARSER::Parse, ParseFootprintLib, parseFOOTPRINT_unchecked) @ e3efa3e
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (PCB_IO_KICAD_SEXPR_PARSER::Parse, ParseFootprintLib, parseFOOTPRINT_unchecked) @ 97647cd
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

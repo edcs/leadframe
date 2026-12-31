@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/drill/drill_chart_model.cpp, pcbnew/drill/drill_chart_model.h @ e3efa3e
+// Ported from KiCad: pcbnew/drill/drill_chart_model.cpp, pcbnew/drill/drill_chart_model.h @ 97647cd
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

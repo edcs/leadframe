@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_track.cpp (TRACK_VIA_DESC: the PCB_ARC part) @ e3efa3e
+// Ported from KiCad: pcbnew/pcb_track.cpp (TRACK_VIA_DESC: the PCB_ARC part) @ 97647cd
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

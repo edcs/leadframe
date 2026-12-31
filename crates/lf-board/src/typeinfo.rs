@@ -1,4 +1,4 @@
-// Ported from KiCad: include/core/typeinfo.h @ e3efa3e
+// Ported from KiCad: include/core/typeinfo.h @ 97647cd
 // Deliberate differences: only the board item types are listed. Their declaration order is KiCad's, so the derived ordering matches comparing KICAD_T values, which the file writer's sort comparators do.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

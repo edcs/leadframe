@@ -4,7 +4,7 @@
 # the tracks from each selected pad take the other net. The view is zoomed to pad 1 first, so a
 # right click in the middle of the canvas lands on a selected pad and keeps the selection.
 source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
 

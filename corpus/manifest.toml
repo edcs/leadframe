@@ -148,6 +148,13 @@ current_format = true
 source = "kicad-qa"
 
 [[board]]
+path = "vendor/kicad/qa/data/pcbnew/arc_endpoint_in_pad.kicad_pcb"
+tier = 1
+version = 20260624
+current_format = true
+source = "kicad-qa"
+
+[[board]]
 path = "vendor/kicad/qa/data/pcbnew/bad_triangulation_case.kicad_pcb"
 tier = 1
 version = 20240225

@@ -1,4 +1,4 @@
-// Ported from KiCad: common/common.cpp (KIwxExpandEnvVars, ExpandEnvVarSubstitutions), common/env_vars.cpp (ENV_VAR::GetVersionedEnvVarName, ENV_VAR::IsVersionedEnvVar) @ e3efa3e
+// Ported from KiCad: common/common.cpp (KIwxExpandEnvVars, ExpandEnvVarSubstitutions), common/env_vars.cpp (ENV_VAR::GetVersionedEnvVarName, ENV_VAR::IsVersionedEnvVar) @ 97647cd
 // Deliberate differences: variables come from a lookup function the caller supplies, which stands for `PROJECT::TextVarResolver` followed by `wxGetEnv`, and the versioned fallback asks that function for the current `KICAD<major>_...` variable, as `getVersionedEnvVar` asks the environment; the `%VAR%` form of Windows is not read; the warning KiCad logs for a missing closing bracket is not logged; the escape flag is always on, as `ExpandEnvVarSubstitutions` defaults it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: common/title_block.cpp, include/title_block.h @ e3efa3e
+// Ported from KiCad: common/title_block.cpp, include/title_block.h @ 97647cd
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

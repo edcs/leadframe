@@ -4,7 +4,7 @@
 # reference. The second has no conditions, so it applies to every footprint. KiCad's API doesn't
 # set component classes, so the board editor's dialog makes the change.
 source = "corpus/edits/empty-styled.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 driver = "gui"
 compare = "project"
 new_ids = "none"

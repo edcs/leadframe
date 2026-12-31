@@ -4,7 +4,7 @@
 # silkscreen line lies where the new footprint's does, so the lines pair up one way only. The
 # source is exchange-update-all's.
 source = "corpus/edits/exchange.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 driver = "gui"
 new_ids = "in_order"
 

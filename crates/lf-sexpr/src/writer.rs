@@ -1,4 +1,4 @@
-// Ported from KiCad: common/richio.cpp @ e3efa3e
+// Ported from KiCad: common/richio.cpp @ 97647cd
 // Deliberate differences: KiCad chooses quoting at each Print call site; here every Str is quoted with OUTPUTFORMATTER::Quotes and every Symbol and Number is written bare.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

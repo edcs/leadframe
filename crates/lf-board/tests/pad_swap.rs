@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_pad_swap_positions.cpp @ e3efa3e
+// Ported from KiCad: qa/tests/pcbnew/test_pad_swap_positions.cpp @ 97647cd
 // Deliberate differences: the pads sit in a footprint placed at the origin, unturned, as the footprint editor's board holds them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

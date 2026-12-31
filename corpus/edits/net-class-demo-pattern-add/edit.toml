@@ -3,7 +3,7 @@
 # five patterns. KiCad's API appends it (`SetNetClassAssignments`, merged) and the next save
 # writes the project, migrated. Leadframe gives the page's pattern list with it last.
 source = "vendor/kicad/demos/complex_hierarchy/complex_hierarchy.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 compare = "project"
 new_ids = "none"
 

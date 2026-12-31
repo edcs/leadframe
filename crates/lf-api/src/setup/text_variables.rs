@@ -1,4 +1,4 @@
-// Ported from KiCad: common/dialogs/panel_text_variables.cpp (PANEL_TEXT_VARIABLES constructor's name validator, TransferDataToWindow, TransferDataFromWindow) @ e3efa3e
+// Ported from KiCad: common/dialogs/panel_text_variables.cpp (PANEL_TEXT_VARIABLES constructor's name validator, TransferDataToWindow, TransferDataFromWindow) @ 97647cd
 // Deliberate differences: the grid is a list of `{name, value}` given whole. A name holding a character the name cell's validator keeps out is refused, where the cell never takes it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

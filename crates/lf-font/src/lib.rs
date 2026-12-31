@@ -1,4 +1,4 @@
-// Ported from KiCad: include/font/outline_font.h (faceSize, subscriptSize), include/font/outline_decomposer.h (GLYPH_DEFAULT_DPI, GLYPH_RESOLUTION) @ e3efa3e
+// Ported from KiCad: include/font/outline_font.h (faceSize, subscriptSize), include/font/outline_decomposer.h (GLYPH_DEFAULT_DPI, GLYPH_RESOLUTION) @ 97647cd
 // Deliberate differences: the sizes are constants worked out from KiCad's: `faceSize()` is `16 * 64 * 1.4` truncated, and `subscriptSize()` is `KiROUND( faceSize() * 0.64 )`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/common/test_net_settings.cpp (every case but RemovedChainNetclassIsDroppedFromProjectFile, which is a project file test and is ported in lf-project), qa/tests/eeschema/test_sch_netclass.cpp (TestMultiNetclasses, from the project file) @ e3efa3e
+// Ported from KiCad: qa/tests/common/test_net_settings.cpp (every case but RemovedChainNetclassIsDroppedFromProjectFile, which is a project file test and is ported in lf-project), qa/tests/eeschema/test_sch_netclass.cpp (TestMultiNetclasses, from the project file) @ 97647cd
 // Deliberate differences: KiCad's settings objects are compared, copied and stored through `NET_SETTINGS`'s own members; here `NetSettings` is a value, so `CopyFrom` is `copy_from`, `Store` and `Load` are `to_json` and `from_json`, and a composite class is an `EffectiveClass` that owns its names. The cases about caches (CopyFromClearsStaleDerivedCaches) check the effective class instead, as there is no cache to look in. TestSubsheetNetclass needs a schematic's connectivity and isn't ported.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

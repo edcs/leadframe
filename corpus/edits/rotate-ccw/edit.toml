@@ -2,7 +2,7 @@
 # through its hotkey (R): through the API, RunAction gives the action `true` in place of its
 # angle and it turns clockwise. The centre of the three is snapped to the 0.1 mm grid.
 source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
 

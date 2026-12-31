@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const ZONE* ), formatCopperOrGraphicalZone, formatRuleArea, formatZoneHeader, formatZonePolygon, format( const ZONE_LAYER_PROPERTIES& ), formatPolyPts, formatLayers), common/io/kicad/kicad_io_utils.cpp (FormatBool, FormatUuid, FormatCustomProperties) @ e3efa3e
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const ZONE* ), formatCopperOrGraphicalZone, formatRuleArea, formatZoneHeader, formatZonePolygon, format( const ZONE_LAYER_PROPERTIES& ), formatPolyPts, formatLayers), common/io/kicad/kicad_io_utils.cpp (FormatBool, FormatUuid, FormatCustomProperties) @ 97647cd
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. The zone's net is written only when the zone has a name for it (KiCad checks the net code is above zero), and the layers are cut to those the board has enabled only when a board is given, as `GetBoard()` is null for a zone on its own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
