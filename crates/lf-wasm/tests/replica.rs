@@ -3347,3 +3347,159 @@ fn the_replica_reports_fill_stale_as_get_item_does() {
     pair.snapshot();
     check(&mut pair, true);
 }
+
+/// A renderer drawing offscreen, or `None` (having said why) when there is no GPU adapter,
+/// unless `LEADFRAME_REQUIRE_RENDER` is set (as on CI), when it fails.
+fn offscreen(what: &str) -> Option<lf_render::Renderer> {
+    match pollster::block_on(lf_render::Renderer::new_offscreen((200, 150))) {
+        Ok(renderer) => Some(renderer),
+        Err(why) => {
+            let required =
+                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+            println!("skipping {what}: {why}");
+            None
+        }
+    }
+}
+
+/// Draws the replica's board with `renderer` and gives the bytes of meshes it wrote to the GPU.
+fn drawn_bytes(renderer: &mut lf_render::Renderer, replica: &Replica) -> u64 {
+    let before = renderer.uploaded_bytes();
+    renderer
+        .draw(
+            replica.scene(),
+            replica.camera(),
+            replica.mask(),
+            replica.view(),
+            replica.emphasis(),
+        )
+        .unwrap();
+    renderer.uploaded_bytes() - before
+}
+
+/// Copies `footprints` small footprints (resistors, capacitors and inductors) and `copper`
+/// tracks and vias, each the nearest the middle of the footprints' positions, and pastes them
+/// off to the side, as the browser's paste timings do. Gives the change set's items, the bytes
+/// of meshes the frame before the paste wrote and the bytes the frame after it wrote.
+fn paste_and_draw(
+    dir: &str,
+    file: &str,
+    footprints: usize,
+    copper: usize,
+) -> Option<(usize, u64, u64)> {
+    let mut pair = Pair::open(dir, file);
+    // Pad numbers and net names are laid out for the view and go to the GPU whole: they are
+    // left out.
+    for names in [
+        "Pad numbers",
+        "Pad net names",
+        "Via net names",
+        "Track net names",
+    ] {
+        pair.replica.set_layer_visible(names, false).unwrap();
+    }
+    let mut renderer = offscreen(&format!("the paste's uploads on {file}"))?;
+    let board_bytes = drawn_bytes(&mut renderer, &pair.replica);
+    let mut call = |command: Value| -> Value {
+        let command: Command = serde_json::from_value(command).unwrap();
+        pair.ws
+            .execute(Envelope::new(command), agent())
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .0
+    };
+    let listed = call(json!({"command": "list_footprints"}));
+    let found = call(json!({"command": "find_items", "kinds": ["track", "via"], "limit": 10000}));
+    let at = |v: &Value| {
+        (
+            v["position_mm"]["x"].as_f64().unwrap(),
+            v["position_mm"]["y"].as_f64().unwrap(),
+        )
+    };
+    let all = listed["footprints"].as_array().unwrap();
+    let xs: Vec<f64> = all.iter().map(|f| at(f).0).collect();
+    let ys: Vec<f64> = all.iter().map(|f| at(f).1).collect();
+    let span = |v: &[f64]| {
+        (v.iter().copied().fold(f64::MAX, f64::min) + v.iter().copied().fold(f64::MIN, f64::max))
+            / 2.0
+    };
+    let middle = (span(&xs), span(&ys));
+    let nearest = |items: Vec<&Value>, n: usize| -> Vec<String> {
+        let mut items: Vec<(f64, String)> = items
+            .into_iter()
+            .map(|i| {
+                let (x, y) = at(i);
+                (
+                    (x - middle.0).hypot(y - middle.1),
+                    i["id"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        items.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        items.into_iter().take(n).map(|(_, id)| id).collect()
+    };
+    let small = all
+        .iter()
+        .filter(|f| {
+            let r = f["reference"].as_str().unwrap_or("");
+            r.len() > 1
+                && r.starts_with(['R', 'C', 'L'])
+                && r[1..].bytes().all(|b| b.is_ascii_digit())
+        })
+        .collect();
+    let mut ids = nearest(small, footprints);
+    ids.extend(nearest(
+        found["items"].as_array().unwrap().iter().collect(),
+        copper,
+    ));
+    let copied = call(json!({"command": "copy_items", "ids": ids, "x": middle.0, "y": middle.1}));
+    let text = copied["text"].as_str().unwrap().to_string();
+    let set = pair
+        .run(
+            serde_json::from_value(
+                json!({"command": "paste", "text": text, "x": middle.0 + 20.0, "y": middle.1}),
+            )
+            .unwrap(),
+        )
+        .expect("the paste changes the board");
+    let json = serde_json::to_string(&set).unwrap();
+    assert!(pair.replica.apply_change_set(&json).unwrap());
+    let paste_bytes = drawn_bytes(&mut renderer, &pair.replica);
+    Some((set.items.len(), board_bytes, paste_bytes))
+}
+
+/// The frame after a paste writes to the GPU what the paste added, and the runs it blanked, not
+/// every layer it drew on again.
+#[test]
+fn a_paste_uploads_what_it_adds_not_the_layers() {
+    let Some((items, board, paste)) = paste_and_draw(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+        5,
+        20,
+    ) else {
+        return;
+    };
+    assert_eq!(items, 25);
+    println!("pic_programmer: the board wrote {board} bytes, the paste {paste}");
+    assert!(
+        paste * 10 < board,
+        "the paste wrote {paste} bytes, the board {board}"
+    );
+}
+
+/// A thousand items pasted on VCU118, the largest board in KiCad's test data, write about what
+/// they add: a whole upload of the layers they draw on is some 400 MB.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "VCU118 is checked in a release build")]
+fn a_thousand_items_pasted_on_vcu118_upload_what_they_add() {
+    let Some((items, board, paste)) = paste_and_draw(VCU118_DIR, VCU118_FILE, 100, 900) else {
+        return;
+    };
+    assert!(items >= 1000, "{items} items");
+    println!("VCU118: the board wrote {board} bytes, the paste {paste}");
+    assert!(
+        paste * 20 < board,
+        "the paste wrote {paste} bytes, the board {board}"
+    );
+}

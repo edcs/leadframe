@@ -509,7 +509,9 @@ impl Replica {
         self.text_variables = variables;
         self.net_settings = net_settings;
         self.project_classes = project_classes;
-        // Build the pick index now, so the first click doesn't wait for it.
+        // Build the board's index of who lists what now, so the first change set doesn't
+        // wait for it, and the pick index, so the first click doesn't.
+        self.board.index();
         self.scene
             .inspector_mut(&self.board)
             .set_net_settings(self.net_settings.clone());

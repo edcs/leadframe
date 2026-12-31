@@ -22,6 +22,12 @@
 //! buffer of zeros, shared by every such mesh, in their place, so every layer draws with the
 //! one pipeline.
 //!
+//! A scene layer's mesh goes to the GPU in buffers with room to spare. The scene changes a
+//! layer by adding triangles at its end and blanking the runs of what it removed, until the
+//! layer is compacted, so the next frame writes only those into the buffers it has; the layer
+//! goes up whole again when it was compacted, outgrew the room, or orders its indices by level
+//! of detail (net names).
+//!
 //! Selection, highlighting and the view options don't touch the scene: emphasised items are
 //! copied from its meshes into meshes of their own per layer, rebuilt for a layer when its
 //! mesh changes; zone fill outlines and text reflected for a view from the back are built
@@ -71,6 +77,10 @@ use crate::view_options::{ViewOptions, ZoneDisplay, fill_borders, layer_color};
 
 /// Bytes a vertex's offset takes: two half floats.
 const OFFSET_BYTES: u64 = std::mem::size_of::<Offset>() as u64;
+/// Bytes a vertex's position takes in a vertex buffer.
+const VERTEX_BYTES: usize = std::mem::size_of::<[f32; 2]>();
+/// Bytes an index takes in an index buffer.
+const INDEX_BYTES: usize = std::mem::size_of::<u32>();
 
 /// The maximum error a selected group's name is cut to.
 const GROUP_TEXT_ERROR: i32 = 5_000;
@@ -356,13 +366,24 @@ fn draw_chunks(
             pass.set_pipeline(pipeline);
             *bound = true;
         }
-        pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+        // Only what the chunk holds is bound: its buffers may have room to spare.
+        pass.set_vertex_buffer(
+            0,
+            chunk
+                .vertices
+                .slice(..u64::from(chunk.vertex_count) * VERTEX_BYTES as u64),
+        );
         let offsets = chunk.offsets.as_ref().unwrap_or(zeros);
         pass.set_vertex_buffer(
             1,
             offsets.slice(..u64::from(chunk.vertex_count) * OFFSET_BYTES),
         );
-        pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(
+            chunk
+                .indices
+                .slice(..u64::from(chunk.count) * INDEX_BYTES as u64),
+            wgpu::IndexFormat::Uint32,
+        );
         pass.draw_indexed(0..count, 0, 0..1);
     }
 }
@@ -482,6 +503,27 @@ struct GpuMesh {
     /// mesh: a mesh cut into chunks (whose vertices are numbered again in each) and fill
     /// outlines.
     kept: Option<Vec<Vec<u32>>>,
+    /// For a scene layer's mesh uploaded as it is, in one chunk with room to spare: what of
+    /// the scene's changes it holds, so the next change writes only what it added and blanked.
+    grown: Option<Grown>,
+}
+
+/// A scene layer's mesh held in buffers with room to grow (see [`LayerMesh::blanked_since`]).
+/// The vertices and indices held are its chunk's `vertex_count` and `count`.
+struct Grown {
+    /// The mesh's base when it was uploaded.
+    base: u64,
+    /// How many of the mesh's blanked runs the buffers hold.
+    blanked: usize,
+    /// How many vertices and indices the buffers have room for.
+    vertex_room: u32,
+    index_room: u32,
+}
+
+/// Room for a mesh of `n` vertices or indices to grow before it has to be uploaded again
+/// whole: an eighth more, and at least a few thousand.
+fn room_for(n: usize) -> usize {
+    n + (n / 8).max(4096)
 }
 
 impl GpuMesh {
@@ -668,6 +710,8 @@ pub struct Renderer {
     ratsnest_ms: f64,
     /// Scene layers' meshes and their forms uploaded whole, for [`Renderer::uploads_since`].
     layer_uploads: std::cell::Cell<u64>,
+    /// The bytes of meshes written to buffers, for [`Renderer::uploaded_bytes`].
+    uploaded_bytes: std::cell::Cell<u64>,
     /// For tests: the largest buffer the renderer makes, below the device's limit.
     buffer_limit: Option<u64>,
     /// The drag preview's meshes, by the key of the scene mesh each draws after.
@@ -989,6 +1033,7 @@ impl Renderer {
             ratsnest_uploads: (0, 0),
             ratsnest_ms: 0.0,
             layer_uploads: std::cell::Cell::new(0),
+            uploaded_bytes: std::cell::Cell::new(0),
             buffer_limit: None,
             preview_meshes: HashMap::new(),
             preview_images: Vec::new(),
@@ -1120,6 +1165,12 @@ impl Renderer {
     /// whole since the count was `mark`: a test counter (`uploads_since(0)` gives the count).
     pub fn uploads_since(&self, mark: u64) -> usize {
         self.layer_uploads.get().saturating_sub(mark) as usize
+    }
+
+    /// The bytes of meshes (vertices, their offsets and indices, of every kind of mesh) the
+    /// renderer has written to the GPU since it was made, whole or in part: a test counter.
+    pub fn uploaded_bytes(&self) -> u64 {
+        self.uploaded_bytes.get()
     }
 
     /// For tests: caps the buffers the renderer makes at `limit` bytes (`None`: the device's
@@ -1651,6 +1702,7 @@ impl Renderer {
                         chunks,
                         layout: None,
                         kept: None,
+                        grown: None,
                     },
                 );
                 self.mesh_generation += 1;
@@ -1914,6 +1966,9 @@ impl Renderer {
                 continue;
             }
             let stamp = mesh.stamp();
+            if self.patch(key, mesh, stamp) {
+                continue;
+            }
             let gpu = self.build_form(scene, key, stamp, limit);
             if self.meshes.insert(key, gpu).is_none() {
                 self.mesh_generation += 1;
@@ -1935,6 +1990,7 @@ impl Renderer {
             chunks: Vec::new(),
             layout: None,
             kept: None,
+            grown: None,
         };
         let (GpuKey::Layer(layer) | GpuKey::Flipped(layer) | GpuKey::Borders(layer)) = key else {
             return empty;
@@ -1943,6 +1999,14 @@ impl Renderer {
             return empty;
         };
         self.layer_uploads.set(self.layer_uploads.get() + 1);
+        // A layer's mesh that keeps track of its changes goes up with room to grow.
+        if matches!(key, GpuKey::Layer(_))
+            && mesh.base() != 0
+            && !mesh.has_lods()
+            && let Some(gpu) = self.upload_with_room(mesh, stamp, limit)
+        {
+            return gpu;
+        }
         let (chunks, kept, layout) = match key {
             GpuKey::Layer(_) => match mesh.lod_runs() {
                 None => {
@@ -2001,7 +2065,127 @@ impl Renderer {
             chunks,
             layout: Some(layout),
             kept,
+            grown: None,
         }
+    }
+
+    /// A scene layer's mesh as one chunk in buffers with room to grow, or `None` when that
+    /// room doesn't fit in a buffer.
+    fn upload_with_room(&self, mesh: &LayerMesh, stamp: u64, limit: u64) -> Option<GpuMesh> {
+        let (vertices, indices) = (mesh.vertices().len(), mesh.indices().len());
+        let room = (room_for(vertices), room_for(indices));
+        if !mesh_split::fits(room.0, room.1, limit) {
+            return None;
+        }
+        let chunk = self.upload_chunk_in(mesh.vertices(), mesh.offsets(), mesh.indices(), room);
+        Some(GpuMesh {
+            stamp,
+            chunks: vec![chunk],
+            layout: Some(Layout::Order(IndexOrder::Mesh)),
+            kept: None,
+            grown: Some(Grown {
+                base: mesh.base(),
+                blanked: mesh.blanked_count(),
+                vertex_room: room.0 as u32,
+                index_room: room.1 as u32,
+            }),
+        })
+    }
+
+    /// Brings the GPU form of a scene layer's mesh `key` up to `mesh` at `stamp` by writing
+    /// only the triangles added since it was uploaded and the runs blanked since, when its
+    /// buffers have room and the mesh changed in no other way. Gives whether it did; if not,
+    /// the mesh has to be uploaded whole.
+    fn patch(&mut self, key: GpuKey, mesh: &LayerMesh, stamp: u64) -> bool {
+        let Some(gpu) = self.meshes.get(&key) else {
+            return false;
+        };
+        let (Some(grown), [chunk]) = (&gpu.grown, &gpu.chunks[..]) else {
+            return false;
+        };
+        let Some(blanked) = mesh.blanked_since(grown.base, grown.blanked) else {
+            return false;
+        };
+        let (v0, i0) = (chunk.vertex_count as usize, chunk.count as usize);
+        let (v1, i1) = (mesh.vertices().len(), mesh.indices().len());
+        if v1 < v0
+            || i1 < i0
+            || v1 > grown.vertex_room as usize
+            || i1 > grown.index_room as usize
+            || mesh.has_lods()
+        {
+            return false;
+        }
+        // Strokes added to a chunk of fills alone need offsets it doesn't have.
+        let offsets = mesh.offsets();
+        let fits_offsets = match &chunk.offsets {
+            Some(_) => offsets.len() == v1,
+            None => offsets
+                .get(v0..)
+                .is_none_or(|o| o.iter().all(|o| *o == NO_OFFSET)),
+        };
+        if !fits_offsets {
+            return false;
+        }
+        let blanked = blanked.to_vec();
+        // A drag preview's blanks are put back first: what changed is written over them, and
+        // the preview blanks its runs again in the mesh as it is now.
+        if let Some(old) = self.blanked.remove(&key) {
+            self.unblank(key, old);
+        }
+        let Some(gpu) = self.meshes.get_mut(&key) else {
+            return false;
+        };
+        let chunk = &mut gpu.chunks[0];
+        let mut written = 0u64;
+        let queue = &self.queue;
+        let mut put = |buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]| {
+            if !bytes.is_empty() {
+                queue.write_buffer(buffer, offset, bytes);
+                written += bytes.len() as u64;
+            }
+        };
+        put(
+            &chunk.vertices,
+            (v0 * VERTEX_BYTES) as u64,
+            bytemuck::cast_slice(&mesh.vertices()[v0..v1]),
+        );
+        if let Some(buffer) = &chunk.offsets {
+            put(
+                buffer,
+                v0 as u64 * OFFSET_BYTES,
+                bytemuck::cast_slice(&offsets[v0..v1]),
+            );
+        }
+        put(
+            &chunk.indices,
+            (i0 * INDEX_BYTES) as u64,
+            bytemuck::cast_slice(&mesh.indices()[i0..i1]),
+        );
+        // Runs blanked among the indices held; those added since went up as they are now.
+        for (from, to) in blanked {
+            let to = (to as usize).min(i0);
+            let from = from as usize;
+            if from < to {
+                put(
+                    &chunk.indices,
+                    (from * INDEX_BYTES) as u64,
+                    bytemuck::cast_slice(&mesh.indices()[from..to]),
+                );
+            }
+        }
+        chunk.vertex_count = v1 as u32;
+        chunk.count = i1 as u32;
+        if chunk.offsets.is_none() {
+            self.zeros_needed
+                .set(self.zeros_needed.get().max(v1 as u64));
+        }
+        if let Some(grown) = &mut gpu.grown {
+            grown.blanked = mesh.blanked_count();
+        }
+        gpu.stamp = stamp;
+        self.uploaded_bytes.set(self.uploaded_bytes.get() + written);
+        true
     }
 
     /// A mesh as one chunk (with its levels of detail `runs`, if any), or as several when it
@@ -2395,10 +2579,10 @@ impl Renderer {
         );
         let quad = [tl, tr, br, tl, br, bl];
         let vertices = upload_buffer(
-            &self.device,
-            &self.queue,
+            (&self.device, &self.queue),
             "image vertices",
             bytemuck::cast_slice(&quad),
+            0,
             wgpu::BufferUsages::VERTEX,
         );
         Some(GpuImage {
@@ -2427,36 +2611,54 @@ impl Renderer {
     }
 
     fn upload_chunk(&self, vertices: &[[f32; 2]], offsets: &[Offset], indices: &[u32]) -> GpuChunk {
+        self.upload_chunk_in(vertices, offsets, indices, (vertices.len(), indices.len()))
+    }
+
+    /// A chunk whose buffers have room for `room` vertices and indices, holding these.
+    fn upload_chunk_in(
+        &self,
+        vertices: &[[f32; 2]],
+        offsets: &[Offset],
+        indices: &[u32],
+        room: (usize, usize),
+    ) -> GpuChunk {
+        let (vertex_room, index_room) = (room.0.max(vertices.len()), room.1.max(indices.len()));
         // A chunk of fills alone keeps no offsets: it draws with the shared zeros.
         let strokes = offsets.len() == vertices.len() && offsets.iter().any(|o| *o != NO_OFFSET);
         let offsets = if strokes {
             Some(upload_buffer(
-                &self.device,
-                &self.queue,
+                (&self.device, &self.queue),
                 "layer offsets",
                 bytemuck::cast_slice(offsets),
+                vertex_room as u64 * OFFSET_BYTES,
                 wgpu::BufferUsages::VERTEX,
             ))
         } else {
-            let needed = self.zeros_needed.get().max(vertices.len() as u64);
+            let needed = self.zeros_needed.get().max(vertex_room as u64);
             self.zeros_needed.set(needed);
             None
         };
+        let bytes = (std::mem::size_of_val(vertices)
+            + std::mem::size_of_val(indices)
+            + offsets
+                .as_ref()
+                .map_or(0, |_| vertices.len() * OFFSET_BYTES as usize)) as u64;
+        self.uploaded_bytes.set(self.uploaded_bytes.get() + bytes);
         GpuChunk {
             vertices: upload_buffer(
-                &self.device,
-                &self.queue,
+                (&self.device, &self.queue),
                 "layer vertices",
                 bytemuck::cast_slice(vertices),
+                (vertex_room * VERTEX_BYTES) as u64,
                 wgpu::BufferUsages::VERTEX,
             ),
             offsets,
             vertex_count: vertices.len() as u32,
             indices: upload_buffer(
-                &self.device,
-                &self.queue,
+                (&self.device, &self.queue),
                 "layer indices",
                 bytemuck::cast_slice(indices),
+                (index_room * INDEX_BYTES) as u64,
                 wgpu::BufferUsages::INDEX,
             ),
             count: indices.len() as u32,
@@ -2635,17 +2837,19 @@ async fn new_instance(webgpu: bool) -> wgpu::Instance {
     wgpu::util::new_instance_with_webgpu_detection(desc).await
 }
 
-/// A buffer holding `bytes`, made without mapping it at creation (some WebGPU
-/// implementations refuse that for small buffers): its size is rounded up to the copy
-/// alignment, with a minimum of four bytes, and the data goes in with `write_buffer`.
+/// A buffer holding `bytes` at its start, with room for `room` bytes, made without mapping it
+/// at creation (some WebGPU implementations refuse that for small buffers): its size is
+/// rounded up to the copy alignment, with a minimum of four bytes, and the data goes in with
+/// `write_buffer`.
 fn upload_buffer(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
     label: &str,
     bytes: &[u8],
+    room: u64,
     usage: wgpu::BufferUsages,
 ) -> wgpu::Buffer {
     let size = (bytes.len() as u64)
+        .max(room)
         .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
         .max(wgpu::COPY_BUFFER_ALIGNMENT);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2654,11 +2858,15 @@ fn upload_buffer(
         usage: usage | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    if size == bytes.len() as u64 {
+    // Only what is held is written: the room after it stays unwritten until it is used.
+    let held = (bytes.len() as u64)
+        .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+        .max(wgpu::COPY_BUFFER_ALIGNMENT);
+    if held == bytes.len() as u64 {
         queue.write_buffer(&buffer, 0, bytes);
     } else {
         let mut padded = bytes.to_vec();
-        padded.resize(size as usize, 0);
+        padded.resize(held as usize, 0);
         queue.write_buffer(&buffer, 0, &padded);
     }
     buffer
@@ -3112,6 +3320,65 @@ mod tests {
         )
         .unwrap();
         assert!(!r.meshes.keys().any(|k| matches!(k, GpuKey::Flipped(_))));
+    }
+
+    /// A change that adds and removes items writes them into the layer's buffers, mid-drag too,
+    /// and the frames after it are those a renderer drawing the scene afresh makes.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_change_written_in_place_draws_as_a_fresh_upload() {
+        use lf_board::{BoardItem, Kiid, PcbLayerId, Track};
+        use lf_geom::Vector2I;
+        let track = |y: i32| {
+            BoardItem::Track(Track {
+                start: Vector2I::new(-2_000_000, y),
+                end: Vector2I::new(2_000_000, y),
+                width: 300_000,
+                layer: PcbLayerId::F_CU,
+                ..Track::default()
+            })
+        };
+        let id = |n: u8| Kiid::from_bytes([n; 16]);
+        let mut board = test_board();
+        // Enough that taking one away leaves the layer uncompacted.
+        for n in 1..=8u8 {
+            board
+                .add_item(id(n), track((i32::from(n) - 4) * 700_000))
+                .unwrap();
+        }
+        let mut scene = Scene::build(&board);
+        let Some(mut r) = test_renderer() else { return };
+        let camera = Camera {
+            center_iu: (0.0, 0.0),
+            iu_per_px: 50_000.0,
+            mirrored: false,
+        };
+        let (opts, none) = (ViewOptions::default(), Emphasis::default());
+        let draw = |r: &mut Renderer, scene: &Scene| {
+            r.draw(scene, &camera, &LayerMask::all(), &opts, &none)
+                .unwrap();
+            r.read_pixels().unwrap()
+        };
+        draw(&mut r, &scene);
+        // Track 1 is dragged; track 2 goes and track 9 comes while it is.
+        scene.set_preview(&board, &[id(1)], Vector2I::new(0, 500_000));
+        draw(&mut r, &scene);
+        let mark = r.uploads_since(0) as u64;
+        board.remove_item(&id(2));
+        board.add_item(id(9), track(350_000)).unwrap();
+        let flashing = lf_board::Flashing::default();
+        scene.update_items(&board, &flashing, &[id(2), id(9)]);
+        // And the drag moves on to track 3 before the frame: track 1 draws where it is again.
+        scene.set_preview(&board, &[id(3)], Vector2I::new(0, 500_000));
+        let previewed = draw(&mut r, &scene);
+        assert_eq!(r.uploads_since(mark), 0, "the change went up whole");
+        scene.clear_preview();
+        let dropped = draw(&mut r, &scene);
+        // The same board in a scene of its own goes up whole.
+        let mut fresh = Scene::build(&board);
+        assert_eq!(dropped, draw(&mut r, &fresh), "after the drag");
+        fresh.set_preview(&board, &[id(3)], Vector2I::new(0, 500_000));
+        assert_eq!(previewed, draw(&mut r, &fresh), "mid-drag");
     }
 
     /// A selected group's box is built once for a selection and zoom, not every frame.

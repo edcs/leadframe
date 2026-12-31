@@ -154,13 +154,30 @@ pub struct LodRuns {
 }
 
 /// One drawing layer's triangles, in board units.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct LayerMesh {
     mesh: Mesh,
     spans: Vec<Span>,
     stamp: u64,
     /// How many indices belong to dead spans.
     dead_indices: usize,
+    /// While it stays the same (and isn't 0), the mesh has changed only by triangles added at
+    /// the end and the runs in `blanked`, so a renderer that holds it from earlier can write
+    /// just those. 0 for a mesh that doesn't keep track (one built whole, as net names are).
+    base: u64,
+    /// The runs of indices blanked since `base` was taken, in the order they were.
+    blanked: Vec<(u32, u32)>,
+}
+
+/// Equal when they hold the same triangles at the same stamp: what a renderer was told of
+/// their changes doesn't count.
+impl PartialEq for LayerMesh {
+    fn eq(&self, other: &LayerMesh) -> bool {
+        self.mesh == other.mesh
+            && self.spans == other.spans
+            && self.stamp == other.stamp
+            && self.dead_indices == other.dead_indices
+    }
 }
 
 impl LayerMesh {
@@ -185,6 +202,30 @@ impl LayerMesh {
     /// Changes whenever the mesh does; unique across scenes.
     pub fn stamp(&self) -> u64 {
         self.stamp
+    }
+
+    /// What has changed since the mesh was held with `base`: the runs of indices blanked since,
+    /// in order, the earlier `seen` of them left out. `None` when the mesh changed in another
+    /// way, so it must be taken whole (see [`LayerMesh::base`]). Whatever it gives, triangles
+    /// may also have been added after the vertices and indices held.
+    pub(crate) fn blanked_since(&self, base: u64, seen: usize) -> Option<&[(u32, u32)]> {
+        (base != 0 && base == self.base).then(|| self.blanked.get(seen..).unwrap_or_default())
+    }
+
+    /// Stays the same, and isn't 0, while the mesh changes only by triangles added at its end
+    /// and runs of indices blanked in place.
+    pub(crate) fn base(&self) -> u64 {
+        self.base
+    }
+
+    /// Whether some of its triangles show only when zoomed in: see [`LayerMesh::lod_runs`].
+    pub(crate) fn has_lods(&self) -> bool {
+        self.spans.iter().any(|s| !s.dead && s.lod != 0.0)
+    }
+
+    /// How many runs of indices have been blanked since [`LayerMesh::base`] was taken.
+    pub(crate) fn blanked_count(&self) -> usize {
+        self.blanked.len()
     }
 
     /// `[x_min, y_min, x_max, y_max]` in board units, or `None` with no triangles.
@@ -237,6 +278,9 @@ impl LayerMesh {
             let (i0, i1) = (span.indices.0 as usize, span.indices.1 as usize);
             self.mesh.indices[i0..i1].fill(span.vertices.0);
             self.dead_indices += i1 - i0;
+            if self.base != 0 {
+                self.blanked.push(span.indices);
+            }
         }
         if !any {
             return false;
@@ -286,6 +330,11 @@ impl LayerMesh {
         }
         self.spans = spans;
         self.dead_indices = 0;
+        // Every triangle moved.
+        self.blanked.clear();
+        if self.base != 0 {
+            self.base = next_stamp();
+        }
     }
 }
 
@@ -571,12 +620,9 @@ impl Scene {
             }
         }
         // An id the scene hasn't seen may be a footprint's new child.
-        if !unknown.is_empty() {
-            let parents = footprint_children(board);
-            for id in &unknown {
-                if let Some(owner) = parents.get(id) {
-                    owners.insert(*owner);
-                }
+        for id in &unknown {
+            if let Some(owner) = footprint_of(board, id) {
+                owners.insert(owner);
             }
         }
         // Text that reads what changed is drawn again: other footprints' `REF:TOKEN` texts for
@@ -610,18 +656,12 @@ impl Scene {
         // Pads and vias draw the drill maps' marks: those whose marks changed are drawn again.
         // Only the holes `ids` name are resolved again (see `DrillMarks::update`).
         let holes = Arc::make_mut(&mut self.drill).update(board, ids);
-        if !holes.is_empty() {
-            let mut children = None;
-            for hole in holes {
-                let owner = match self.parents.get(&hole) {
-                    Some(parent) => *parent,
-                    None => *children
-                        .get_or_insert_with(|| footprint_children(board))
-                        .get(&hole)
-                        .unwrap_or(&hole),
-                };
-                owners.insert(owner);
-            }
+        for hole in holes {
+            let owner = match self.parents.get(&hole) {
+                Some(parent) => *parent,
+                None => footprint_of(board, &hole).unwrap_or(hole),
+            };
+            owners.insert(owner);
         }
 
         // What is drawn again takes its copper layers from the engine.
@@ -1140,24 +1180,19 @@ fn copper_net(board: &Board, id: &ItemId, item: &BoardItem) -> Option<Arc<str>> 
     (on_copper && !net.is_empty()).then(|| Arc::from(net))
 }
 
-/// Each footprint child's footprint, from one scan of the board.
-fn footprint_children(board: &Board) -> HashMap<ItemId, ItemId> {
-    let mut parents = HashMap::new();
-    for (fp_id, item) in board.items() {
-        if let BoardItem::Footprint(fp) = item {
-            for child in fp
-                .pads
-                .iter()
-                .chain(&fp.drawings)
-                .chain(&fp.zones)
-                .chain(&fp.fields)
-                .chain(&fp.points)
-            {
-                parents.insert(*child, *fp_id);
-            }
-        }
-    }
-    parents
+/// The footprint that holds `id` among its pads, drawings, zones, fields or points, found
+/// through the board's index rather than by going over every footprint.
+fn footprint_of(board: &Board, id: &ItemId) -> Option<ItemId> {
+    board.index().listed_by(id).iter().copied().find(|owner| {
+        matches!(board.item(owner), Some(BoardItem::Footprint(fp)) if fp
+            .pads
+            .iter()
+            .chain(&fp.drawings)
+            .chain(&fp.zones)
+            .chain(&fp.fields)
+            .chain(&fp.points)
+            .any(|child| child == id))
+    })
 }
 
 /// What another footprint's `${REF:TOKEN}` reads of footprint `id` (`FOOTPRINT::ResolveTextVar`
@@ -1307,7 +1342,10 @@ impl<'a> Sink<'a> {
     /// Runs `draw` on `layer`'s mesh and files what it added under the owner.
     fn draw(&mut self, layer: RenderLayer, draw: impl FnOnce(&mut Mesh)) {
         let created = !self.layers.contains_key(&layer);
-        let target = self.layers.entry(layer).or_default();
+        let target = self.layers.entry(layer).or_insert_with(|| LayerMesh {
+            base: next_stamp(),
+            ..LayerMesh::default()
+        });
         let v0 = target.mesh.vertices.len();
         // A layer keeps offsets only once something on it is a stroke.
         let had_offsets = !target.mesh.offsets.is_empty();
@@ -1338,6 +1376,11 @@ impl<'a> Sink<'a> {
                 let fresh = std::mem::take(&mut target.mesh.offsets);
                 target.mesh.offsets = vec![NO_OFFSET; v0];
                 target.mesh.offsets.extend(fresh);
+                // The earlier vertices have offsets now, which a renderer may not hold.
+                if target.base != 0 {
+                    target.base = next_stamp();
+                    target.blanked.clear();
+                }
             }
         }
         if let Some(t) = &self.transform {

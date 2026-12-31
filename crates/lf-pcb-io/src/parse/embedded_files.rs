@@ -113,12 +113,19 @@ pub(crate) fn fixup_embedded_data(board: &mut Board) {
     }
 }
 
-/// [`fixup_embedded_data`] for the one footprint `id`.
+/// [`fixup_embedded_data`] for the one footprint `id`. A footprint with no embedded files is
+/// left alone, and one with some is edited in a way that keeps the board's indices.
 pub(crate) fn fixup_footprint_embedded_data(board: &mut Board, id: &lf_board::ItemId) {
-    let files = board.embedded_files.clone();
-    if let Some(BoardItem::Footprint(fp)) = board.item_mut(id) {
-        fill_footprint_embedded_data(&files, fp);
+    match board.item(id) {
+        Some(BoardItem::Footprint(fp)) if !fp.embedded_files.is_empty() => {}
+        _ => return,
     }
+    let files = board.embedded_files.clone();
+    board.edit_item(id, |item| {
+        if let BoardItem::Footprint(fp) = item {
+            fill_footprint_embedded_data(&files, fp);
+        }
+    });
 }
 
 /// [`fixup_footprint_embedded_data`] for a footprint not yet on the board, given the board's

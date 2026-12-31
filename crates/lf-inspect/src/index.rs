@@ -771,8 +771,8 @@ impl Inspector {
     /// onto it in, each where [`Inspector::rebuild_order`] would: a new top-level item before
     /// the next top-level item of its list in `children`, or at the end of its list, and a new
     /// footprint with its children. Only the items `ids` and `gone` are looked at, and the
-    /// part of `children` after a new item. False when there is no room between two ranks,
-    /// and the order must be worked out again.
+    /// part of `children` after a new item. False when there is no room between two ranks, or
+    /// more than [`MANY`] items came, and the order must be worked out again.
     fn follow_order(&mut self, board: &Board, ids: &[ItemId], gone: &[ItemId]) -> bool {
         // Each once: `ids` may name an item more than once (the changes made while the index
         // was building pile up), and a footprint's child may be in both lists.
@@ -801,13 +801,21 @@ impl Inspector {
             self.rank.remove(id);
         }
 
-        let mut arriving: Vec<(usize, ItemId)> = ids
+        let came: Vec<&ItemId> = ids
             .iter()
             .filter(|id| {
                 board.item(id).is_some()
                     && !self.rank.contains_key(*id)
                     && board.index().listed_by(id).is_empty()
             })
+            .collect();
+        // Each one is looked for in `children`, and moves the order after it where it goes in:
+        // for many, working the order out again is cheaper.
+        if came.len() > MANY {
+            return false;
+        }
+        let mut arriving: Vec<(usize, ItemId)> = came
+            .into_iter()
             .filter_map(|id| board.child_position(id).map(|at| (at, *id)))
             .collect();
         arriving.sort_unstable();
@@ -1876,6 +1884,10 @@ const RANK_GAP: u64 = 1 << 24;
 
 /// Up to this many items leave the order one by one; more are taken out in one pass.
 const FEW: usize = 8;
+
+/// Up to this many new top-level items are put into the order one by one; with more, the
+/// order is worked out again from the board.
+const MANY: usize = 64;
 
 /// How deep groups nest before the walk up from a member stops, as `item_layers` stops.
 const MAX_GROUP_DEPTH: usize = 64;
