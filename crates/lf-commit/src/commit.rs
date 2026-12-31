@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
-use lf_board::{Board, BoardChild, BoardItem, BoardSetup, GeneratorKind, ItemId, Kiid, NetInfo};
+use lf_board::{Board, BoardChild, BoardItem, BoardSetup, ItemId, Kiid, NetInfo};
 use rustc_hash::FxHashSet;
 
 /// Who made a commit. In JSON it is tagged by `kind`: `{"kind": "agent", "client": "..."}`.
@@ -295,8 +295,8 @@ impl Commit {
     /// caller that joins them with other changes and records the places once, with
     /// [`Commit::with_places`], on the whole commit.
     ///
-    /// A tuning pattern the removal leaves with no members goes too, as `BOARD_COMMIT::Push`
-    /// removes every generator that `RequiresMembers` and has none.
+    /// A generator that `RequiresMembers` (a tuning pattern or a microvia stack) and that the
+    /// removal leaves with none goes too, as `BOARD_COMMIT::Push` removes it.
     pub fn removal_changes(board: &Board, ids: &[ItemId]) -> Result<Vec<Change>, CommitError> {
         let mut ids = ids.to_vec();
         loop {
@@ -305,7 +305,7 @@ impl Commit {
                 .iter()
                 .filter(|c| {
                     matches!(&c.after, Some(BoardItem::Generator(g))
-                        if g.kind == GeneratorKind::TuningPattern && g.members.is_empty())
+                        if g.kind.requires_members() && g.members.is_empty())
                 })
                 .map(|c| c.id)
                 .collect();
@@ -317,12 +317,12 @@ impl Commit {
     }
 
     /// The generators on the board that `RequiresMembers` and have none, in ID order:
-    /// `BOARD_COMMIT::Push` removes them on every commit. Only a tuning pattern requires
-    /// members. It walks only the board's generators, as KiCad walks `BOARD::m_generators`.
+    /// `BOARD_COMMIT::Push` removes them on every commit. A tuning pattern and a microvia stack
+    /// require members. It walks only the board's generators, as KiCad walks `BOARD::m_generators`.
     pub fn orphaned_generators(board: &Board) -> Vec<ItemId> {
         board
             .generators()
-            .filter(|(_, g)| g.kind == GeneratorKind::TuningPattern && g.members.is_empty())
+            .filter(|(_, g)| g.kind.requires_members() && g.members.is_empty())
             .map(|(id, _)| *id)
             .collect()
     }

@@ -27,7 +27,7 @@ pub struct Arena {
     /// The IDs of the footprints, so finding one by reference doesn't search every item. Kept
     /// as `charts` is.
     footprints: BTreeSet<ItemId>,
-    /// The IDs of the generators, so a commit finds the empty tuning patterns without
+    /// The IDs of the generators, so a commit finds the empty generators without
     /// searching every item, as KiCad walks `BOARD::m_generators`. Kept as `charts` is.
     generators: BTreeSet<ItemId>,
 }

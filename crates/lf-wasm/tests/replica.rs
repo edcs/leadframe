@@ -2318,8 +2318,10 @@ fn members_of(board: &lf_board::Board, id: &ItemId) -> Vec<lf_board::Kiid> {
     }
 }
 
-/// Deleting every member of a via stack leaves the generator, which the server writes as
-/// nothing; the replica's copy loses its members too and still agrees.
+/// Deleting every member of a via stack takes the stack too, as a microvia stack
+/// `RequiresMembers`, and the replica drops it as well. Via stitching doesn't require members:
+/// emptied, it stays, which the server writes as nothing, and the replica's copy loses its
+/// members too and still agrees.
 #[test]
 fn an_emptied_generator_loses_its_members_in_the_replica() {
     let mut pair = Pair::open(
@@ -2336,14 +2338,29 @@ fn an_emptied_generator_loses_its_members_in_the_replica() {
         include_locked: None,
     })
     .expect("the delete is taken");
-    assert!(members_of(&pair.doc().board, &stack).is_empty());
+    assert!(pair.doc().board.item(&stack).is_none(), "the stack goes");
+    assert!(
+        pair.replica.board().item(&stack).is_none(),
+        "the replica's stack"
+    );
+    pair.assert_agree("emptied stack");
+
+    let stitch = key("7db29924-0d40-495c-a264-6342acc2d214");
+    let vias = members_of(&pair.doc().board, &stitch);
+    assert!(!vias.is_empty());
+    pair.edit(Command::DeleteItems {
+        ids: vias.iter().map(|v| v.to_string()).collect(),
+        include_locked: Some(true),
+    })
+    .expect("the delete is taken");
+    assert!(members_of(&pair.doc().board, &stitch).is_empty());
     assert_eq!(
-        pair.replica.board().item(&stack),
-        pair.doc().board.item(&stack),
+        pair.replica.board().item(&stitch),
+        pair.doc().board.item(&stitch),
         "the generator"
     );
-    assert!(members_of(pair.replica.board(), &stack).is_empty());
-    pair.assert_agree("emptied stack");
+    assert!(members_of(pair.replica.board(), &stitch).is_empty());
+    pair.assert_agree("emptied stitching");
 }
 
 /// As above, for a group.

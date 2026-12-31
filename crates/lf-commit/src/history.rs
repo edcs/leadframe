@@ -31,8 +31,8 @@ fn fold_after(changes: &mut Vec<Change>, rebuilt: Vec<Change>) {
 }
 
 /// `BOARD_COMMIT::Push`'s orphaned generators: once `commit` is applied to the board, every
-/// generator that `RequiresMembers` (a tuning pattern) and has none goes too, whatever the
-/// commit did, so a board read with an empty tuning pattern loses it on its next commit. The
+/// generator that `RequiresMembers` (a tuning pattern or a microvia stack) and has none goes
+/// too, whatever the commit did, so a board read with an empty one loses it on its next commit. The
 /// removals join the commit, so one undo takes back both. To record where each removed
 /// generator sat before the commit, the board is put back, the removals are folded in and
 /// the whole commit is applied again; that happens only when some generator is left empty.

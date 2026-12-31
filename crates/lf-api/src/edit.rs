@@ -393,8 +393,9 @@ impl<'a> DeleteRequest<'a> {
 /// The changes `delete_items` makes, staged off the board: the board is left as it was.
 ///
 /// As `deleteItemsInternal` with `BOARD_COMMIT::Push`: each item goes with what it owns, and
-/// leaves the groups and generators that list it (`parentGroup->RemoveItem`), which stay even
-/// when emptied. A constraint naming it is left as it is, its member dangling. A pad or another
+/// leaves the groups and generators that list it (`parentGroup->RemoveItem`). A group stays
+/// even when emptied, and so does a generator unless it `RequiresMembers` (a tuning pattern or
+/// a microvia stack), which goes with its last member. A constraint naming it is left as it is, its member dangling. A pad or another
 /// child of a footprint leaves its footprint, which is a change to the footprint
 /// (`parentFP->Remove`). A field is hidden instead, as `CHT_REMOVE` of a `PCB_FIELD_T` only
 /// calls `SetVisible( false )`; one hidden already is no change. A footprint's mandatory fields (`PCB_FIELD::IsMandatory`: Reference,
