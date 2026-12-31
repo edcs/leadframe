@@ -2121,7 +2121,7 @@ fn unported_changes_are_refused_with_their_owner() {
     let refused = |r: Result<BoardItem, PropError>, owner: &str| matches!(r, Err(PropError::Unsupported(m)) if m.contains(owner));
     assert!(refused(
         set(&board, &fp, "Scale X", json!(2.0), &frame),
-        "edit actions"
+        "footprint editor"
     ));
     let map = first(&board, |i| matches!(i, BoardItem::DrillMap(_)));
     assert!(refused(
