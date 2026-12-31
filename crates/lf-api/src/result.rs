@@ -52,11 +52,23 @@ pub struct LibraryRow {
     pub error: Option<String>,
 }
 
+/// A variable a library's URI may name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PathVariable {
+    pub name: String,
+    /// Empty when nothing defines it.
+    pub value: String,
+}
+
 /// The result of `list_libraries`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LibraryList {
     /// In KiCad's order.
     pub libraries: Vec<LibraryRow>,
+    /// With `table`, the path variables the table's URIs name, and `KIPRJMOD` and KiCad's
+    /// footprint and 3D model folders, by name. Left out of the merged list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<PathVariable>,
     /// Something to tell the user about where the libraries come from, such as a fetched
     /// library older than this Leadframe's pin and how to update it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

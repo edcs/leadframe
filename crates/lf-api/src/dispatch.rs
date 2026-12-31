@@ -1138,7 +1138,13 @@ impl Document {
                 };
                 Ok((to_json(&result)?, None))
             }
-            Command::ListLibraries => Ok((to_json(&self.library_list())?, None)),
+            Command::ListLibraries { table } => Ok((
+                to_json(&match table {
+                    Some(scope) => self.library_table(scope)?,
+                    None => self.library_list(),
+                })?,
+                None,
+            )),
             Command::SetLibraryTable {
                 action,
                 name,

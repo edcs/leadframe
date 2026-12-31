@@ -15,7 +15,7 @@ use lf_inspect::{Area, Frame};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::result::{FootprintModel, PadStack, ZoneSettings};
+use crate::result::{FootprintModel, LibraryScope, PadStack, ZoneSettings};
 
 /// One command of the public interface, tagged by `command`.
 /// The most commands a `batch` may hold.
@@ -755,8 +755,14 @@ pub enum Command {
     /// order, then those of the board's `fp-lib-table` that aren't already listed (a project
     /// row hides the global row of the same name), with nested tables expanded in place. Each
     /// row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each
-    /// time; changes nothing.
-    ListLibraries,
+    /// time; changes nothing. With `table`, that table's own rows instead, as Manage Footprint
+    /// Libraries shows a tab, and the path variables.
+    ListLibraries {
+        /// List one table's rows as it holds them: a nested table is one row, and disabled
+        /// rows are listed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        table: Option<LibraryScope>,
+    },
     /// Read one footprint from a library, without placing it: its description, keywords, pad
     /// counts, the size of its courtyard (or of its pads and shapes when it has none), each pad's
     /// number, shape, type and place in the footprint's own frame, and the `.kicad_mod` file's
@@ -1488,7 +1494,7 @@ impl Command {
             Command::ChangeTrackLayer { .. } => "change_track_layer",
             Command::RenameNet { .. } => "rename_net",
             Command::DeleteNet { .. } => "delete_net",
-            Command::ListLibraries => "list_libraries",
+            Command::ListLibraries { .. } => "list_libraries",
             Command::GetLibraryFootprint { .. } => "get_library_footprint",
             Command::SearchFootprints { .. } => "search_footprints",
             Command::PlaceFootprint { .. } => "place_footprint",

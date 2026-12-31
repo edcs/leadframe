@@ -16,6 +16,9 @@
   import MoveExact from './components/dialogs/MoveExact.svelte';
   import PasteSpecial from './components/dialogs/PasteSpecial.svelte';
   import PositionRelative from './components/dialogs/PositionRelative.svelte';
+  import DeleteNet from './components/dialogs/DeleteNet.svelte';
+  import LibraryTables from './components/dialogs/LibraryTables.svelte';
+  import RenameNet from './components/dialogs/RenameNet.svelte';
   import CleanupTracksVias from './components/dialogs/CleanupTracksVias.svelte';
   import ExchangeFootprints from './components/dialogs/ExchangeFootprints.svelte';
   import GlobalEditTextGraphics from './components/dialogs/GlobalEditTextGraphics.svelte';
@@ -262,6 +265,12 @@
       <CleanupTracksVias {store} />
     {:else if $dialog.name === 'removeUnusedPads'}
       <RemoveUnusedPads {store} />
+    {:else if $dialog.name === 'libraryTables'}
+      <LibraryTables {store} />
+    {:else if $dialog.name === 'renameNet'}
+      <RenameNet {store} net={$dialog.props.net as string} />
+    {:else if $dialog.name === 'deleteNet'}
+      <DeleteNet {store} net={$dialog.props.net as string} />
     {:else if $dialog.name === 'moveExact'}
       <MoveExact {store} ids={$dialog.props.ids as string[]} />
     {:else if $dialog.name === 'pasteSpecial'}

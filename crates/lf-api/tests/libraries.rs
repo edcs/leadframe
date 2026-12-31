@@ -236,7 +236,76 @@ fn a_row_added_to_a_table_shows_at_the_next_call() {
 }
 
 #[test]
-fn list_libraries_takes_no_arguments_and_names_a_schema() {
+fn list_libraries_gives_one_tables_own_rows_and_its_path_variables() {
+    let (mut ws, dir) = opened("one-table");
+    let list = run(
+        &mut ws,
+        json!({"command": "list_libraries", "table": "global"}),
+    )
+    .unwrap();
+    let rows = list["libraries"].as_array().unwrap();
+    // A nested table is one row, and a disabled row is there to be enabled.
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["name"].as_str().unwrap(),
+                r["type"].as_str().unwrap(),
+                r["enabled"].as_bool().unwrap(),
+                r["loads"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("Device", "KiCad", true, true),
+            ("Group", "Table", true, true),
+            ("Connector", "KiCad", true, true),
+            ("Old", "Eagle", false, false),
+        ]
+    );
+    let variables = list["variables"].as_array().unwrap();
+    let names: Vec<_> = variables
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "KICAD10_FOOTPRINT_DIR",
+            "KICAD11_3DMODEL_DIR",
+            "KICAD11_FOOTPRINT_DIR",
+            "KIPRJMOD"
+        ]
+    );
+    // A variable nothing defines has no value, though a path that names it still expands.
+    assert_eq!(variables[0]["value"], "");
+    let footprints = dir.join("kicad/footprints");
+    assert_eq!(variables[2]["value"], footprints.to_str().unwrap());
+    let project = variables[3]["value"].as_str().unwrap();
+    assert_eq!(
+        std::fs::canonicalize(project).unwrap(),
+        std::fs::canonicalize(&dir).unwrap()
+    );
+
+    let list = run(
+        &mut ws,
+        json!({"command": "list_libraries", "table": "project"}),
+    )
+    .unwrap();
+    let rows = list["libraries"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["name"], "Mine");
+    assert_eq!(rows[1]["hidden"], true);
+
+    // The merged list has no variables.
+    let list = run(&mut ws, json!({"command": "list_libraries"})).unwrap();
+    assert!(list.get("variables").is_none());
+}
+
+#[test]
+fn list_libraries_needs_no_arguments_and_names_a_schema() {
     let info = lf_api::schema::commands()
         .into_iter()
         .find(|c| c.name == "list_libraries")

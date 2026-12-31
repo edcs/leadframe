@@ -347,3 +347,23 @@ describe('a selection of many items', () => {
     expect(viewer.selected).toEqual([]);
   });
 });
+
+describe('a change set that renames a net', () => {
+  const net = (name: string) => ({ name, pads: 2, unconnected: 0 }) as never;
+
+  it('keeps_it_highlighted_hidden_and_open_under_its_new_name', () => {
+    viewer.netList = [net('A'), net('B')];
+    store.openBoard('x.kicad_pcb');
+    store.handleFrame(snap('x.kicad_pcb', 1));
+    store.setHighlight({ net: 'A' });
+    store.toggleNetHidden('A');
+    store.openNet.set('A');
+
+    viewer.netList = [net('C'), net('B')];
+    store.handleFrame({ ...set(2), nets_renamed: [['A', 'C']] });
+    expect(get(store.nets).map((n) => n.name)).toEqual(['C', 'B']);
+    expect(get(store.highlight)).toEqual({ net: 'C' });
+    expect([...get(store.hiddenNets)]).toEqual(['C']);
+    expect(get(store.openNet)).toBe('C');
+  });
+});

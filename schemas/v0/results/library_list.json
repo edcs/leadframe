@@ -67,6 +67,23 @@
           "type": "string"
         }
       ]
+    },
+    "PathVariable": {
+      "description": "A variable a library's URI may name.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "description": "Empty when nothing defines it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -85,6 +102,13 @@
         "string",
         "null"
       ]
+    },
+    "variables": {
+      "description": "With `table`, the path variables the table's URIs name, and `KIPRJMOD` and KiCad's footprint and 3D model folders, by name. Left out of the merged list.",
+      "items": {
+        "$ref": "#/$defs/PathVariable"
+      },
+      "type": "array"
     }
   },
   "required": [

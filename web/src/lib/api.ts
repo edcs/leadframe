@@ -2270,6 +2270,10 @@ export type Envelope = ({
   net: string;
 } | {
   command: "list_libraries";
+  /**
+   * List one table's rows as it holds them: a nested table is one row, and disabled rows are listed.
+   */
+  table?: LibraryScope | null;
 } | {
   command: "get_library_footprint";
   /**
@@ -3440,6 +3444,10 @@ export type LibraryList = {
    * Something to tell the user about where the libraries come from, such as a fetched library older than this Leadframe's pin and how to update it.
    */
   notice?: string | null;
+  /**
+   * With `table`, the path variables the table's URIs name, and `KIPRJMOD` and KiCad's footprint and 3D model folders, by name. Left out of the merged list.
+   */
+  variables?: PathVariable[];
 };
 
 /**
@@ -3592,7 +3600,7 @@ export type ListFootprintsCommand = {
 };
 
 /**
- * List the footprint libraries KiCad would load for this board: the global table's rows in order, then those of the board's `fp-lib-table` that aren't already listed (a project row hides the global row of the same name), with nested tables expanded in place. Each row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each time; changes nothing.
+ * List the footprint libraries KiCad would load for this board: the global table's rows in order, then those of the board's `fp-lib-table` that aren't already listed (a project row hides the global row of the same name), with nested tables expanded in place. Each row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each time; changes nothing. With `table`, that table's own rows instead, as Manage Footprint Libraries shows a tab, and the path variables.
  */
 export type ListLibrariesCommand = {
   /**
@@ -3604,6 +3612,10 @@ export type ListLibrariesCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * List one table's rows as it holds them: a nested table is one row, and disabled rows are listed.
+   */
+  table?: LibraryScope | null;
 };
 
 /**
@@ -4394,6 +4406,17 @@ export type PasteResult = {
    * The board's revision afterwards.
    */
   revision: number;
+};
+
+/**
+ * A variable a library's URI may name.
+ */
+export type PathVariable = {
+  name: string;
+  /**
+   * Empty when nothing defines it.
+   */
+  value: string;
 };
 
 /**

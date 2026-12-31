@@ -1,8 +1,13 @@
+<!-- Ported from KiCad: pcbnew/widgets/pcb_net_inspector_panel.cpp (PCB_NET_INSPECTOR_PANEL::OnNetsListContextMenu: Rename Selected Net and Delete Selected Net) @ 97647cd -->
+<!-- Deliberate differences: the lists are Leadframe's own. A net's menu has only the two entries, each for the one net pressed on, as "Rename Net…" and "Delete Net". -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { tick } from 'svelte';
 
+  import { netMenu, type MenuEntry } from '../lib/actions';
   import type { NetInfo } from '../lib/api';
   import type { BoardStore, SearchResults } from '../lib/stores';
+  import ContextMenu from './ContextMenu.svelte';
   import UnconnectedList from './UnconnectedList.svelte';
 
   let { store }: { store: BoardStore } = $props();
@@ -89,6 +94,17 @@
     store.setHighlight($highlight?.net === name ? null : { net: name });
   }
 
+  /** A net's context menu, while it is open. */
+  let menu = $state<{ entries: MenuEntry[]; x: number; y: number } | null>(null);
+
+  function showMenu(e: MouseEvent, net: NetInfo) {
+    e.preventDefault();
+    // The keyboard's menu key gives no pointer: the menu opens at the row.
+    const at = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const [x, y] = e.clientX || e.clientY ? [e.clientX, e.clientY] : [at.left, at.bottom];
+    menu = { entries: netMenu(store, net), x, y };
+  }
+
   function toggleOpen(name: string) {
     openNet.set($openNet === name ? null : name);
   }
@@ -123,7 +139,8 @@
     <button
       class="net"
       aria-pressed={$highlight?.net === net.name}
-      onclick={() => chooseNet(net.name)}>
+      onclick={() => chooseNet(net.name)}
+      oncontextmenu={(e) => showMenu(e, net)}>
       <span class="ref mono" id="{key}-name">{net.name}</span>
       <span class="value">{net.pads} pads</span>
       {#if net.unconnected > 0}<span class="missing mono">{net.unconnected} unconnected</span>{/if}
@@ -249,6 +266,10 @@
     {/if}
   {/if}
 </section>
+
+{#if menu}
+  <ContextMenu {...menu} label="Net" onclose={() => (menu = null)} />
+{/if}
 
 <style>
   section {

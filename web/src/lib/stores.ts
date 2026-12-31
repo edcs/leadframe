@@ -674,9 +674,13 @@ export class BoardStore {
     }
     this.revision.set(frame.revision);
     this.origin.set(frame.origin);
-    // A change to Board Setup can change every net's classes, so the list is read again;
-    // otherwise the counts of missing connections follow the board.
-    if (frame.setup) this.loadNets();
+    // A change to Board Setup can change every net's classes, and a net renamed or gone may
+    // have no missing connection to tell of it, so the list is read again; otherwise the
+    // counts of missing connections follow the board.
+    const renamed = frame.nets_renamed ?? [];
+    this.followNets(renamed);
+    const listChanged = renamed.length + (frame.nets?.length ?? 0) + (frame.nets_removed?.length ?? 0);
+    if (frame.setup || listChanged > 0) this.loadNets();
     else this.updateCounts();
     this.refresh();
   }
@@ -1008,6 +1012,18 @@ export class BoardStore {
       return this.viewer.describe(id, '').net || null;
     } catch {
       return null;
+    }
+  }
+
+  /** A renamed net stays highlighted, hidden and open, as KiCad's keeps its number. */
+  private followNets(renamed: [string, string][]): void {
+    for (const [from, to] of renamed) {
+      if (get(this.highlight)?.net === from) this.highlight.set({ net: to });
+      const hidden = get(this.hiddenNets);
+      if (hidden.has(from)) {
+        this.hiddenNets.set(new Set([...hidden].map((name) => (name === from ? to : name))));
+      }
+      if (get(this.openNet) === from) this.openNet.set(to);
     }
   }
 
