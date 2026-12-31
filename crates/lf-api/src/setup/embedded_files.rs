@@ -1,13 +1,15 @@
-// Ported from KiCad: common/dialogs/panel_embedded_files.cpp (PANEL_EMBEDDED_FILES constructor: the footprints' files it lists; TransferDataToWindow, TransferDataFromWindow, onFontEmbedClick, AddEmbeddedFile, RemoveEmbeddedFile), common/embedded_files.cpp (EMBEDDED_FILES::AddFile), pcbnew/dialogs/dialog_board_setup.cpp (the page's inherited files), pcbnew/board.cpp (BOARD::RunOnNestedEmbeddedFiles) @ 97647cd
-// Deliberate differences: the grid is a list given whole, and a new file comes as its bytes. Its type follows its name, as KiCad's does, unless one is given. A new file of a name the list keeps is refused unless the content is the same, where the panel asks whether to replace it; leaving the kept entry out replaces it. A footprint's own file left out stays without the panel's message. The question about footprints is the field `delete_from_footprints`, whose default is the question's (Yes), and answered No it doesn't end the check of the other files. Ticking "Embed fonts" keeps the board's font files and adds none, where KiCad replaces them with the fonts the board's text uses.
+// Ported from KiCad: common/dialogs/panel_embedded_files.cpp (PANEL_EMBEDDED_FILES constructor: the footprints' files it lists; TransferDataToWindow, TransferDataFromWindow, onFontEmbedClick, AddEmbeddedFile, RemoveEmbeddedFile), common/embedded_files.cpp (EMBEDDED_FILES::AddFile), pcbnew/dialogs/dialog_board_setup.cpp (the page's inherited files), pcbnew/board.cpp (BOARD::RunOnNestedEmbeddedFiles, GetFonts, EmbedFonts), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (SaveBoard: the fonts embedded before a save) @ 97647cd
+// Deliberate differences: the grid is a list given whole, and a new file comes as its bytes. Its type follows its name, as KiCad's does, unless one is given. A new file of a name the list keeps is refused unless the content is the same, where the panel asks whether to replace it; leaving the kept entry out replaces it. A footprint's own file left out stays without the panel's message. The question about footprints is the field `delete_from_footprints`, whose default is the question's (Yes), and answered No it doesn't end the check of the other files. A font the text takes from an embedded file keeps that file, where KiCad adds it again under the name of the copy it extracted. Where the server finds no fonts, ticking "Embed fonts" keeps the board's font files and adds none. A save adds the used fonts to the file it writes and leaves the board in memory as it was, where KiCad's board holds them too.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Board Setup > Board Data > Embedded Files: the board's own files and `embedded_fonts`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lf_board::eda_text::is_stroke_font_name;
 use lf_board::footprint::{EmbeddedFile, EmbeddedFileType};
-use lf_board::{BoardEmbedded, BoardItem};
+use lf_board::outline_text::text_of;
+use lf_board::{Board, BoardChild, BoardEmbedded, BoardItem, FontFile, FontResolver};
 use lf_commit::Change;
 use serde_json::{Map, Value, json};
 
@@ -89,10 +91,21 @@ impl SetupPage for EmbeddedFiles {
             Some(list) => listed(list, &before.files, &nested)?,
             None => (before.files.clone(), BTreeMap::new()),
         };
-        // The box's click takes the font files out. Ticked, KiCad puts back those the text
-        // uses, which isn't done here, so they stay.
-        if before.fonts && !fonts {
-            files.retain(|_, f| f.file_type != EmbeddedFileType::Font);
+        // The box's click (`onFontEmbedClick`) takes the font files out and, ticked, puts in
+        // those of the fonts the text uses. Without a font lookup they can't be told, so
+        // ticking keeps what there is.
+        if before.fonts != fonts {
+            let used = match doc.fonts() {
+                Some(lookup) if fonts => Some(used_fonts(&doc.board, lookup.as_ref())),
+                _ => None,
+            };
+            if !fonts || used.is_some() {
+                files.retain(|name, f| {
+                    f.file_type != EmbeddedFileType::Font
+                        || used.as_ref().is_some_and(|u| u.embedded.contains(name))
+                });
+            }
+            files.extend(used.into_iter().flat_map(UsedFonts::files));
         }
         files.extend(added);
 
@@ -114,6 +127,73 @@ impl SetupPage for EmbeddedFiles {
             ..StagedSetup::default()
         })
     }
+}
+
+/// The fonts the board's own text uses that may be embedded (`BOARD::GetFonts`, which leaves
+/// footprints' text out): the embedded files among them, and the system's files.
+struct UsedFonts {
+    embedded: BTreeSet<String>,
+    system: BTreeMap<String, Vec<u8>>,
+}
+
+impl UsedFonts {
+    /// The system's files as embedded font files.
+    fn files(self) -> impl Iterator<Item = (String, EmbeddedFile)> {
+        self.system.into_iter().filter_map(|(name, data)| {
+            let file = lf_pcb_io::embed_file(&name, EmbeddedFileType::Font, &data)?;
+            Some((name, file))
+        })
+    }
+}
+
+fn used_fonts(board: &Board, fonts: &dyn FontResolver) -> UsedFonts {
+    let faces: BTreeSet<(&str, bool, bool)> = board
+        .children
+        .iter()
+        .filter_map(|child| match child {
+            BoardChild::Item(id) => text_of(board.item(id)?),
+            BoardChild::Raw(_) => None,
+        })
+        .map(|text| {
+            let a = &text.attributes;
+            (a.font_name.as_str(), a.bold, a.italic)
+        })
+        .filter(|(face, ..)| !is_stroke_font_name(face))
+        .collect();
+    let mut used = UsedFonts {
+        embedded: BTreeSet::new(),
+        system: BTreeMap::new(),
+    };
+    for (face, bold, italic) in faces {
+        match fonts.embeddable_file(face, bold, italic, &board.embedded_files) {
+            Some(FontFile::Embedded(name)) => {
+                used.embedded.insert(name);
+            }
+            Some(FontFile::System { name, data }) => {
+                used.system.insert(name, data);
+            }
+            None => {}
+        }
+    }
+    used
+}
+
+/// The board as a save writes it when it embeds its fonts and lacks some its text uses
+/// (`BOARD::EmbedFonts`, which adds no file of a name already there); `None` when the board is
+/// written as it is.
+pub(crate) fn with_used_fonts(doc: &Document) -> Option<Board> {
+    if !doc.board.embedded_fonts {
+        return None;
+    }
+    let mut used = used_fonts(&doc.board, doc.fonts()?.as_ref());
+    used.system
+        .retain(|name, _| !doc.board.embedded_files.contains_key(name));
+    if used.system.is_empty() {
+        return None;
+    }
+    let mut board = doc.board.clone();
+    board.embedded_files.extend(used.files());
+    Some(board)
 }
 
 /// The files the board's footprints hold, by name (`m_inheritedFiles`): the first of a name

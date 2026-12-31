@@ -1,9 +1,10 @@
 <!-- Ported from KiCad: common/dialogs/panel_embedded_files.cpp (PANEL_EMBEDDED_FILES: TransferDataToWindow, AddEmbeddedFile, RemoveEmbeddedFile, onFontEmbedClick, TransferDataFromWindow's question), common/dialogs/panel_embedded_files_base.cpp (the layout and labels) @ 97647cd -->
-<!-- Deliberate differences: a name already listed is asked about whatever the new file holds, where KiCad compares the contents first, and a file only footprints hold is refused. The question about footprints is a box shown once a file they hold is removed, ticked as the question's default is, where KiCad asks at OK. "Embed fonts" hides the font files when unticked and shows them again when ticked, and adds none. Files added at once are limited by the size of one command. There is no Export... and no menu to copy a reference. -->
+<!-- Deliberate differences: a name already listed is asked about whatever the new file holds, where KiCad compares the contents first, and a file only footprints hold is refused. The question about footprints is a box shown once a file they hold is removed, ticked as the question's default is, where KiCad asks at OK. "Embed fonts" hides the font files when unticked and shows them again when ticked; the fonts the text uses are embedded by the server at OK, so they are listed when the dialog is next opened. Files added at once are limited by the size of one command. There is no Export... and no menu to copy a reference. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { untrack } from 'svelte';
 
+  import { added, conflict, dropped, fits, held, panelFields, type FileRow } from './embeddedfiles';
   import type { PageFields } from './setup';
   import './setup.css';
 
@@ -15,21 +16,8 @@
     onchange: (fields: PageFields) => void;
   } = $props();
 
-  interface Row {
-    name: string;
-    type?: string;
-    inherited?: boolean;
-    in_footprints?: boolean;
-    data_base64?: string;
-  }
-
-  /** The most base64 the new files may hold, so that OK's command fits in one message. */
-  const MOST = (64 << 20) - (1 << 16);
-  /** The extensions of the font files the server will find in a new file's name. */
-  const FONT = /.\.(woff2?|ttf|otf)$/i;
-
   // The page as it was read.
-  const read: Row[] = untrack(() => fields.files);
+  const read: FileRow[] = untrack(() => fields.files);
   const fontsRead: boolean = untrack(() => fields.embed_fonts);
 
   let picker: HTMLInputElement;
@@ -37,39 +25,14 @@
   let message = $state('');
   let deleteToo = $state(true);
 
-  const rows = $derived(fields.files as Row[]);
+  const rows = $derived(fields.files as FileRow[]);
   const was = (name: string) => read.find((r) => r.name === name);
 
-  /** Whether unticking the box takes a file out. */
-  const dropped = (row: Row, embed: boolean) =>
-    fontsRead &&
-    !embed &&
-    row.data_base64 === undefined &&
-    (was(row.name)?.type ?? (FONT.test(row.name) ? 'font' : '')) === 'font';
+  const asRead = { read, fontsRead };
+  const shown = $derived(rows.filter((r) => !dropped(asRead, r, fields.embed_fonts)));
 
-  /** Whether a file footprints hold is to leave the board. */
-  const held = (list: Row[], embed: boolean) =>
-    read.some(
-      (r) =>
-        r.in_footprints &&
-        !r.inherited &&
-        !list.some((row) => row.name === r.name && !dropped(row, embed)),
-    );
-
-  const shown = $derived(rows.filter((r) => !dropped(r, fields.embed_fonts)));
-
-  function emit(list: Row[], embed: boolean, fromFootprints = deleteToo) {
-    const unchanged =
-      list.length === read.length &&
-      list.every((r) => r.data_base64 === undefined && was(r.name) !== undefined);
-    const files = unchanged
-      ? read
-      : list.map(({ name, data_base64 }) =>
-          data_base64 === undefined ? { name } : { name, data_base64 },
-        );
-    const next: PageFields = { embed_fonts: embed, files };
-    if (!fromFootprints && held(list, embed)) next.delete_from_footprints = false;
-    onchange(next);
+  function emit(list: FileRow[], embed: boolean, fromFootprints = deleteToo) {
+    onchange(panelFields(asRead, list, embed, fromFootprints));
   }
 
   function remove(name: string) {
@@ -96,30 +59,27 @@
     message = '';
     for (const file of files) {
       const name = file.name;
-      const size = rows.reduce((sum, r) => sum + (r.data_base64?.length ?? 0), 0);
       let data_base64: string;
       try {
-        if (file.size === 0 || size + Math.ceil(file.size / 3) * 4 > MOST) throw new Error();
+        if (!fits(rows, file.size)) throw new Error();
         data_base64 = await base64(file);
       } catch {
         message = `Failed to add file '${name}'.`;
         continue;
       }
-      const there = rows.find((r) => r.name === name);
-      if (!there) emit([...rows, { name, data_base64 }], fields.embed_fonts);
-      else if (was(name)?.inherited) {
+      const clash = conflict(asRead, rows, name, data_base64);
+      if (clash === 'none') emit(added(rows, { name, data_base64 }), fields.embed_fonts);
+      else if (clash === 'ask') questions.push({ name, data_base64 });
+      else if (clash === 'inherited') {
         message = `A file named '${name}' is already embedded, but the file on disk has different content.`;
-      } else if (there.data_base64 !== data_base64) questions.push({ name, data_base64 });
+      }
     }
   }
 
   function answer(replace: boolean) {
     const file = questions.shift();
     if (file && replace) {
-      emit(
-        rows.map((r) => (r.name === file.name ? file : r)),
-        fields.embed_fonts,
-      );
+      emit(added(rows, file), fields.embed_fonts);
     }
   }
 </script>
@@ -170,7 +130,7 @@
     </label>
   </div>
 
-  {#if held(rows, fields.embed_fonts)}
+  {#if held(asRead, rows, fields.embed_fonts)}
     <p>Deleted embedded files are also referenced in some footprints.</p>
     <label>
       <input

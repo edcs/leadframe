@@ -14,7 +14,7 @@ use fontconfig_sys::constants::{
     FC_FAMILY, FC_FILE, FC_INDEX, FC_SLANT, FC_SLANT_ITALIC, FC_STYLE, FC_WEIGHT, FC_WEIGHT_BOLD,
 };
 use fontconfig_sys::{Fc, FcChar8, FcMatchPattern, FcPattern, FcResultMatch};
-use lf_board::{DynOutlineFont, EmbeddedFileType, EmbeddedFiles, FontResolver};
+use lf_board::{DynOutlineFont, EmbeddedFileType, EmbeddedFiles, FontFile, FontResolver};
 
 use crate::{Face, FaceStyle, ResolvedFont};
 
@@ -299,8 +299,21 @@ impl SystemFonts {
         italic: bool,
         embedded: &EmbeddedFiles,
     ) -> Option<Arc<ResolvedFont>> {
-        let mut best: Option<(u8, Arc<Face>, String)> = None;
-        for file in embedded.values() {
+        let (_, loaded, family) = self.embedded_match(face, bold, italic, embedded)?;
+        let style = fake_style(bold, italic, &loaded.style_name());
+        Some(Arc::new(ResolvedFont::new(loaded, style, family)))
+    }
+
+    /// The embedded file [`Self::find_embedded`] takes, by name, with its face and family.
+    fn embedded_match<'a>(
+        &self,
+        face: &str,
+        bold: bool,
+        italic: bool,
+        embedded: &'a EmbeddedFiles,
+    ) -> Option<(&'a str, Arc<Face>, String)> {
+        let mut best: Option<(u8, &str, Arc<Face>, String)> = None;
+        for (name, file) in embedded {
             if file.file_type != EmbeddedFileType::Font {
                 continue;
             }
@@ -313,13 +326,11 @@ impl SystemFonts {
             }
             let (has_bold, has_ital) = style_has(&loaded.style_name(), bold);
             let score = u8::from(has_bold == bold) * 2 + u8::from(has_ital == italic);
-            if best.as_ref().is_none_or(|(s, _, _)| score > *s) {
-                best = Some((score, loaded, family));
+            if best.as_ref().is_none_or(|(s, ..)| score > *s) {
+                best = Some((score, name, loaded, family));
             }
         }
-        let (_, loaded, family) = best?;
-        let style = fake_style(bold, italic, &loaded.style_name());
-        Some(Arc::new(ResolvedFont::new(loaded, style, family)))
+        best.map(|(_, name, loaded, family)| (name, loaded, family))
     }
 
     /// The face in an embedded font file, decoded once per checksum.
@@ -350,6 +361,36 @@ impl FontResolver for SystemFonts {
     ) -> Option<Arc<DynOutlineFont>> {
         self.find(face, bold, italic, embedded)
             .map(|font| font as Arc<DynOutlineFont>)
+    }
+
+    fn embeddable_file(
+        &self,
+        face: &str,
+        bold: bool,
+        italic: bool,
+        embedded: &EmbeddedFiles,
+    ) -> Option<FontFile> {
+        if face.is_empty() || face.starts_with("KiCad Font") {
+            return None;
+        }
+        let bold = bold || name_forces_bold(face);
+        if let Some((name, loaded, _)) = self.embedded_match(face, bold, italic, embedded) {
+            return loaded
+                .embeddable()
+                .then(|| FontFile::Embedded(name.to_string()));
+        }
+        let fontconfig = self
+            .fontconfig
+            .get_or_init(|| Fontconfig::open(&self.libraries))
+            .as_ref()?;
+        let matched = fontconfig.find(face, bold, italic)?;
+        if !self.load(&matched.file, matched.index)?.embeddable() {
+            return None;
+        }
+        Some(FontFile::System {
+            name: matched.file.file_name()?.to_str()?.to_string(),
+            data: std::fs::read(&matched.file).ok()?,
+        })
     }
 }
 

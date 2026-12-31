@@ -1608,7 +1608,9 @@ impl Document {
         // The board's setup and the project's settings as the batch found them, once a step
         // changes either. Taking the steps off puts the board's back; the project's is put back
         // from here.
-        let mut setup_before: Option<(lf_board::BoardSetup, Value, lf_board::BoardEmbedded)> = None;
+        let mut setup_before: Option<(lf_board::BoardSetup, Value)> = None;
+        // Taken only for a step that changes the embedded files, whose data is large.
+        let mut embedded_before = None;
         let mut failure = None;
         // The names of the nets the steps so far added, renamed or deleted. A commit renames
         // and adds nets before its items change and deletes them after, so no two steps may
@@ -1658,11 +1660,11 @@ impl Document {
                     .with_places(&self.board);
                 if let Some(staged) = staged.take() {
                     if setup_before.is_none() {
-                        setup_before = Some((
-                            self.board.setup(),
-                            self.project().settings().clone(),
-                            self.board.embedded(),
-                        ));
+                        setup_before =
+                            Some((self.board.setup(), self.project().settings().clone()));
+                    }
+                    if staged.embedded.is_some() && embedded_before.is_none() {
+                        embedded_before = Some(self.board.embedded());
                     }
                     commit = commit.with_setup(staged);
                 }
@@ -1688,14 +1690,15 @@ impl Document {
             }
         }
         // The merged change to the setup, from before the batch to now.
-        let staged = setup_before.map(|(board, project, embedded)| {
+        let staged = setup_before.map(|(board, project)| {
             let setup = SetupChange {
                 board: Some((Box::new(board), Box::new(self.board.setup()))),
                 project: Some((
                     Box::new(project),
                     Box::new(self.project().settings().clone()),
                 )),
-                embedded: Some((Box::new(embedded), Box::new(self.board.embedded()))),
+                embedded: embedded_before
+                    .map(|before| (Box::new(before), Box::new(self.board.embedded()))),
             };
             SetupChange {
                 board: setup.board.filter(|(a, b)| a != b),

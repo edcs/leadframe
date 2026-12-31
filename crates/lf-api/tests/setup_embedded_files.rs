@@ -7,8 +7,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use lf_api::{ApiError, ChangeSet, Command, Envelope, ErrorCode, Workspace};
+use lf_board::{DynOutlineFont, EmbeddedFiles, FontFile, FontResolver};
 use lf_commit::Origin;
 use lf_conformance::oracle::{REQUIRE_ORACLE_VAR, find_cli_from_env, require_oracle_from_env};
 use serde_json::{Value, json};
@@ -346,4 +348,138 @@ fn a_footprints_own_file_stays() {
     assert_eq!(page(&mut ws)["files"][0]["inherited"], json!(true));
     let e = set(&mut ws, json!({"files": [file("a.txt", b"z")]})).unwrap_err();
     assert!(e.message.contains("is already embedded"), "{}", e.message);
+}
+
+/// A lookup whose face "Held" is the board's `held.ttf`, whose "Gone" isn't found, and whose
+/// other faces are `<face>.ttf` of the system's.
+struct Faces;
+
+impl FontResolver for Faces {
+    fn resolve(&self, _: &str, _: bool, _: bool, _: &EmbeddedFiles) -> Option<Arc<DynOutlineFont>> {
+        None
+    }
+
+    fn embeddable_file(&self, face: &str, _: bool, _: bool, _: &EmbeddedFiles) -> Option<FontFile> {
+        match face {
+            "Gone" => None,
+            "Held" => Some(FontFile::Embedded("held.ttf".into())),
+            _ => Some(FontFile::System {
+                name: format!("{face}.ttf"),
+                data: face.as_bytes().to_vec(),
+            }),
+        }
+    }
+}
+
+/// The empty board with a text in each of `faces`, and a footprint whose text's face is no
+/// board drawing's.
+fn with_texts(name: &str, fonts: Arc<dyn FontResolver>, faces: &[&str]) -> (Workspace, PathBuf) {
+    let (_, dir) = opened(name);
+    let path = dir.join("b.kicad_pcb");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let effects =
+        |face: &str| format!("(effects (font (face \"{face}\") (size 1 1) (thickness 0.15)))");
+    let mut items = format!(
+        "(footprint \"a:b\" (layer \"F.Cu\") (at 10 10)\n\
+         (fp_text user \"x\" (at 0 0) (layer \"F.SilkS\") {}))\n",
+        effects("Footprint")
+    );
+    for face in faces {
+        items += &format!(
+            "(gr_text \"x\" (at 5 5) (layer \"F.SilkS\") {})\n",
+            effects(face)
+        );
+    }
+    let end = text.rfind(')').unwrap();
+    std::fs::write(&path, format!("{}{items})\n", &text[..end])).unwrap();
+    let mut ws = Workspace::new(&dir);
+    ws.set_fonts(fonts);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "b.kicad_pcb"}),
+    );
+    (ws, dir)
+}
+
+fn names(ws: &mut Workspace) -> Vec<String> {
+    page(ws)["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn ticking_embed_fonts_embeds_the_fonts_the_text_uses() {
+    let (mut ws, _) = with_texts("ticked", Arc::new(Faces), &["Used", "Held", "Gone"]);
+    set(
+        &mut ws,
+        json!({"files": [file("held.ttf", b"h"), file("unused.ttf", b"u"), file("a.txt", b"a")]}),
+    )
+    .unwrap();
+    set(&mut ws, json!({"embed_fonts": true})).unwrap();
+    assert_eq!(names(&mut ws), ["Used.ttf", "a.txt", "held.ttf"]);
+    assert_eq!(page(&mut ws)["files"][0]["type"], "font");
+    // Ticked already, the box isn't clicked again.
+    let (_, change) = set(&mut ws, json!({"embed_fonts": true})).unwrap();
+    assert!(change.is_none());
+    ok(&mut ws, json!({"command": "undo"}));
+    assert_eq!(names(&mut ws), ["a.txt", "held.ttf", "unused.ttf"]);
+    // A font given with the tick stays.
+    set(
+        &mut ws,
+        json!({"embed_fonts": true, "files": [{"name": "a.txt"}, file("new.ttf", b"n")]}),
+    )
+    .unwrap();
+    assert_eq!(names(&mut ws), ["Used.ttf", "a.txt", "new.ttf"]);
+}
+
+#[test]
+fn a_save_embeds_the_fonts_the_text_uses() {
+    let (mut ws, dir) = with_texts("save_fonts", Arc::new(Faces), &["Used"]);
+    assert!(!saved(&mut ws, &dir).contains("Used.ttf"));
+    set(&mut ws, json!({"embed_fonts": true})).unwrap();
+    // A text added after the tick.
+    set(&mut ws, json!({"files": []})).unwrap();
+    assert_eq!(names(&mut ws), [] as [&str; 0]);
+    assert!(saved(&mut ws, &dir).contains("(name \"Used.ttf\")"));
+    // The board in memory is as it was; read again, it holds the file.
+    assert_eq!(names(&mut ws), [] as [&str; 0]);
+    let mut ws = reopened(&dir);
+    assert_eq!(names(&mut ws), ["Used.ttf"]);
+}
+
+/// With the fonts CI installs: the system's file is embedded, and KiCad reads it.
+#[test]
+fn the_systems_font_file_is_embedded() {
+    if std::env::var_os("LEADFRAME_REQUIRE_FONTS").is_none() {
+        eprintln!("skipping: set LEADFRAME_REQUIRE_FONTS to run it with the fonts CI installs");
+        return;
+    }
+    let fonts = Arc::new(lf_font::SystemFonts::new());
+    let (mut ws, dir) = with_texts("system_font", fonts, &["Liberation Mono"]);
+    set(&mut ws, json!({"embed_fonts": true})).unwrap();
+    assert_eq!(names(&mut ws), ["LiberationMono-Regular.ttf"]);
+    let ours = saved(&mut ws, &dir);
+    let Some(cli) = find_cli_from_env() else {
+        assert!(
+            !require_oracle_from_env(),
+            "no kicad-cli found and {REQUIRE_ORACLE_VAR} is set"
+        );
+        println!("skipped: no kicad-cli (set LEADFRAME_KICAD_CLI or install kicad-nightly)");
+        return;
+    };
+    let out = std::process::Command::new(cli)
+        .args(["pcb", "upgrade", "--force"])
+        .arg(dir.join("b.kicad_pcb"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let theirs = std::fs::read_to_string(dir.join("b.kicad_pcb")).unwrap();
+    assert_eq!(block(&theirs), block(&ours));
 }

@@ -225,6 +225,28 @@ pub trait FontResolver: Send + Sync {
         italic: bool,
         embedded: &EmbeddedFiles,
     ) -> Option<Arc<DynOutlineFont>>;
+
+    /// The font file [`Self::resolve`] would take `face` from, for a board that embeds the
+    /// fonts its text uses (`BOARD::GetFonts`). `None` when nothing is found, when the font's
+    /// licence bits don't let it be embedded, or when there is no font lookup here.
+    fn embeddable_file(
+        &self,
+        _face: &str,
+        _bold: bool,
+        _italic: bool,
+        _embedded: &EmbeddedFiles,
+    ) -> Option<FontFile> {
+        None
+    }
+}
+
+/// Where a font that can be embedded comes from.
+#[derive(Debug, Clone)]
+pub enum FontFile {
+    /// The board's own embedded file of this name.
+    Embedded(String),
+    /// A font file of the system's: its file name and its content.
+    System { name: String, data: Vec<u8> },
 }
 
 /// `EDA_TEXT`.

@@ -721,7 +721,8 @@ impl Document {
             ));
         }
         // As `BOARD_LOADER::SaveBoard`: the file's generated tables say what the board says.
-        let text = save_board(&self.board).map_err(|e| match e {
+        let with_fonts = crate::setup::embedded_files::with_used_fonts(self);
+        let text = save_board(with_fonts.as_ref().unwrap_or(&self.board)).map_err(|e| match e {
             WriteError::Lossy { .. } => ApiError::new(ErrorCode::LossySave, e.to_string()),
             _ => ApiError::internal(format!("the board can't be written: {e}")),
         })?;

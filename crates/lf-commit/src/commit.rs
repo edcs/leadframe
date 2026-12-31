@@ -517,7 +517,7 @@ fn apply_checked(board: &mut Board, commit: &Commit, restoring: bool) -> Result<
     }
     let embedded = commit.setup.as_ref().and_then(|s| s.embedded.as_ref());
     if let Some((before, _)) = embedded
-        && board.embedded() != **before
+        && (board.embedded_fonts != before.fonts || board.embedded_files != before.files)
     {
         return Err(CommitError::StaleSetup);
     }
