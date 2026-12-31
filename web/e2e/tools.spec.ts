@@ -33,13 +33,17 @@ test('cleanup_removes_a_duplicate_track_after_showing_it', async ({ page, agent,
   await menu(page, 'Tools', 'Cleanup Tracks & Vias…');
   const dialog = page.getByRole('dialog', { name: 'Cleanup Tracks and Vias' });
   const changes = dialog.getByRole('list', { name: 'Changes to be applied:' });
-  const zones = dialog.getByLabel('Clean up against the stored zone fills');
-  // The duplicate leaves the fills near it stale, which the cleanup refuses first.
-  await expect(dialog.getByRole('alert').or(changes.getByRole('listitem').first())).toBeVisible();
-  if (await dialog.getByRole('alert').isVisible()) await zones.check();
+  const build = dialog.getByRole('button', { name: 'Build Changes' });
+  // Nothing is listed until Build Changes.
+  await expect(changes.getByRole('listitem')).toHaveCount(0);
+  await build.click();
   await expect(changes.getByRole('button', { name: /^Remove duplicate track:/ })).toBeVisible();
   // Showing the changes has made none.
   await expect(revText(page)).toHaveText('rev 1');
+  await dialog.getByLabel('Delete tracks fully inside pads').check();
+  await expect(changes.getByRole('listitem')).toHaveCount(0);
+  await dialog.getByLabel('Delete tracks fully inside pads').uncheck();
+  await build.click();
 
   await dialog.getByRole('button', { name: 'Update PCB' }).click();
   await expect(dialog).toHaveCount(0);

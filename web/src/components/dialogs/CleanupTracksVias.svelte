@@ -1,13 +1,19 @@
-<!-- Ported from KiCad: pcbnew/dialogs/dialog_cleanup_tracks_and_vias.cpp and dialog_cleanup_tracks_and_vias_base.cpp (DIALOG_CLEANUP_TRACKS_AND_VIAS: the actions, their labels and tooltips, the list of changes, OnSelectItem, "Update PCB") @ 97647cd -->
+<!-- Ported from KiCad: pcbnew/dialogs/dialog_cleanup_tracks_and_vias.cpp and dialog_cleanup_tracks_and_vias_base.cpp (DIALOG_CLEANUP_TRACKS_AND_VIAS: the actions, their labels and tooltips, the list of changes, OnCheckBox, TransferDataFromWindow, "Build Changes" then "Update PCB", OnSelectItem) @ 97647cd -->
 <!-- Deliberate differences: those of lib/tools.ts. Choosing a change selects its item without moving the view, and no progress page is shown. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
 
   import { rebaseDialog } from '../../lib/dialogs';
   import { itemTitle } from '../../lib/selection';
   import type { BoardStore } from '../../lib/stores';
-  import { CLEANUP_OPTIONS, cleanupFields, CleanupPreview, cleanupOptions } from '../../lib/tools';
+  import {
+    CLEANUP_OPTIONS,
+    cleanupFields,
+    CleanupPreview,
+    cleanupOptions,
+    rememberCleanup,
+  } from '../../lib/tools';
   import Dialog from '../Dialog.svelte';
 
   let { store }: { store: BoardStore } = $props();
@@ -16,10 +22,9 @@
   let edit = untrack(() => store.startEdit());
   onDestroy(() => store.endEdit(edit));
   let options = $state(untrack(() => cleanupOptions(store)));
+  onDestroy(() => rememberCleanup(store, $state.snapshot(options)));
   const preview = untrack(() => new CleanupPreview(store));
   const list = preview.list;
-  const run = () => preview.run($state.snapshot(options));
-  onMount(() => void run());
 
   const dialog = $derived(store.dialog);
 
@@ -31,14 +36,29 @@
     }
   }
 
-  const ok = () =>
-    void store.submitDialog(cleanupFields($state.snapshot(options)), [], edit, rebase);
+  function changed() {
+    store.dialogError('');
+    preview.clear();
+  }
 
-  async function rebase(): Promise<string> {
+  /** The first OK builds the list, the next applies it. */
+  function ok() {
+    if ($list.built) {
+      void store.submitDialog(cleanupFields($state.snapshot(options)), [], edit, rebase);
+      return;
+    }
+    store.dialogError('');
+    // What is applied goes on the board the list was built from.
+    store.endEdit(edit);
+    edit = store.startEdit();
+    void preview.run($state.snapshot(options));
+  }
+
+  function rebase(): string {
     const next = rebaseDialog(store, edit, true, 'board');
     edit = next.edit;
-    await run();
-    return 'The board changed elsewhere. Check the changes and press Update PCB again.';
+    preview.clear();
+    return 'The board changed elsewhere. Press Build Changes again.';
   }
 </script>
 
@@ -48,8 +68,8 @@
   error={$dialog?.error || $list.error}
   onok={ok}
   oncancel={() => store.closeDialog()}
-  okDisabled={$list.busy || $list.error !== '' || $dialog?.busy}
-  okLabel="Update PCB"
+  okDisabled={$list.busy || $dialog?.busy}
+  okLabel={$list.built ? 'Update PCB' : 'Build Changes'}
 >
   <div class="page">
     <fieldset>
@@ -59,7 +79,7 @@
           <input
             type="checkbox"
             bind:checked={options[key]}
-            onchange={() => void run()}
+            onchange={changed}
             data-initial={i === 0 ? true : undefined}
           />
           {label}

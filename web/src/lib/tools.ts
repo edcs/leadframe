@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/dialogs/dialog_exchange_footprints.cpp and dialog_exchange_footprints_base.cpp (DIALOG_EXCHANGE_FOOTPRINTS: the match choices, the reset options and their defaults, isMatch, processFootprint's messages), pcbnew/tools/global_edit_tool.cpp (GLOBAL_EDIT_TOOL::ExchangeFootprints: the mode and the footprint of each action), pcbnew/dialogs/dialog_global_edit_tracks_and_vias.cpp and dialog_global_edit_tracks_and_vias_base.cpp (DIALOG_GLOBAL_EDIT_TRACKS_AND_VIAS: the scope, the filters and the action), pcbnew/dialogs/dialog_global_edit_text_and_graphics.cpp and dialog_global_edit_text_and_graphics_base.cpp (DIALOG_GLOBAL_EDIT_TEXT_AND_GRAPHICS), pcbnew/dialogs/dialog_cleanup_tracks_and_vias.cpp and dialog_cleanup_tracks_and_vias_base.cpp (DIALOG_CLEANUP_TRACKS_AND_VIAS), pcbnew/dialogs/dialog_unused_pad_layers.cpp (DIALOG_UNUSED_PAD_LAYERS::updatePadsAndVias) and common/dialog_shim.cpp (DIALOG_SHIM::SaveControlState: the boxes kept for the next opening) @ 97647cd
-// Deliberate differences: what a dialog keeps lasts until the page reloads. The global edits and Remove Unused Pads send `include_locked`, which is KiCad's result. Exchange has no question about changed pads before an update, as the command has no preview: its report says which changed. A footprint's line for no change has one colon, where KiCad writes two. The cleanup list is filled by a dry run on opening and again on each change, where KiCad empties it on a change until Build Changes; it has none of the net, net class, layer and selected-items filters, and in place of "Refill zones" a box cleans up against the stored fills.
+// Deliberate differences: what a dialog keeps lasts until the page reloads. The global edits and Remove Unused Pads send `include_locked`, which is KiCad's result. Exchange has no question about changed pads before an update, as the command has no preview: its report says which changed. A footprint's line for no change has one colon, where KiCad writes two. The cleanup dialog has none of the net, net class, layer and selected-items filters, and in place of "Refill zones" a box cleans up against the stored fills.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the board-wide tools' dialogs hold, and the commands their buttons send.
 import { get, writable, type Writable } from 'svelte/store';
@@ -428,8 +428,14 @@ export function cleanupOptions(store: BoardStore): CleanupOptions {
     delete_dangling: true,
     delete_tracks_in_pads: false,
     ...store.dialogMemory.cleanup,
-    ignore_zone_fills: store.dialogMemory.cleanup?.ignore_zone_fills ?? false,
+    // Never kept: the server's refusal of stale fills is skipped only when asked each time.
+    ignore_zone_fills: false,
   };
+}
+
+export function rememberCleanup(store: BoardStore, options: CleanupOptions): void {
+  const { ignore_zone_fills: _, ...kept } = options;
+  store.dialogMemory.cleanup = kept;
 }
 
 export function cleanupFields(options: CleanupOptions, dryRun = false): Fields {
@@ -439,29 +445,40 @@ export function cleanupFields(options: CleanupOptions, dryRun = false): Fields {
 export interface CleanupList {
   /** A dry run is on its way. */
   busy: boolean;
+  /** Whether the list is what the options would do, so that OK applies them. */
+  built: boolean;
   items: CleanupItem[];
   /** Why the last dry run was refused, or empty. */
   error: string;
 }
 
-/** The dialog's "Changes to be applied": a dry run of the options, again at each change. */
+const NOTHING_BUILT: CleanupList = { busy: false, built: false, items: [], error: '' };
+
+/** The dialog's "Changes to be applied": empty until Build Changes makes a dry run of the
+ * options, and again after a change to them. */
 export class CleanupPreview {
-  readonly list: Writable<CleanupList> = writable({ busy: true, items: [], error: '' });
+  readonly list: Writable<CleanupList> = writable(NOTHING_BUILT);
   private asked = 0;
 
   constructor(private readonly store: BoardStore) {}
 
-  /** Fills the list for these options. An answer a later one overtook is dropped. */
+  /** Empties the list, as ticking a box does. */
+  clear(): void {
+    this.asked++;
+    this.list.set(NOTHING_BUILT);
+  }
+
+  /** Build Changes: fills the list for these options. An answer a later change or press
+   * overtook is dropped. */
   async run(options: CleanupOptions): Promise<void> {
     const mine = ++this.asked;
-    this.store.dialogMemory.cleanup = { ...options };
-    this.list.set({ busy: true, items: [], error: '' });
+    this.list.set({ ...NOTHING_BUILT, busy: true });
     let next: CleanupList;
     try {
       const result = await this.store.ask(cleanupFields(options, true));
-      next = { busy: false, items: (result.items ?? []) as CleanupItem[], error: '' };
+      next = { ...NOTHING_BUILT, built: true, items: (result.items ?? []) as CleanupItem[] };
     } catch (e) {
-      next = { busy: false, items: [], error: e instanceof Error ? e.message : String(e) };
+      next = { ...NOTHING_BUILT, error: e instanceof Error ? e.message : String(e) };
     }
     if (mine === this.asked) this.list.set(next);
   }

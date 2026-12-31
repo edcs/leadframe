@@ -11,6 +11,7 @@ import {
   exchangeForm,
   exchangeReport,
   LEAVE,
+  rememberCleanup,
   textEditFields,
   textEditForm,
   trackEditFields,
@@ -40,33 +41,51 @@ beforeEach(() => {
 });
 
 describe('the cleanup dialog', () => {
-  it('cleanup_options_rerun_the_dry_run_and_list_its_changes', async () => {
+  it('cleanup_options_clear_the_list_until_build_changes_runs_the_dry_run', async () => {
     const found = { id: 't', kind: 'track', reason: 'Remove duplicate track' };
-    link.reply = async (e) => ({ changed: [], items: e.merge_segments ? [found] : [] });
+    link.reply = async () => ({ changed: [], items: [found] });
     const preview = new CleanupPreview(store);
     const options = cleanupOptions(store);
+    const empty = { busy: false, built: false, items: [], error: '' };
+    // Nothing is asked until Build Changes.
+    expect(get(preview.list)).toEqual(empty);
+    expect(link.commands).toEqual([]);
 
     await preview.run(options);
-    expect(link.commands.at(-1)).toEqual({
-      board: 'b',
-      command: 'cleanup_tracks_and_vias',
-      delete_shorts: true,
-      delete_redundant_vias: true,
-      delete_dangling_vias: true,
-      merge_segments: true,
-      delete_dangling: true,
-      delete_tracks_in_pads: false,
-      ignore_zone_fills: false,
-      dry_run: true,
-    });
-    expect(get(preview.list)).toEqual({ busy: false, items: [found], error: '' });
+    expect(link.commands).toEqual([
+      {
+        board: 'b',
+        command: 'cleanup_tracks_and_vias',
+        delete_shorts: true,
+        delete_redundant_vias: true,
+        delete_dangling_vias: true,
+        merge_segments: true,
+        delete_dangling: true,
+        delete_tracks_in_pads: false,
+        ignore_zone_fills: false,
+        dry_run: true,
+      },
+    ]);
+    expect(get(preview.list)).toEqual({ ...empty, built: true, items: [found] });
 
-    await preview.run({ ...options, merge_segments: false });
-    expect(link.commands).toHaveLength(2);
-    expect(link.commands[1]).toMatchObject({ merge_segments: false, dry_run: true });
-    expect(get(preview.list).items).toEqual([]);
-    // The boxes are kept for the next opening.
-    expect(cleanupOptions(store).merge_segments).toBe(false);
+    preview.clear();
+    expect(get(preview.list)).toEqual(empty);
+    expect(link.commands).toHaveLength(1);
+  });
+
+  it('a_refused_dry_run_builds_nothing', async () => {
+    link.reply = async () => {
+      throw new Error('stale fill');
+    };
+    const preview = new CleanupPreview(store);
+    await preview.run(cleanupOptions(store));
+    expect(get(preview.list)).toEqual({ busy: false, built: false, items: [], error: 'stale fill' });
+  });
+
+  it('keeps_the_boxes_but_the_stored_fills_one_for_the_next_opening', () => {
+    const options = cleanupOptions(store);
+    rememberCleanup(store, { ...options, merge_segments: false, ignore_zone_fills: true });
+    expect(cleanupOptions(store)).toEqual({ ...options, merge_segments: false });
   });
 
   it('an_answer_that_a_later_one_overtook_is_dropped', async () => {
@@ -81,7 +100,7 @@ describe('the cleanup dialog', () => {
     expect(get(preview.list).busy).toBe(true);
     answers[1]({ items: [] });
     await Promise.all([first, second]);
-    expect(get(preview.list)).toEqual({ busy: false, items: [], error: '' });
+    expect(get(preview.list)).toEqual({ busy: false, built: true, items: [], error: '' });
   });
 });
 

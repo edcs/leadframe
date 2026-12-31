@@ -3,6 +3,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import { get } from 'svelte/store';
 
   import {
     FOOTPRINT_TYPES,
@@ -42,6 +43,8 @@
     const footprint = id;
     if (!(await submitFootprint(store, was, form, edit, rebase))) return;
     await store.settled();
+    // Not over a dialog opened while the answer was on its way.
+    if (get(store.dialog) !== null) return;
     store.openDialog('exchangeFootprints', { mode, ids: [footprint], selected: true });
   }
 

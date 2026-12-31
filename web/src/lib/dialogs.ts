@@ -67,7 +67,7 @@ export interface DialogMemory {
   exchange?: ExchangeMemory;
   trackEdit?: TrackEditForm;
   textEdit?: TextEditForm;
-  cleanup?: CleanupOptions;
+  cleanup?: Omit<CleanupOptions, 'ignore_zone_fills'>;
   unusedPads?: UnusedPadsForm;
 }
 

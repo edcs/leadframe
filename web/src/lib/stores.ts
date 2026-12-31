@@ -20,6 +20,7 @@ import type {
 } from './api';
 import { frameFor, frameJson, PAGE_FRAME, choiceOf, toNm, type FrameChoice, type Point } from './frame';
 import type { DialogMemory } from './dialogs';
+import { skippedNotice } from './tools';
 import { MeasureTool } from './measure';
 import { panelRows, positionCommands, type PanelGroup, type PanelItem, type Placed } from './panel';
 import { LocalRatsnestTool } from './ratsnest';
@@ -1321,7 +1322,8 @@ export class BoardStore {
    * revision the user has seen, or for a dialog that holds what it read, the one its `edit`
    * started from (moved past this client's own edits since). `explain` may word a refusal
    * itself, and `stale` says what to show once the page has caught up with a newer board.
-   * With `done`, the result goes to it and the dialog stays open. */
+   * With `done`, the result goes to it and the dialog stays open; a dialog
+   * closed meanwhile doesn't get it. */
   async submitDialog(
     fields: Fields,
     ids: string[],
@@ -1340,8 +1342,15 @@ export class BoardStore {
         : this.send(fields, true));
       // A dialog that shows what was done stays open for it.
       if (done) {
-        if (still()) this.dialog.update((d) => d && { ...d, busy: false });
-        done((result ?? {}) as Record<string, unknown>);
+        const answer = (result ?? {}) as Record<string, unknown>;
+        if (still()) {
+          this.dialog.update((d) => d && { ...d, busy: false });
+          done(answer);
+        } else {
+          // Cancelled meanwhile: what was left alone is still worth saying.
+          const notice = skippedNotice(answer);
+          if (notice) this.say(notice);
+        }
         return true;
       }
     } catch (e) {

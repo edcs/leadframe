@@ -92,6 +92,24 @@ describe('the dialog frame', () => {
     expect(get(store.dialog)?.error).toMatch(/board changed.*revision 5/);
   });
 
+  it('a_late_answer_leaves_a_dialog_opened_since_alone', async () => {
+    let answer: (v: unknown) => void = () => {};
+    link.reply = () => new Promise((resolve) => (answer = resolve));
+    store.openDialog('removeUnusedPads');
+    const done = vi.fn(() => store.closeDialog());
+    const command = { command: 'remove_unused_pads', mode: 'restore' } as const;
+    const sending = store.submitDialog(command, [], undefined, undefined, undefined, done);
+    await expect.poll(() => link.commands.length).toBe(1);
+    store.closeDialog();
+    store.openDialog('moveExact', { ids: ['a'] });
+    answer({ revision: 3, changed: [], skipped: [{ id: 'a', reason: 'no font' }] });
+    expect(await sending).toBe(true);
+    expect(done).not.toHaveBeenCalled();
+    expect(get(store.dialog)?.name).toBe('moveExact');
+    // What was left alone is still said.
+    expect(get(store.notice)?.text).toBe('Some items were left unchanged: no font.');
+  });
+
   it('escape_cancels_and_sends_nothing', () => {
     store.select(['a']);
     store.openDialog('moveExact', { ids: ['a'] });
