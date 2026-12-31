@@ -25,6 +25,7 @@ const PAGES: Record<string, Record<string, unknown>> = {
     board_thickness: 1.6,
     layers: [{ layer: 'Dielectric 1', type: 'Core', thickness: 1.51, sublayers: [] }],
   },
+  board_finish: { has_edge_plating: false, copper_finish: 'None' },
   solder_mask_paste: { solder_mask_expansion: 0, solder_paste_clearance: 0 },
 };
 
@@ -36,13 +37,23 @@ let session: BoardSetupSession;
 let batch: () => unknown;
 /** What `find_items` finds. */
 let found: unknown[];
+/** Pages whose next read is answered only once the test lets it go, or refused. */
+let held: Map<string, Promise<void>>;
+let refused: Set<string>;
 
 beforeEach(() => {
   link = new FakeLink();
   batch = () => ({ revision: 3, changed: [] });
   found = [];
+  held = new Map();
+  refused = new Set();
   link.reply = async (envelope) => {
     if (envelope.command === 'get_board_setup') {
+      const page = envelope.page as string;
+      const wait = held.get(page);
+      held.delete(page);
+      await wait;
+      if (refused.delete(page)) throw new Error(`${page} could not be read`);
       return { page: envelope.page, fields: structuredClone(PAGES[envelope.page as string]) };
     }
     if (envelope.command === 'find_items') return { items: found };
@@ -56,6 +67,12 @@ beforeEach(() => {
 });
 
 const batches = () => link.commands.filter((c) => c.command === 'batch');
+/** Holds a page's next read until the returned function is called. */
+const hold = (page: string) => {
+  let release!: () => void;
+  held.set(page, new Promise((r) => (release = r)));
+  return release;
+};
 const fields = (page: string) => get(session.state).pages[page]!.fields;
 
 describe('Board Setup', () => {
@@ -274,6 +291,60 @@ describe('Board Setup', () => {
     session.change('board_editor_layers', withCopperCount(read, read, 4));
     await Promise.all([session.show('physical_stackup'), session.show('physical_stackup')]);
     expect((fields('physical_stackup').layers as any[])[0].thickness).toBe(0.755);
+  });
+
+  describe('the stackup is spread once', () => {
+    // Each spread halves the thickness of the rows it is given.
+    const thickness = () => (fields('physical_stackup').layers as any[])[0].thickness;
+    const toFour = () => {
+      const read = fields('board_editor_layers');
+      session.change('board_editor_layers', withCopperCount(read, read, 4));
+    };
+    beforeEach(async () => {
+      viewer.stackupFor = (_old, _next, rows) => {
+        const given = rows.find((r) => r.layer === 'Dielectric 1')?.thickness ?? 1.51;
+        return {
+          layers: [{ layer: 'Dielectric 1', type: 'PrePreg', thickness: given / 2, sublayers: [] }],
+        };
+      };
+      await session.show('board_editor_layers');
+    });
+
+    it('when_a_stackup_load_overlaps_a_board_finish_load', async () => {
+      toFour();
+      await Promise.all([session.show('physical_stackup'), session.show('board_finish')]);
+      expect(thickness()).toBe(0.755);
+    });
+
+    it('when_a_board_finish_load_starts_before_the_stackup_load', async () => {
+      toFour();
+      await Promise.all([session.show('board_finish'), session.show('physical_stackup')]);
+      expect(thickness()).toBe(0.755);
+    });
+
+    it('when_the_stackup_is_read_again_after_a_refusal', async () => {
+      toFour();
+      refused.add('physical_stackup');
+      await session.show('physical_stackup');
+      expect(get(session.state).pages.physical_stackup).toBeUndefined();
+      await Promise.all([session.show('physical_stackup'), session.show('board_finish')]);
+      expect(thickness()).toBe(0.755);
+      await session.show('physical_stackup');
+      expect(thickness()).toBe(0.755);
+    });
+
+    it('when_the_count_changes_after_the_stackup_was_read', async () => {
+      const finish = hold('board_finish');
+      const stackup = session.show('physical_stackup');
+      const other = session.show('board_finish');
+      await stackup;
+      expect(thickness()).toBe(1.51);
+      toFour();
+      expect(thickness()).toBe(0.755);
+      finish();
+      await other;
+      expect(thickness()).toBe(0.755);
+    });
   });
 
   it('a_grid_the_page_did_not_have_is_sent_whole', () => {

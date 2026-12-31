@@ -128,7 +128,6 @@ export class BoardSetupSession {
   readonly state: Writable<SetupState>;
   private edit: EditStart;
   private reading = new Map<string, Promise<void>>();
-  private loading = new Map<string, Promise<void>>();
   private closed = false;
   /** Every stackup row shown so far, by layer, so that a layer that comes back has what was
    * typed for it, as KiCad's hidden rows keep theirs. */
@@ -157,22 +156,8 @@ export class BoardSetupSession {
   }
 
   /** Reads what a page's panel shows, the first time it is wanted. */
-  load(page: string): Promise<void> {
-    // Loads that overlap are one, so the layers' changes reach the stackup once.
-    let pending = this.loading.get(page);
-    if (!pending) {
-      pending = this.loadOnce(page).finally(() => this.loading.delete(page));
-      this.loading.set(page, pending);
-    }
-    return pending;
-  }
-
-  private async loadOnce(page: string): Promise<void> {
-    const unread = !get(this.state).pages.physical_stackup;
+  async load(page: string): Promise<void> {
     await Promise.all(readsOf(page).map((name) => this.read(name)));
-    // The layers may have been changed before the stackup was read.
-    const layers = get(this.state).pages.board_editor_layers;
-    if (unread && layers) this.followLayers(layers.original, layers.fields);
   }
 
   private read(page: string): Promise<void> {
@@ -187,6 +172,11 @@ export class BoardSetupSession {
               [page]: { read: fields, original: fields, fields, problems: {} },
             },
           }));
+          // The layers may have been changed before the stackup was read. This runs once for
+          // each stackup that is read, and a change to the layers made after it follows them
+          // itself, so the rows are spread once whatever order the pages are read in.
+          const layers = get(this.state).pages.board_editor_layers;
+          if (page === 'physical_stackup' && layers) this.followLayers(layers.original, layers.fields);
         },
         (error) => {
           // Asked again the next time the page is shown.
