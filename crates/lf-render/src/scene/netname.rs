@@ -972,6 +972,11 @@ fn append_span(out: &mut LayerMesh, from: &LayerMesh, span: &Span) -> u32 {
         .vertices
         .extend_from_slice(&from.mesh.vertices[v0..v1]);
     if !from.mesh.offsets.is_empty() {
+        // The earlier vertices get offsets now, which a renderer may not hold.
+        if out.mesh.offsets.is_empty() && base > 0 && out.base != 0 {
+            out.base = next_stamp();
+            out.blanked.clear();
+        }
         out.mesh.offsets.resize(base, NO_OFFSET);
         out.mesh
             .offsets
@@ -1514,6 +1519,44 @@ fn draw_names(ctx: &Context, sink: &mut Sink, item: &NameItem, view: &TrackView)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Copying a stroke span into a layer of fills alone fills in offsets for the vertices
+    /// already there, which a renderer holding the layer from earlier doesn't have: the copy
+    /// takes a new base, as drawing the stroke there does.
+    #[test]
+    fn a_copied_stroke_rebases_a_layer_of_fills() {
+        let id = lf_board::Kiid::from_bytes([1; 16]);
+        let span = |vertices, indices| Span {
+            owner: id,
+            item: id,
+            dead: false,
+            lod: 0.0,
+            flip: None,
+            vertices,
+            indices,
+        };
+        let mut out = LayerMesh {
+            base: next_stamp(),
+            ..LayerMesh::default()
+        };
+        out.mesh.vertices = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        out.mesh.indices = vec![0, 1, 2];
+        out.spans.push(span((0, 3), (0, 3)));
+        let (base, blanked) = (out.base(), out.blanked_count());
+        assert!(out.blanked_since(base, blanked).is_some());
+        let mut from = LayerMesh::default();
+        from.mesh.vertices = vec![[2.0, 0.0], [3.0, 0.0], [2.0, 1.0]];
+        from.mesh.offsets = vec![[1, 1]; 3];
+        from.mesh.indices = vec![0, 1, 2];
+        from.spans.push(span((0, 3), (0, 3)));
+        append_span(&mut out, &from, &from.spans[0].clone());
+        assert_eq!(out.offsets().len(), 6);
+        assert!(
+            out.blanked_since(base, blanked).is_none(),
+            "the earlier vertices' offsets changed"
+        );
+        assert_ne!(out.base(), 0);
+    }
 
     #[test]
     fn printable_chars_leave_out_markup() {
