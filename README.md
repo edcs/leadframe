@@ -93,7 +93,7 @@ What can't be done yet:
 
 - A pad is made only in the footprint editor, which comes later. `add_items` takes a whole footprint with its pads, but not a pad on its own.
 
-These medians come from `cargo test --release -p lf-api --test perf -- --ignored` on VCU118, on the machine below, measured on 20 December 2026, and the paste on 31 December. They time the command layer in-process, without the MCP round trip.
+These medians come from `cargo test --release -p lf-api --test perf -- --ignored` on VCU118, on the machine below, measured on 20 December 2026, and the paste on 1 January 2027. They time the command layer in-process, without the MCP round trip.
 
 | Action on VCU118 | Median | Limit |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ These medians come from `cargo test --release -p lf-api --test perf -- --ignored
 | Undo that pad's delete | 0.34 ms | 5 ms |
 | Add one track and undo it | 0.16 ms | 5 ms |
 | Move one footprint | 0.57 ms | 5 ms |
-| `paste` of 1000 items copied with `copy_items` (100 footprints, 900 tracks and vias) | 221 ms | 1 s |
+| `paste` of 1000 items copied with `copy_items` (100 footprints, 900 tracks and vias) | 170 ms | 1 s |
 
 ### Speed and memory
 
@@ -150,7 +150,7 @@ The same paste on a MacBook Pro with an Apple M5 Max, in Chrome 159 with its win
 | `apply_change_set()` | 193 ms | 220 ms |
 | The ghost drawn at the pointer | 64 ms | 68 ms |
 
-The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. A drag leaves the board alone until the drop: the viewer draws the dragged footprint into meshes of its own once, hides its original triangles, and from then on moves those meshes on the GPU. So the frame after a drag update costs about what a frame with nothing changed does (0.7 ms against 0.6 ms), for a two-pad capacitor and for the board's 2,104-pad FPGA alike. Once the pointer rests for 100 ms, the footprint is tessellated again where it is and uploaded once, in a real frame; the figure above leaves that frame out, as it follows no drag update. The lines that follow a drag are timed by `pnpm -C web browser:drag`, which fails when they take more than 4 ms a frame at the 95th percentile. For the FPGA, most of that time falls in the preview call, 2.0 ms a move. Pasting 1,000 items takes about 0.6 s of work: the server's `paste` about 0.18 s, the browser 0.21 s to apply the change set, and the ghost, the frames' own calls and the selection the rest. A change set writes to the GPU only what it added and blanked, about 8 MB for this paste rather than the layers it drew on again. To do that, the layer buffers keep room to grow, which reserves about 50 MB more GPU memory on VCU118 that isn't written. Under the software rasteriser, though, each of the paste's three frames (the click, the change set, the pasted items selected) keeps the page busy for over 4 s while the whole board is drawn on the CPU, so the page settles after about 14 s there. On a GPU the same paste settles in under half a second, inside the 1 s limit. `pnpm -C web browser:server-perf` times the server's side of the same paste, and `browser:paste-trace` shows where the browser's time goes. The hardware figures are under "Not there yet".
+The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. A drag leaves the board alone until the drop: the viewer draws the dragged footprint into meshes of its own once, hides its original triangles, and from then on moves those meshes on the GPU. So the frame after a drag update costs about what a frame with nothing changed does (0.7 ms against 0.6 ms), for a two-pad capacitor and for the board's 2,104-pad FPGA alike. Once the pointer rests for 100 ms, the footprint is tessellated again where it is and uploaded once, in a real frame; the figure above leaves that frame out, as it follows no drag update. The lines that follow a drag are timed by `pnpm -C web browser:drag`, which fails when they take more than 4 ms a frame at the 95th percentile. For the FPGA, most of that time falls in the preview call, 2.0 ms a move. Pasting 1,000 items takes about 0.6 s of work: the server's `paste` about 0.18 s with its round trip over `/ws`, the browser 0.21 s to apply the change set, and the ghost, the frames' own calls and the selection the rest. A change set writes to the GPU only what it added and blanked, about 8 MB for this paste rather than the layers it drew on again. To do that, the layer buffers keep room to grow, which reserves about 50 MB more GPU memory on VCU118 that isn't written. Under the software rasteriser, though, each of the paste's three frames (the click, the change set, the pasted items selected) keeps the page busy for over 4 s while the whole board is drawn on the CPU, so the page settles after about 14 s there. On a GPU the same paste settles in under half a second, inside the 1 s limit. `pnpm -C web browser:server-perf` times the server's side of the same paste, and `browser:paste-trace` shows where the browser's time goes. The hardware figures are under "Not there yet".
 
 ## Not there yet
 
