@@ -52,11 +52,23 @@ pub struct LibraryRow {
     pub error: Option<String>,
 }
 
+/// A variable a library's URI may name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PathVariable {
+    pub name: String,
+    /// Empty when nothing defines it.
+    pub value: String,
+}
+
 /// The result of `list_libraries`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LibraryList {
     /// In KiCad's order.
     pub libraries: Vec<LibraryRow>,
+    /// With `table`, the path variables the table's URIs name, and `KIPRJMOD` and KiCad's
+    /// footprint and 3D model folders, by name. Left out of the merged list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<PathVariable>,
     /// Something to tell the user about where the libraries come from, such as a fetched
     /// library older than this Leadframe's pin and how to update it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,6 +296,57 @@ pub struct FieldInfo {
     pub text: String,
 }
 
+/// A 3D model on a footprint, as `get_item` gives it and `set_footprint_models` takes it.
+/// Everything but the file name has KiCad's default when left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FootprintModel {
+    /// The model file, as the board file names it, such as
+    /// `${KICAD10_3DMODEL_DIR}/x.3dshapes/y.step` or `kicad-embed://y.step`.
+    pub filename: String,
+    /// Whether the model is shown. Default true.
+    #[serde(default = "shown")]
+    pub show: bool,
+    /// From 0 (clear) to 1 (solid, the default).
+    #[serde(default = "solid")]
+    pub opacity: f64,
+    /// The offset in millimetres, x, y and z, whatever the frame.
+    #[serde(default)]
+    pub offset: [f64; 3],
+    /// The scale factors, x, y and z. Default 1, 1, 1.
+    #[serde(default = "unscaled")]
+    pub scale: [f64; 3],
+    /// The rotation in degrees about x, y and z, as the board file holds it: KiCad's 3D model
+    /// page shows the opposite sign.
+    #[serde(default)]
+    pub rotation: [f64; 3],
+}
+
+fn shown() -> bool {
+    true
+}
+
+fn solid() -> f64 {
+    1.0
+}
+
+fn unscaled() -> [f64; 3] {
+    [1.0; 3]
+}
+
+impl From<&lf_board::Model3D> for FootprintModel {
+    fn from(model: &lf_board::Model3D) -> Self {
+        FootprintModel {
+            filename: model.filename.clone(),
+            show: model.show,
+            opacity: model.opacity,
+            offset: model.offset,
+            scale: model.scale,
+            rotation: model.rotation,
+        }
+    }
+}
+
 /// A footprint as `get_item` describes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FootprintDetail {
@@ -291,6 +354,9 @@ pub struct FootprintDetail {
     pub summary: FootprintSummary,
     pub fields: Vec<FieldInfo>,
     pub pads: Vec<PadInfo>,
+    /// The 3D models, in order.
+    #[serde(default)]
+    pub models: Vec<FootprintModel>,
 }
 
 /// One property as `describe_properties` lists it.
@@ -319,6 +385,280 @@ pub struct PropertyInfo {
     /// For an item: whether the item shows the property now. Left out for a kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<bool>,
+    /// True for a footprint's user field, whose name `set_properties` reads as another item's
+    /// property when an item it names has that property. Left out otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic: bool,
+}
+
+/// How a padstack's copper shapes differ between layers: KiCad's `PadStackType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PadStackMode {
+    /// One shape on every copper layer, given as the `F.Cu` entry.
+    Normal,
+    /// A shape each for `F.Cu`, the inner layers (given as `In1.Cu`) and `B.Cu`.
+    FrontInnerBack,
+    /// Any copper layer can have its own shape; a layer without an entry takes `F.Cu`'s.
+    Custom,
+}
+
+/// A pad's shape on one copper layer: KiCad's `PadStackShape`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PadStackShape {
+    Circle,
+    Rectangle,
+    Oval,
+    Trapezoid,
+    Roundrect,
+    ChamferedRect,
+    Custom,
+}
+
+/// The corners a `chamfered_rect` has cut off, as the pad lies before it turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChamferedCorners {
+    #[serde(default)]
+    pub top_left: bool,
+    #[serde(default)]
+    pub top_right: bool,
+    #[serde(default)]
+    pub bottom_left: bool,
+    #[serde(default)]
+    pub bottom_right: bool,
+}
+
+/// A size or offset of a pad's shape, in millimetres along the pad's own axes. The request's
+/// frame doesn't turn it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PadVectorMm {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_padstack`, a
+/// value left out stays as the layer had it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PadStackLayer {
+    /// The copper layer, such as `F.Cu`.
+    pub layer: String,
+    pub shape: PadStackShape,
+    /// The shape's size, or the anchor's for a `custom` shape, in millimetres.
+    pub size_mm: PadVectorMm,
+    /// The corner radius as a fraction of the shorter side, 0 to 0.5, for `roundrect` and
+    /// `chamfered_rect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_rounding_ratio: Option<f64>,
+    /// The chamfer as a fraction of the shorter side, 0 to 0.5, for `chamfered_rect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chamfer_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chamfered_corners: Option<ChamferedCorners>,
+    /// The shape's centre from the pad's position (its hole), in the pad's own axes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_mm: Option<PadVectorMm>,
+    /// A `trapezoid`'s difference between its sides, on one axis: the other is 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trapezoid_delta_mm: Option<PadVectorMm>,
+    /// The anchor of a `custom` shape: `circle` or `rectangle`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_anchor_shape: Option<PadStackShape>,
+}
+
+/// Which annular rings a via keeps on layers it isn't connected on: KiCad's
+/// `UNCONNECTED_LAYER_MODE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnconnectedLayers {
+    KeepAll,
+    RemoveExceptStartAndEnd,
+    RemoveAll,
+    StartEndOnly,
+}
+
+/// A pad's or a via's padstack, as `get_item` gives it and `set_padstack` takes it: KiCad's
+/// `PadStack`, without the hole and the settings the item's properties hold.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PadStack {
+    pub mode: PadStackMode,
+    /// The board layers the pad is on. `*.Cu` stands for every copper layer. Empty for a via.
+    pub layers: Vec<String>,
+    pub copper_layers: Vec<PadStackLayer>,
+    /// A via's annular rings; a pad's are its `Copper Layers` property. Left out, the via
+    /// keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unconnected_layers: Option<UnconnectedLayers>,
+}
+
+/// A zone's settings, as `get_item` gives them and `set_zone_settings` takes them: what
+/// KiCad's three zone dialogs edit. `get_item` gives those of the zone's kind: every zone's
+/// `layers` to `hatch_pitch_mm`, a filled zone's `corner_smoothing` to
+/// `hatch_smoothing_amount`, a copper zone's `net` to `hatch_offsets`, and a rule area's
+/// `keep_out` and `placement`. In a command, a setting left out stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneSettings {
+    /// The layers the zone is on: copper for a copper zone, others for a non-copper zone,
+    /// any for a rule area.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Vec<String>>,
+    /// The zone's name, taken as given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Whether the zone is locked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+    /// How the outline is drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_display: Option<ZoneOutlineDisplay>,
+    /// The spacing of the outline's hatch marks, 0.1 to 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_pitch_mm: Option<f64>,
+    /// How the outline's corners are smoothed in the fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_smoothing: Option<ZoneCornerSmoothing>,
+    /// The chamfer's distance or the fillet's radius.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_radius_mm: Option<f64>,
+    /// The narrowest copper or shape the fill keeps; at least 0.025 on a copper zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_width_mm: Option<f64>,
+    /// Solid, or a hatch pattern.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_mode: Option<ZoneFill>,
+    /// The hatch's angle, which a `frame` doesn't turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_orientation_deg: Option<f64>,
+    /// The width of a hatch pattern's lines; at least `min_width_mm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_width_mm: Option<f64>,
+    /// The gap between a hatch pattern's lines; at least `min_width_mm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_gap_mm: Option<f64>,
+    /// The hatch corners' smoothing effort, 0 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_smoothing_level: Option<i32>,
+    /// How far the hatch corners are smoothed, 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_smoothing_amount: Option<f64>,
+    /// Empty for no net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    /// The fill's clearance from other copper, 0 to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance_mm: Option<f64>,
+    /// How the fill connects to the pads of its net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_connection: Option<ZonePadConnection>,
+    /// The gap a thermal relief leaves around a pad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal_gap_mm: Option<f64>,
+    /// The width of a thermal relief's spokes; at least `min_width_mm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoke_width_mm: Option<f64>,
+    /// Which unconnected islands of the fill are removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub island_removal: Option<ZoneIslandRemoval>,
+    /// The area under which `below_area_limit` removes an island.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_island_area_mm2: Option<f64>,
+    /// The hatch's offset on each layer that has one. Given, it replaces them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_offsets: Option<Vec<ZoneHatchOffset>>,
+    /// What a rule area keeps out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_out: Option<ZoneKeepOut>,
+    /// What a rule area places in itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<ZonePlacement>,
+}
+
+/// How a zone's outline is drawn. KiCad's dialogs offer all but `invisible`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneOutlineDisplay {
+    Line,
+    Hatched,
+    FullyHatched,
+    Invisible,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneCornerSmoothing {
+    None,
+    Chamfer,
+    Fillet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneFill {
+    Solid,
+    Hatch,
+}
+
+/// How a copper zone connects to the pads of its net.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZonePadConnection {
+    Solid,
+    ThermalReliefs,
+    /// Thermal reliefs for plated through-hole pads, solid for the rest.
+    ThermalReliefsPth,
+    None,
+}
+
+/// Which unconnected islands of a copper zone's fill are removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneIslandRemoval {
+    Always,
+    Never,
+    /// Those smaller than `min_island_area_mm2`.
+    BelowAreaLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneHatchOffset {
+    pub layer: String,
+    pub x_mm: f64,
+    pub y_mm: f64,
+}
+
+/// What a rule area keeps out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneKeepOut {
+    pub tracks: bool,
+    pub vias: bool,
+    pub pads: bool,
+    pub zone_fills: bool,
+    pub footprints: bool,
+}
+
+/// What a rule area places in itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZonePlacement {
+    pub enabled: bool,
+    pub source_type: ZonePlacementSource,
+    /// The sheet's, component class's, group's or design block's name.
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZonePlacementSource {
+    SheetName,
+    ComponentClass,
+    Group,
+    DesignBlock,
 }
 
 /// The result of `describe_properties`.
@@ -352,6 +692,13 @@ pub struct ItemDetail {
     pub footprint: Option<FootprintDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad: Option<PadInfo>,
+    /// A pad's layers and copper shapes, or a via's diameters, as `set_padstack` takes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padstack: Option<PadStack>,
+    /// A zone's settings, as `set_zone_settings` takes them. Left out for a copper thieving
+    /// zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_settings: Option<Box<ZoneSettings>>,
     /// The item's exact shape, in the frame. Lengths are in millimetres, angles in degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Geometry>,
@@ -376,7 +723,8 @@ pub struct ItemDetail {
     pub copper_layers: Option<Vec<String>>,
     /// For a zone, true when a property the fill depends on, or a pad, track, via, shape or
     /// zone on one of its layers near it, changed after the fill was made: the fill shown is
-    /// the old one until the zone is filled again. Never saved to the file.
+    /// the old one until the zone is filled again. False for a rule area, which has no fill.
+    /// Never saved to the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_stale: Option<bool>,
     /// The frame the coordinates are in, when the command was given one.
@@ -860,6 +1208,10 @@ pub struct ChangeSet {
     /// its undo make. Left out when the change made none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<SetupChanged>,
+    /// The UUIDs of every zone whose fill is out of date after the change, as `get_item`'s
+    /// `fill_stale` says: the full list each time, empty when none are.
+    #[serde(default)]
+    pub stale_fills: Vec<String>,
 }
 
 /// What a change set says of a change to Board Setup: each part it changed, as it is now.
@@ -870,6 +1222,10 @@ pub struct SetupChanged {
     /// design settings and properties. Left out when the board's setup didn't change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
+    /// The board's `embedded_fonts` and its own embedded files, with their data, in replica
+    /// text: a `kicad_pcb` with no items. Left out when neither changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded: Option<String>,
     /// The project's whole settings tree, as the `.kicad_pro` holds it, or KiCad's default
     /// project for a board with no project file. Left out when the project didn't change.
     #[serde(default, skip_serializing_if = "Option::is_none")]

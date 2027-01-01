@@ -6,7 +6,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FoundItems, Geometry, ItemDetail } from './api';
 import {
   choiceNote,
-  connectionNote,
+  selectionNote,
   footprintOf,
   hitTitle,
   itemTitle,
@@ -14,6 +14,9 @@ import {
   propertyRows,
   trackLength,
   type PropertyRow,
+  applySelection,
+  isCrossing,
+  selectMode,
 } from './selection';
 import { handleKey } from './keys';
 import { BoardStore, type ViewerLike } from './stores';
@@ -68,7 +71,7 @@ describe('the selection on a live board', () => {
   });
 
   it('selection_follows_change_set', () => {
-    store.select(pad);
+    store.select([pad]);
     const before = get(store.detail)!;
     expect(before.kind).toBe('pad');
     const x0 = Number(value(propertyRows(before), 'Position X')?.replace(' mm', ''));
@@ -81,24 +84,24 @@ describe('the selection on a live board', () => {
       items: [{ id: u1, deleted: false, sexpr: shifted(footprintBlock(text, u1), 10) }],
     });
 
-    expect(get(store.selection)).toBe(pad);
+    expect(get(store.selection)).toEqual([pad]);
     const after = get(store.detail)!;
     expect(after.id).toBe(pad);
     expect(value(propertyRows(after), 'Position X')).toBe(`${(x0 + 10).toFixed(4).replace(/\.?0+$/, '')} mm`);
   });
 
   it('selection_clears_on_removal', () => {
-    store.select(pad);
+    store.select([pad]);
     expect(get(store.detail)).not.toBeNull();
     // A resync whose board no longer has U1, nor so its pad.
     const without = text.replace(footprintBlock(text, u1), '');
     store.handleFrame({ type: 'snapshot', board: 'b', revision: 3, text: without, text_variables: {} });
-    expect(get(store.selection)).toBeNull();
+    expect(get(store.selection)).toEqual([]);
     expect(get(store.detail)).toBeNull();
   });
 
   it('describes any item in the frame the store holds, the page frame by default', () => {
-    store.select(pad);
+    store.select([pad]);
     const page = Number(value(propertyRows(get(store.detail)!), 'Position X')?.replace(' mm', ''));
     store.frame.set({ origin: [100, 0] });
     const moved = Number(value(propertyRows(get(store.detail)!), 'Position X')?.replace(' mm', ''));
@@ -119,57 +122,54 @@ describe('the selection on a live board', () => {
     return viewer.find(JSON.stringify({ kinds: ['track'], nets: [net] }), '') as FoundItems;
   }
 
-  it('escape clears the connection with the selection', () => {
+  it('escape clears the connection, which is the selection', () => {
     // A track of U1's pad's net, and a press: the connection grows along the copper.
     const tracks = busiestTracks();
-    store.select(tracks.items[0].id);
+    store.select([tracks.items[0].id]);
     let presses = 0;
-    while (get(store.connection).length === 0 && presses < 3) {
+    while (get(store.selection).length === 1 && presses < 3) {
       store.expandConnection();
       presses++;
     }
-    const connection = get(store.connection);
-    expect(connection.length).toBeGreaterThan(0);
-    expect(connection).not.toContain(tracks.items[0].id);
-    const summary = get(store.connectionSummary)!;
-    expect(summary.count).toBe(connection.length + 1);
+    const connection = get(store.selection);
+    expect(connection.length).toBeGreaterThan(1);
+    expect(connection[0]).toBe(tracks.items[0].id);
+    const summary = get(store.selectionSummary)!;
+    expect(summary.count).toBe(connection.length);
     // The length the press gives is the sum of the Segment Lengths the properties show.
-    const lengths = [tracks.items[0].id, ...connection].map((id) => trackLength(viewer.describe(id, '').geometry) ?? 0);
+    const lengths = connection.map((id) => trackLength(viewer.describe(id, '').geometry) ?? 0);
     expect(summary.length).toBeGreaterThan(0);
     expect(summary.length).toBeCloseTo(lengths.reduce((a, b) => a + b, 0), 9);
     handleKey(
       { key: 'Escape', ctrlKey: false, metaKey: false, shiftKey: false, target: null, preventDefault() {} },
       store,
     );
-    expect(get(store.selection)).toBeNull();
-    expect(get(store.connection)).toEqual([]);
-    expect(get(store.connectionSummary)).toBeNull();
+    expect(get(store.selection)).toEqual([]);
+    expect(get(store.selectionSummary)).toBeNull();
   });
 
-  it('the connection follows the board, and goes with its anchor', () => {
+  it('the connection follows the board, less the items it loses', () => {
     const tracks = busiestTracks();
-    store.select(tracks.items[0].id);
+    store.select([tracks.items[0].id]);
     for (let i = 0; i < 3; i++) store.expandConnection();
-    const all = get(store.connection);
-    expect(all.length).toBeGreaterThan(1);
-    // A resync whose board lacks one of the connection's tracks drops it alone.
+    const all = get(store.selection);
+    expect(all.length).toBeGreaterThan(2);
+    // A resync whose board lacks one of the connection's tracks drops it alone, the first too.
     const segmentOf = (id: string) =>
       [...text.matchAll(/^\t\(segment[\s\S]*?^\t\)$/gm)].map((m) => m[0]).find((b) => b.includes(`(uuid "${id}")`));
-    const gone = all.find((id) => segmentOf(id))!;
-    const without = text.replace(segmentOf(gone)!, '');
+    const gone = all.slice(1).find((id) => segmentOf(id))!;
+    let without = text.replace(segmentOf(gone)!, '');
     store.handleFrame({ type: 'snapshot', board: 'b', revision: 3, text: without, text_variables: {} });
-    expect(get(store.connection)).toEqual(all.filter((id) => id !== gone));
-    // Without the anchor, nothing is left.
-    const anchor = segmentOf(get(store.selection)!)!;
-    store.handleFrame({ type: 'snapshot', board: 'b', revision: 4, text: without.replace(anchor, ''), text_variables: {} });
-    expect(get(store.selection)).toBeNull();
-    expect(get(store.connection)).toEqual([]);
+    expect(get(store.selection)).toEqual(all.filter((id) => id !== gone));
+    without = without.replace(segmentOf(all[0])!, '');
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 4, text: without, text_variables: {} });
+    expect(get(store.selection)).toEqual(all.filter((id) => id !== gone && id !== all[0]));
   });
 
   it('names the selected item', () => {
-    store.select(pad);
+    store.select([pad]);
     expect(itemTitle(get(store.detail)!, get(store.footprints))).toBe('Pad U1.1');
-    store.select(u1);
+    store.select([u1]);
     expect(itemTitle(get(store.detail)!, get(store.footprints))).toBe('Footprint U1');
   });
 });
@@ -188,8 +188,8 @@ describe('properties', () => {
   };
 
   it('says how many items are selected, and their length when they have one', () => {
-    expect(connectionNote({ count: 3, length: 12.345 })).toBe('3 items selected, length 12.35 mm');
-    expect(connectionNote({ count: 2, length: 0 })).toBe('2 items selected');
+    expect(selectionNote({ count: 3, length: 12.345 })).toBe('3 items selected, length 12.35 mm');
+    expect(selectionNote({ count: 2, length: 0 })).toBe('2 items selected');
   });
 
   it('shows each property with its unit, and a track’s length after its width', () => {
@@ -304,5 +304,34 @@ describe('the pick list', () => {
     expect(menuKey('9', 0, 3)).toBeNull();
     expect(menuKey('Escape', 1, 3)).toEqual({ kind: 'close' });
     expect(menuKey('x', 1, 3)).toBeNull();
+  });
+});
+
+describe('the selection\'s modifiers and boxes', () => {
+  const e = (shiftKey = false, ctrlKey = false, metaKey = false) => ({ shiftKey, ctrlKey, metaKey });
+
+  it('modifiers_follow_kicad', () => {
+    expect(selectMode(e(), false)).toBe('replace');
+    expect(selectMode(e(true), false)).toBe('add');
+    expect(selectMode(e(true, true), false)).toBe('remove');
+    expect(selectMode(e(false, true), false)).toBe('toggle');
+    // On a Mac, Cmd stands for Ctrl.
+    expect(selectMode(e(false, false, true), true)).toBe('toggle');
+    expect(selectMode(e(true, false, true), true)).toBe('remove');
+    expect(selectMode(e(false, true), true)).toBe('replace');
+    expect(selectMode(e(false, false, true), false)).toBe('replace');
+  });
+
+  it('applies a mode to the selection, keeping the order items were selected in', () => {
+    expect(applySelection(['a', 'b'], ['c', 'c'], 'replace')).toEqual(['c']);
+    expect(applySelection(['b', 'a'], ['a', 'c'], 'add')).toEqual(['b', 'a', 'c']);
+    expect(applySelection(['a', 'b', 'c'], ['b', 'd'], 'remove')).toEqual(['a', 'c']);
+    expect(applySelection(['a', 'b'], ['a', 'c'], 'toggle')).toEqual(['b', 'c']);
+  });
+
+  it('a_left_to_right_box_takes_enclosed_items_and_right_to_left_takes_crossed_ones', () => {
+    expect(isCrossing({ x: 10, y: 10 }, { x: 20, y: 0 })).toBe(false);
+    expect(isCrossing({ x: 20, y: 0 }, { x: 10, y: 10 })).toBe(true);
+    expect(isCrossing({ x: 10, y: 0 }, { x: 10, y: 10 })).toBe(false);
   });
 });

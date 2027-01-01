@@ -240,7 +240,7 @@ test('choosing a connection moves the view to it', async ({ page, served }) => {
     (window as any).__leadframe.store.selection.subscribe((v: unknown) => (id = v))();
     return id;
   });
-  expect(selected).toBe(null);
+  expect(selected).toEqual([]);
   await expect(page.getByRole('region', { name: 'Properties' })).not.toContainText('R1');
 });
 
@@ -308,13 +308,21 @@ test('every control works from the keyboard', async ({ page, served, agent }) =>
 // Select Connection, on a board with net D alone: pad J1, then a track to a T junction at
 // (110, 100). From there one track goes down to pad J2 at (110, 110) and on; two short tracks go
 // on to a via at (120, 100), past which B.Cu goes to pad J3 at (130, 100) and on.
+function selection(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    let ids: string[] = [];
+    (window as any).__leadframe.store.selection.subscribe((v: string[]) => (ids = v))();
+    return ids;
+  });
+}
+
 test.describe('select connection', () => {
   test.use({ fixture: 'connection' });
 
   test('U three times selects the whole connection', async ({ page, served }) => {
     await openApp(page, served, 'connection.kicad_pcb');
     const props = page.getByRole('region', { name: 'Properties' });
-    const note = props.locator('[data-connection]');
+    const note = props.locator('[data-selection]');
     // The track past J2, which only the last press reaches.
     const end = { x: 110, y: 113.5 };
     const before = await around(page, end);
@@ -323,6 +331,7 @@ test.describe('select connection', () => {
     const first = await at(page, 112.5, 100);
     await page.mouse.click(first.x, first.y);
     await expect(props).toContainText('Track D');
+    const clicked = await selection(page);
     await expect(note).toHaveCount(0);
 
     // To the junction one way and the via the other.
@@ -339,8 +348,8 @@ test.describe('select connection', () => {
     // Nothing is left to add.
     await page.keyboard.press('u');
     await expect(note).toHaveText('8 items selected, length 55.00 mm');
-    // The selection is still the track clicked.
-    await expect(props).toContainText('Track D');
+    // The track clicked is still the one selected first.
+    expect((await selection(page))[0]).toBe(clicked[0]);
 
     // Esc clears the selection and the connection with it.
     await page.keyboard.press('Escape');

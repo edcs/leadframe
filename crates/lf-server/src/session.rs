@@ -545,6 +545,7 @@ impl Session {
                 .project_settings()
                 .map_or(&no_net_settings, |p| &p.net_settings),
             project_classes: self.doc.board.project_net_settings().is_some(),
+            stale_fills: self.doc.stale_fills(),
             nets: self
                 .doc
                 .board
@@ -599,6 +600,8 @@ struct SnapshotFrame<'a> {
     project_classes: bool,
     /// The board's net names, in its order.
     nets: Vec<&'a str>,
+    /// The zones whose fills are out of date, as a change set lists them.
+    stale_fills: Vec<String>,
 }
 
 #[cfg(test)]

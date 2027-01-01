@@ -87,6 +87,13 @@
             "null"
           ]
         },
+        "embedded": {
+          "description": "The board's `embedded_fonts` and its own embedded files, with their data, in replica text: a `kicad_pcb` with no items. Left out when neither changed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "net_settings": {
           "description": "The net classes and assignments the board reads now, as a snapshot gives them, in the `.kicad_pro`'s `net_settings` form; empty for a board with no project file whose project is as it was read. Left out when the project didn't change."
         },
@@ -175,6 +182,14 @@
         }
       ],
       "description": "The change to the board's setup and the project's settings, as `set_board_setup` and its undo make. Left out when the change made none."
+    },
+    "stale_fills": {
+      "default": [],
+      "description": "The UUIDs of every zone whose fill is out of date after the change, as `get_item`'s `fill_stale` says: the full list each time, empty when none are.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

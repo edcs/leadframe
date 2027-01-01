@@ -9,7 +9,10 @@
 //! the footprints). Lengths are millimetres and angles degrees; pixels are canvas pixels
 //! from the top-left corner.
 
+pub mod drag_origin;
+pub mod ghost;
 pub mod inspect;
+pub mod preview;
 pub mod replica;
 
 use lf_render::Renderer;
@@ -104,6 +107,14 @@ impl Viewer {
             .map_err(js_error)
     }
 
+    /// Takes a snapshot's `stale_fills` (a JSON array of zone UUIDs), which `describe`'s
+    /// `fill_stale` reads. Each snapshot and change set replaces the list.
+    pub fn set_stale_fills(&mut self, ids_json: &str) -> Result<(), JsValue> {
+        self.replica
+            .set_stale_fills(ids_json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
     /// Sets the project's text variables (a JSON object of strings) without a new snapshot.
     pub fn set_text_variables(&mut self, json: &str) -> Result<(), JsValue> {
         self.replica.set_text_variables(json).map_err(js_error)
@@ -135,7 +146,7 @@ impl Viewer {
             .map_err(js_error)
     }
 
-    /// `[{name, color: "#rrggbb", visible}]`: the board's layers, copper first.
+    /// `[{name, canonical, color: "#rrggbb", visible}]`: the board's layers, copper first.
     pub fn layers(&self) -> Result<JsValue, JsValue> {
         to_js(&self.replica.layers())
     }
@@ -218,6 +229,101 @@ impl Viewer {
             .map_err(js_error)
     }
 
+    /// Draws the items turned and flipped by `turns_json`, then moved by the offset (mm), as a
+    /// move shows them after R or F. `turns_json` is the turns and flips in order, such as
+    /// `[{"rotate": {"degrees": 90, "about": [10, 20]}}, {"flip": {"about": [10, 20]}}]`: a
+    /// turn in degrees counter-clockwise, a flip left to right, each about a point in mm.
+    /// Throws as `preview_items` does.
+    pub fn preview_turned(
+        &mut self,
+        ids_json: &str,
+        turns_json: &str,
+        dx_mm: f64,
+        dy_mm: f64,
+    ) -> Result<(), JsValue> {
+        self.replica
+            .preview_turned(ids_json, turns_json, dx_mm, dy_mm)
+            .map_err(js_error)
+    }
+
+    /// `[x, y]` in mm: the point F flips the items about during a move that has made
+    /// `turns_json` so far and picked them up at `(grab_x_mm, grab_y_mm)`, before the move's
+    /// offset, as KiCad's Flip chooses it.
+    pub fn flip_pivot(
+        &self,
+        ids_json: &str,
+        turns_json: &str,
+        grab_x_mm: f64,
+        grab_y_mm: f64,
+    ) -> Result<Vec<f64>, JsValue> {
+        self.replica
+            .flip_pivot(ids_json, turns_json, (grab_x_mm, grab_y_mm))
+            .map(|p| p.to_vec())
+            .map_err(js_error)
+    }
+
+    /// `[x, y]` in mm: the anchor of the items (a JSON array of IDs) that a move of them picks
+    /// up, KiCad's `BestDragOrigin` for the pointer at a canvas pixel; the point under the pixel
+    /// when they have no anchor.
+    pub fn drag_origin(&self, ids_json: &str, px_x: f64, px_y: f64) -> Result<Vec<f64>, JsValue> {
+        drag_origin::drag_origin(&self.replica, ids_json, px_x, px_y)
+            .map(|p| p.to_vec())
+            .map_err(js_error)
+    }
+
+    /// Whether a move of the items (a JSON array of IDs) is refused because one is locked, is in
+    /// a locked group or holds a locked item, as KiCad's move leaves a locked selection alone.
+    pub fn holds_locked(&self, ids_json: &str) -> Result<bool, JsValue> {
+        drag_origin::holds_locked(&self.replica, ids_json).map_err(js_error)
+    }
+
+    /// The IDs a group or generator holds itself; none for any other item.
+    pub fn group_members(&self, id: &str) -> Result<Vec<String>, JsValue> {
+        inspect::group_members(&self.replica, id).map_err(js_error)
+    }
+
+    /// Reads clipboard or footprint text into a scratch board outside the replica, and draws
+    /// its items over the board with their origin at `(0, 0)`: the ghost a paste follows the
+    /// pointer with. Gives the ghost's box, `[x_min, y_min, x_max, y_max]` in mm. Throws,
+    /// drawing nothing, for text it can't read.
+    pub fn show_ghost(&mut self, text: &str) -> Result<JsValue, JsValue> {
+        let bounds = self.replica.show_ghost(text).map_err(js_error)?;
+        to_js(&bounds)
+    }
+
+    /// Puts the ghost's origin at `(x, y)` mm, its items turned `angle` degrees
+    /// counter-clockwise about it and then, with `flip_left_right`, flipped left to right.
+    pub fn move_ghost(
+        &mut self,
+        x: f64,
+        y: f64,
+        angle: f64,
+        flip_left_right: bool,
+    ) -> Result<(), JsValue> {
+        self.replica
+            .move_ghost(x, y, angle, flip_left_right)
+            .map_err(js_error)
+    }
+
+    /// As `show_ghost`, for a library footprint's file text: drawn as `place_footprint` would
+    /// put it, on the front at angle 0 with its anchor at `(0, 0)`.
+    pub fn show_footprint_ghost(&mut self, sexpr: &str) -> Result<JsValue, JsValue> {
+        let bounds = self.replica.show_footprint_ghost(sexpr).map_err(js_error)?;
+        to_js(&bounds)
+    }
+
+    /// `[x, y]` in mm: the middle of the ghost as it is placed, which KiCad's Flip turns
+    /// several items about; empty when it flips about the point they are held by.
+    pub fn ghost_flip_pivot(&self) -> Result<Vec<f64>, JsValue> {
+        let pivot = self.replica.ghost_flip_pivot().map_err(js_error)?;
+        Ok(pivot.map_or_else(Vec::new, |p| p.to_vec()))
+    }
+
+    /// Removes the ghost.
+    pub fn end_ghost(&mut self) {
+        self.replica.end_ghost();
+    }
+
     /// Ends the preview: the board is drawn as it is.
     pub fn end_preview(&mut self) {
         self.replica.end_preview();
@@ -249,13 +355,57 @@ impl Viewer {
             .and_then(|v| to_js(&v))
     }
 
+    /// `selection_candidates` for what M takes with nothing selected, as KiCad's Move picks
+    /// what is under the pointer: pads stand for their footprints and locked items are left
+    /// out before the narrowing.
+    pub fn move_candidates(&self, px_x: f64, px_y: f64) -> Result<JsValue, JsValue> {
+        inspect::move_candidates(&self.replica, px_x, px_y)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// The ids of the items a box selection takes, as a JSON array, the box between two
+    /// corners in page mm: KiCad's window selection, or with `crossing` its crossing one.
+    /// Items on hidden layers are left; a group stands for its members and a footprint for
+    /// its pads and texts. Throws for a corner that isn't finite.
+    pub fn items_in_box(
+        &self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        crossing: bool,
+    ) -> Result<JsValue, JsValue> {
+        inspect::items_in_box(&self.replica, x1, y1, x2, y2, crossing)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
     /// What the server's `get_item` carries for an item (a UUID, or a footprint's reference):
-    /// `{id, kind, owner, net, net_classes, properties, geometry, approximate}`, with
+    /// `{id, kind, owner, net, net_classes, properties, geometry, approximate}`, a footprint's
+    /// `models`, with
     /// coordinates in the frame (`""` for the page frame, else the interface's frame JSON
     /// `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`). Throws for an unknown
     /// item or an invalid frame.
     pub fn describe(&self, id: &str, frame_json: &str) -> Result<JsValue, JsValue> {
         inspect::describe(&self.replica, id, frame_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// The `PropertyList` the server's `describe_properties` gives for an item: each
+    /// property's type, choices, and whether it shows and can be written. Throws for an unknown
+    /// item or an invalid frame.
+    pub fn describe_properties(&self, id: &str, frame_json: &str) -> Result<JsValue, JsValue> {
+        inspect::describe_properties(&self.replica, id, frame_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// A pad's copper shapes as a `PadStack` (JSON) would give them: `{position, layers:
+    /// [{layer, polygons}]}` in mm on the page. Throws for a padstack that can't be read.
+    pub fn preview_pad(&self, id: &str, stack_json: &str) -> Result<JsValue, JsValue> {
+        inspect::preview_pad(&self.replica, id, stack_json)
             .map_err(js_error)
             .and_then(|v| to_js(&v))
     }
@@ -284,6 +434,16 @@ impl Viewer {
         inspect::nets_matching(&self.replica, contains)
             .map_err(js_error)
             .and_then(|v| to_js(&v))
+    }
+
+    /// The names of the nets a net class pattern matches, sorted, as a JSON array.
+    pub fn nets_matching_pattern(&self, pattern: &str) -> Result<JsValue, JsValue> {
+        to_js(&inspect::nets_matching_pattern(&self.replica, pattern))
+    }
+
+    /// `{fields, sheets}`: the names of the footprints' fields and of their sheets, each sorted.
+    pub fn component_class_choices(&self) -> Result<JsValue, JsValue> {
+        to_js(&inspect::component_class_choices(&self.replica))
     }
 
     /// The server's `list_unconnected` entries, all of them, in page millimetres: `[{net, from,
@@ -351,6 +511,30 @@ impl Viewer {
     /// for an item the board doesn't have.
     pub fn expand_connection(&self, ids_json: &str) -> Result<JsValue, JsValue> {
         inspect::expand_connection(&self.replica, ids_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// What giving the tracks and vias of a JSON array of UUIDs the net `net` would touch:
+    /// `{connected, shorting, pads}`, the tracks and vias joined to them, the other nets their
+    /// copper touches, and the pads of their old nets that it touches. Throws for an item the
+    /// board doesn't have.
+    pub fn net_change(&self, ids_json: &str, net: &str) -> Result<JsValue, JsValue> {
+        inspect::net_change(&self.replica, ids_json, net)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// Board Setup's Physical Stackup fields as they are once the board's layers go from
+    /// `old_json` to `new_json` (JSON arrays of layer names), spreading the thickness of the
+    /// dialog's `rows_json` again. Throws for JSON that can't be read.
+    pub fn stackup_for_layers(
+        &self,
+        old_json: &str,
+        new_json: &str,
+        rows_json: &str,
+    ) -> Result<JsValue, JsValue> {
+        inspect::stackup_for_layers(&self.replica, old_json, new_json, rows_json)
             .map_err(js_error)
             .and_then(|v| to_js(&v))
     }
@@ -478,6 +662,46 @@ impl Viewer {
     /// renderer, and building and uploading them. For measuring.
     pub fn ratsnest_ms(&self) -> f64 {
         self.lines_ms
+    }
+}
+
+/// A library footprint drawn on a canvas of its own, for the footprint chooser.
+#[wasm_bindgen]
+pub struct FootprintPreview {
+    renderer: Renderer,
+    /// The canvas's size in pixels.
+    size: (u32, u32),
+}
+
+#[wasm_bindgen]
+impl FootprintPreview {
+    /// A preview that draws on `canvas`, as large as the canvas is now, with WebGL2.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = "new")]
+    pub async fn create(canvas: web_sys::HtmlCanvasElement) -> Result<FootprintPreview, JsValue> {
+        let size = (canvas.width().max(1), canvas.height().max(1));
+        let renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas), size, false)
+            .await
+            .map_err(|e| JsValue::from_str(&format!("can't start the renderer: {e}")))?;
+        Ok(FootprintPreview { renderer, size })
+    }
+
+    /// Draws the footprint of a `.kicad_mod` file's text, fitted to the canvas. Throws for
+    /// text that can't be read, leaving the canvas as it was.
+    pub fn show(&mut self, sexpr: &str) -> Result<(), JsValue> {
+        let picture = preview::Picture::of(sexpr, self.size).map_err(js_error)?;
+        self.draw(&picture)
+    }
+
+    /// Draws the background alone.
+    pub fn clear(&mut self) -> Result<(), JsValue> {
+        self.draw(&preview::Picture::empty(self.size))
+    }
+
+    fn draw(&mut self, picture: &preview::Picture) -> Result<(), JsValue> {
+        picture
+            .draw(&mut self.renderer)
+            .map_err(|e| JsValue::from_str(&format!("can't draw: {e}")))
     }
 }
 

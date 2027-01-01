@@ -575,6 +575,8 @@ impl Pair {
         self.replica
             .load_snapshot(&text, doc.revision(), "{}", "{}", &nets)
             .unwrap();
+        let stale = json!(doc.stale_fills()).to_string();
+        self.replica.set_stale_fills(&stale).unwrap();
     }
 
     /// Runs a command on the server and gives its change set, as the browser gets it.
@@ -2266,6 +2268,22 @@ fn two_clients_agree_after_adds_changes_and_deletes() {
     };
     assert!(hidden(&pair.doc().board));
     assert!(hidden(pair.replica.board()) && hidden(other.board()));
+    let field = ItemId::parse(&mpn).unwrap();
+    for (who, command, there) in [
+        (
+            "a",
+            json!({"command": "delete_items", "ids": [mpn], "remove_fields": true}),
+            false,
+        ),
+        ("b", json!({"command": "undo"}), true),
+        ("a", json!({"command": "redo"}), false),
+    ] {
+        step(&mut pair, &mut other, who, command);
+        check(&pair, &other, "after a field is removed, undone or redone");
+        for board in [&pair.doc().board, pair.replica.board(), other.board()] {
+            assert_eq!(board.item(&field).is_some(), there);
+        }
+    }
     step(
         &mut pair,
         &mut other,
@@ -2336,6 +2354,7 @@ fn an_emptied_generator_loses_its_members_in_the_replica() {
             "db0a7ca5-93d7-47e5-aaee-bb6a2ed9bada".into(),
         ],
         include_locked: None,
+        remove_fields: None,
     })
     .expect("the delete is taken");
     assert!(pair.doc().board.item(&stack).is_none(), "the stack goes");
@@ -2351,6 +2370,7 @@ fn an_emptied_generator_loses_its_members_in_the_replica() {
     pair.edit(Command::DeleteItems {
         ids: vias.iter().map(|v| v.to_string()).collect(),
         include_locked: Some(true),
+        remove_fields: None,
     })
     .expect("the delete is taken");
     assert!(members_of(&pair.doc().board, &stitch).is_empty());
@@ -2382,6 +2402,7 @@ fn an_emptied_group_loses_its_members_in_the_replica() {
     pair.edit(Command::DeleteItems {
         ids: members.iter().map(|m| m.to_string()).collect(),
         include_locked: Some(true),
+        remove_fields: None,
     })
     .expect("the delete is taken");
     assert!(members_of(&pair.doc().board, &group).is_empty());
@@ -2509,6 +2530,35 @@ fn without_project(name: &str, pro: Option<&str>) -> Pair {
         std::fs::write(dir.join("nets.pro"), pro).unwrap();
     }
     Pair::open(dir.to_str().unwrap(), "nets.kicad_pcb")
+}
+
+/// A change to the embedded files, and its undo, reach the replica.
+#[test]
+fn the_replica_follows_the_embedded_files() {
+    let mut pair = without_project("embedded", None);
+    let doc = pair.doc();
+    let (text, nets) = snapshot_of(&doc.board);
+    let (variables, net_settings) = project_of(doc);
+    let revision = doc.revision();
+    pair.replica
+        .load_snapshot(&text, revision, &variables, &net_settings, &nets)
+        .unwrap();
+    for command in [
+        json!({"command": "set_board_setup", "page": "embedded_files",
+               "fields": {"embed_fonts": true,
+                          "files": [{"name": "a.txt", "data_base64": "YWJj"}]}}),
+        json!({"command": "undo"}),
+        json!({"command": "redo"}),
+    ] {
+        let set = pair
+            .run(serde_json::from_value(command).unwrap())
+            .expect("a change set");
+        pair.replica
+            .apply_change_set(&serde_json::to_string(&set).unwrap())
+            .unwrap();
+        assert_eq!(pair.replica.board().embedded(), pair.doc().board.embedded());
+        pair.assert_agree("after the change");
+    }
 }
 
 /// With no project file, the undo puts back what the board read when it opened (nothing),
@@ -3010,4 +3060,446 @@ fn the_replica_follows_the_stackup_finish_mask_and_drill_chart_pages() {
         apply(&mut pair, json!({"command": "redo"}));
         agree(&pair, &format!("after redo {n}"));
     }
+}
+
+/// A new user field and a new model list reach the replica through their change sets, and it
+/// describes the footprint as the server does.
+#[test]
+fn the_replica_follows_a_new_field_and_a_model_change() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let u2 = "00000000-0000-0000-0000-00005a212ad4";
+    let command = |value: Value| serde_json::from_value::<Envelope>(value).unwrap().command;
+    for step in [
+        json!({"command": "add_items", "items": [
+            {"kind": "field", "parent": "U2", "properties": {"Name": "MPN", "Text": "a"}}
+        ]}),
+        json!({"command": "set_footprint_models", "id": "U2", "models": [
+            {"filename": "a.step", "rotation": [0.0, 0.0, 90.0]}
+        ]}),
+        json!({"command": "undo"}),
+        json!({"command": "redo"}),
+    ] {
+        pair.edit(command(step.clone()))
+            .expect("the server takes it");
+        let server = |pair: &mut Pair, value: Value| {
+            pair.ws
+                .execute(Envelope::new(command(value)), agent())
+                .unwrap()
+                .0
+        };
+        let theirs = server(&mut pair, json!({"command": "get_item", "id": u2}));
+        let mine = lf_wasm::inspect::describe(&pair.replica, u2, "").unwrap();
+        assert_eq!(mine["properties"], theirs["properties"], "{step}");
+        assert_eq!(mine["models"], theirs["footprint"]["models"], "{step}");
+        let theirs = server(
+            &mut pair,
+            json!({"command": "describe_properties", "id": u2}),
+        );
+        let mine = lf_wasm::inspect::describe_properties(&pair.replica, u2, "").unwrap();
+        assert_eq!(mine, theirs, "{step}");
+    }
+    let mine = lf_wasm::inspect::describe(&pair.replica, u2, "").unwrap();
+    assert_eq!(mine["models"][0]["filename"], "a.step");
+    assert!(
+        mine["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "MPN" && p["value"] == "a")
+    );
+}
+
+/// A zone's new settings reach the replica through the change set, and the replica gives them
+/// as the server does, so a dialog can read them locally.
+#[test]
+fn the_replica_follows_a_zones_new_settings() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let command = |value: Value| serde_json::from_value::<Envelope>(value).unwrap().command;
+    let found = lf_wasm::inspect::find(&pair.replica, r#"{"kinds": ["zone"]}"#, "").unwrap();
+    let zone = found["items"][0]["id"].as_str().unwrap().to_string();
+    let step = json!({"command": "set_zone_settings", "id": zone,
+                      "settings": {"name": "pour", "min_width_mm": 0.3}});
+    pair.edit(command(step)).expect("the server takes it");
+    let mine = lf_wasm::inspect::describe(&pair.replica, &zone, "").unwrap();
+    assert_eq!(mine["zone_settings"]["name"], "pour");
+    assert_eq!(mine["zone_settings"]["min_width_mm"], 0.3);
+}
+
+/// The track and via dialog's look before a net change: the pads and copper of the old net
+/// that a track touches come with it, and nothing else is shorted by moving them all.
+#[test]
+fn a_tracks_net_change_names_what_it_touches() {
+    let pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let found = lf_wasm::inspect::find(&pair.replica, r#"{"kinds": ["track"]}"#, "").unwrap();
+    let track = found["items"][0]["id"].as_str().unwrap();
+    let ids = json!([track]).to_string();
+    let mine = lf_wasm::inspect::describe(&pair.replica, track, "").unwrap();
+    let net = mine["net"].as_str().unwrap();
+    let same = lf_wasm::inspect::net_change(&pair.replica, &ids, net).unwrap();
+    assert_eq!(same["shorting"], json!([]));
+    assert_eq!(same["pads"], json!([]));
+    let moved = lf_wasm::inspect::net_change(&pair.replica, &ids, "").unwrap();
+    assert!(
+        !moved["connected"].as_array().unwrap().is_empty(),
+        "{moved}"
+    );
+    assert!(!moved["pads"].as_array().unwrap().is_empty(), "{moved}");
+    assert!(moved["pads"][0]["reference"].as_str().unwrap().len() > 1);
+}
+
+/// A board for the net change look: a GND pad with a track on no net and a GND track on it,
+/// a VCC track and a GND track that cross mid-segment, and a free VCC via on a second GND pad.
+fn crossings() -> Replica {
+    let uuid = |n: u32| format!("(uuid \"acacacac-0000-4000-8000-{n:012}\")");
+    let pad = |n: u32, reference: &str, x: u32| {
+        format!(
+            "(footprint \"test:pad\" (layer \"F.Cu\") {} (at {x} 10) \
+             (property \"Reference\" \"{reference}\" (at 0 0) (layer \"F.SilkS\") {}) \
+             (pad \"1\" smd rect (at 0 0) (size 2 2) (layers \"F.Cu\") (net 1 \"GND\") {}))",
+            uuid(n),
+            uuid(n + 1),
+            uuid(n + 2),
+        )
+    };
+    let track = |n: u32, from: (u32, u32), to: (u32, u32), net: u32| {
+        format!(
+            "(segment (start {} {}) (end {} {}) (width 0.25) (layer \"F.Cu\") (net {net}) {})",
+            from.0,
+            from.1,
+            to.0,
+            to.1,
+            uuid(n),
+        )
+    };
+    let text = format!(
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\") (generator_version \"9.0\") \
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) \
+         (5 \"F.SilkS\" user) (25 \"Edge.Cuts\" user)) \
+         (net 0 \"\") (net 1 \"GND\") (net 2 \"VCC\") (net 3 \"SIG\") {} {} {} {} {} {} \
+         (via (at 50 10) (size 0.8) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") (free yes) \
+         (net 2) {}))",
+        pad(10, "J1", 10),
+        pad(20, "J2", 50),
+        track(1, (10, 10), (20, 10), 0),
+        track(2, (10, 10), (10, 20), 1),
+        track(3, (30, 0), (40, 10), 2),
+        track(4, (30, 10), (40, 0), 1),
+        uuid(5),
+    );
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 0, "{}", "{}", "").unwrap();
+    replica
+}
+
+/// The net change look at item `n` of [`crossings`].
+fn looked(n: u32, net: &str) -> Value {
+    let ids = json!([format!("acacacac-0000-4000-8000-{n:012}")]).to_string();
+    lf_wasm::inspect::net_change(&crossings(), &ids, net).unwrap()
+}
+
+/// As `GetConnectedItems` without `IGNORE_NETS`: nothing joins a track on no net, so the GND
+/// pad it lies on only shorts it, and no other GND copper goes with it.
+#[test]
+fn a_net_change_stays_on_the_tracks_own_net() {
+    assert_eq!(
+        looked(1, "VCC"),
+        json!({"connected": [], "shorting": ["GND"], "pads": []})
+    );
+}
+
+/// The look collides shapes, whatever the connectivity links: tracks crossing mid-segment,
+/// and a free via on a pad, which the connectivity never joins to another net.
+#[test]
+fn a_net_change_names_the_shorts_the_shapes_make() {
+    assert_eq!(looked(3, "SIG")["shorting"], json!(["GND"]));
+    assert_eq!(looked(5, "SIG")["shorting"], json!(["GND"]));
+}
+
+/// As KiCad's `FlashLayer`: a via that drops unconnected rings has its ring on an inner layer
+/// where its own net connects to it, and only its hole where nothing does.
+#[test]
+fn a_net_change_collides_a_vias_ring_where_it_is_flashed() {
+    let uuid = |n: u32| format!("(uuid \"acacacac-0000-4000-8000-{n:012}\")");
+    let track = |n: u32, from: &str, to: &str, layer: &str, net: u32| {
+        format!(
+            "(segment (start {from}) (end {to}) (width 0.25) (layer \"{layer}\") (net {net}) {})",
+            uuid(n),
+        )
+    };
+    // The via's ring is 0.8 mm out and its hole 0.2 mm, and each GND track passes 0.6 mm off.
+    let text = format!(
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\") (generator_version \"9.0\") \
+         (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal) \
+         (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user)) \
+         (net 0 \"\") (net 1 \"GND\") (net 2 \"VCC\") (net 3 \"SIG\") \
+         (via (at 10 10) (size 1.6) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") \
+         (remove_unused_layers yes) (keep_end_layers yes) (net 2) {}) {} {} {})",
+        uuid(1),
+        track(2, "10 10", "10 20", "In1.Cu", 2),
+        track(3, "8 9.4", "12 9.4", "In1.Cu", 1),
+        track(4, "8 9.4", "12 9.4", "In2.Cu", 1),
+    );
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 0, "{}", "{}", "").unwrap();
+    let shorted = |n: u32| {
+        let ids = json!([format!("acacacac-0000-4000-8000-{n:012}")]).to_string();
+        lf_wasm::inspect::net_change(&replica, &ids, "SIG").unwrap()["shorting"].clone()
+    };
+    assert_eq!(shorted(3), json!(["VCC"]));
+    assert_eq!(shorted(4), json!([]));
+}
+
+/// A new padstack reaches the replica through its change set, and the replica gives it as the
+/// server does, so a dialog can read it locally.
+#[test]
+fn the_replica_follows_a_new_padstack() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let pad = "9a28a224-d529-43c3-a5a2-2254f4c1c34e";
+    let command = |value: Value| serde_json::from_value::<Envelope>(value).unwrap().command;
+    let server = |pair: &mut Pair, value: Value| {
+        pair.ws
+            .execute(Envelope::new(command(value)), agent())
+            .unwrap()
+            .0
+    };
+    let get = json!({"command": "get_item", "id": pad});
+    let mut wanted = server(&mut pair, get.clone())["padstack"].clone();
+    wanted["mode"] = json!("custom");
+    let mut back = wanted["copper_layers"][0].clone();
+    back["layer"] = json!("B.Cu");
+    back["shape"] = json!("rectangle");
+    wanted["copper_layers"].as_array_mut().unwrap().push(back);
+    for step in [
+        json!({"command": "set_padstack", "id": pad, "padstack": wanted}),
+        json!({"command": "undo"}),
+        json!({"command": "redo"}),
+    ] {
+        pair.edit(command(step.clone()))
+            .expect("the server takes it");
+        let theirs = server(&mut pair, get.clone());
+        let mine = lf_wasm::inspect::describe(&pair.replica, pad, "").unwrap();
+        assert_eq!(mine["padstack"], theirs["padstack"], "{step}");
+    }
+    let mine = lf_wasm::inspect::describe(&pair.replica, pad, "").unwrap();
+    assert_eq!(mine["padstack"]["mode"], "custom");
+
+    // The dialog's preview draws a padstack the board doesn't have, and leaves the board.
+    let mut drawn = mine["padstack"].clone();
+    drawn["copper_layers"][1]["size_mm"] = json!({"x": 4.0, "y": 4.0});
+    let preview = lf_wasm::inspect::preview_pad(&pair.replica, pad, &drawn.to_string()).unwrap();
+    assert_eq!(preview["layers"][1]["layer"], "B.Cu");
+    let width = |layer: usize| {
+        let ring = preview["layers"][layer]["polygons"][0].as_array().unwrap();
+        let xs = ring.iter().map(|p| p["x"].as_f64().unwrap());
+        xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min)
+    };
+    assert!((width(1) - 4.0).abs() < 0.02 && (width(0) - 2.4).abs() < 0.03);
+    let after = lf_wasm::inspect::describe(&pair.replica, pad, "").unwrap();
+    assert_eq!(after["padstack"], mine["padstack"]);
+}
+
+#[test]
+fn the_replica_reports_fill_stale_as_get_item_does() {
+    // The demo's B.Cu zone.
+    const ZONE: &str = "00000000-0000-0000-0000-00005b22134f";
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let check = |pair: &mut Pair, expected: bool| {
+        let command: Command =
+            serde_json::from_value(json!({"command": "get_item", "id": ZONE})).unwrap();
+        let (theirs, _) = pair.ws.execute(Envelope::new(command), agent()).unwrap();
+        let mine = lf_wasm::inspect::describe(&pair.replica, ZONE, "").unwrap();
+        assert_eq!(theirs["fill_stale"], json!(expected));
+        assert_eq!(mine["fill_stale"], theirs["fill_stale"]);
+    };
+    let apply = |pair: &mut Pair, command: Value| {
+        let set = pair
+            .run(serde_json::from_value(command).unwrap())
+            .expect("a change set");
+        let set = serde_json::to_string(&set).unwrap();
+        assert!(pair.replica.apply_change_set(&set).unwrap());
+    };
+    check(&mut pair, false);
+    apply(
+        &mut pair,
+        json!({"command": "add_items", "items": [
+            {"sexpr": "(segment (start 100 100) (end 110 100) (width 0.25) (layer \"B.Cu\") (net \"\"))"}
+        ]}),
+    );
+    check(&mut pair, true);
+    apply(&mut pair, json!({"command": "undo"}));
+    check(&mut pair, true);
+    // A new snapshot's text holds no flag: the replica takes the list again.
+    pair.snapshot();
+    check(&mut pair, true);
+}
+
+/// A renderer drawing offscreen, or `None` (having said why) when there is no GPU adapter,
+/// unless `LEADFRAME_REQUIRE_RENDER` is set (as on CI), when it fails.
+fn offscreen(what: &str) -> Option<lf_render::Renderer> {
+    match pollster::block_on(lf_render::Renderer::new_offscreen((200, 150))) {
+        Ok(renderer) => Some(renderer),
+        Err(why) => {
+            let required =
+                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+            println!("skipping {what}: {why}");
+            None
+        }
+    }
+}
+
+/// Draws the replica's board with `renderer` and gives the bytes of meshes it wrote to the GPU.
+fn drawn_bytes(renderer: &mut lf_render::Renderer, replica: &Replica) -> u64 {
+    let before = renderer.uploaded_bytes();
+    renderer
+        .draw(
+            replica.scene(),
+            replica.camera(),
+            replica.mask(),
+            replica.view(),
+            replica.emphasis(),
+        )
+        .unwrap();
+    renderer.uploaded_bytes() - before
+}
+
+/// Copies `footprints` small footprints (resistors, capacitors and inductors) and `copper`
+/// tracks and vias, each the nearest the middle of the footprints' positions, and pastes them
+/// off to the side, as the browser's paste timings do. Gives the change set's items, the bytes
+/// of meshes the frame before the paste wrote and the bytes the frame after it wrote.
+fn paste_and_draw(
+    dir: &str,
+    file: &str,
+    footprints: usize,
+    copper: usize,
+) -> Option<(usize, u64, u64)> {
+    let mut pair = Pair::open(dir, file);
+    // Pad numbers and net names are laid out for the view and go to the GPU whole: they are
+    // left out.
+    for names in [
+        "Pad numbers",
+        "Pad net names",
+        "Via net names",
+        "Track net names",
+    ] {
+        pair.replica.set_layer_visible(names, false).unwrap();
+    }
+    let mut renderer = offscreen(&format!("the paste's uploads on {file}"))?;
+    let board_bytes = drawn_bytes(&mut renderer, &pair.replica);
+    let mut call = |command: Value| -> Value {
+        let command: Command = serde_json::from_value(command).unwrap();
+        pair.ws
+            .execute(Envelope::new(command), agent())
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .0
+    };
+    let listed = call(json!({"command": "list_footprints"}));
+    let found = call(json!({"command": "find_items", "kinds": ["track", "via"], "limit": 10000}));
+    let at = |v: &Value| {
+        (
+            v["position_mm"]["x"].as_f64().unwrap(),
+            v["position_mm"]["y"].as_f64().unwrap(),
+        )
+    };
+    let all = listed["footprints"].as_array().unwrap();
+    let xs: Vec<f64> = all.iter().map(|f| at(f).0).collect();
+    let ys: Vec<f64> = all.iter().map(|f| at(f).1).collect();
+    let span = |v: &[f64]| {
+        (v.iter().copied().fold(f64::MAX, f64::min) + v.iter().copied().fold(f64::MIN, f64::max))
+            / 2.0
+    };
+    let middle = (span(&xs), span(&ys));
+    let nearest = |items: Vec<&Value>, n: usize| -> Vec<String> {
+        let mut items: Vec<(f64, String)> = items
+            .into_iter()
+            .map(|i| {
+                let (x, y) = at(i);
+                (
+                    (x - middle.0).hypot(y - middle.1),
+                    i["id"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        items.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        items.into_iter().take(n).map(|(_, id)| id).collect()
+    };
+    let small = all
+        .iter()
+        .filter(|f| {
+            let r = f["reference"].as_str().unwrap_or("");
+            r.len() > 1
+                && r.starts_with(['R', 'C', 'L'])
+                && r[1..].bytes().all(|b| b.is_ascii_digit())
+        })
+        .collect();
+    let mut ids = nearest(small, footprints);
+    ids.extend(nearest(
+        found["items"].as_array().unwrap().iter().collect(),
+        copper,
+    ));
+    let copied = call(json!({"command": "copy_items", "ids": ids, "x": middle.0, "y": middle.1}));
+    let text = copied["text"].as_str().unwrap().to_string();
+    let set = pair
+        .run(
+            serde_json::from_value(
+                json!({"command": "paste", "text": text, "x": middle.0 + 20.0, "y": middle.1}),
+            )
+            .unwrap(),
+        )
+        .expect("the paste changes the board");
+    let json = serde_json::to_string(&set).unwrap();
+    assert!(pair.replica.apply_change_set(&json).unwrap());
+    let paste_bytes = drawn_bytes(&mut renderer, &pair.replica);
+    Some((set.items.len(), board_bytes, paste_bytes))
+}
+
+/// The frame after a paste writes to the GPU what the paste added, and the runs it blanked, not
+/// every layer it drew on again.
+#[test]
+fn a_paste_uploads_what_it_adds_not_the_layers() {
+    let Some((items, board, paste)) = paste_and_draw(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+        5,
+        20,
+    ) else {
+        return;
+    };
+    assert_eq!(items, 25);
+    println!("pic_programmer: the board wrote {board} bytes, the paste {paste}");
+    assert!(
+        paste * 10 < board,
+        "the paste wrote {paste} bytes, the board {board}"
+    );
+}
+
+/// A thousand items pasted on VCU118, the largest board in KiCad's test data, write about what
+/// they add: a whole upload of the layers they draw on is some 400 MB.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "VCU118 is checked in a release build")]
+fn a_thousand_items_pasted_on_vcu118_upload_what_they_add() {
+    let Some((items, board, paste)) = paste_and_draw(VCU118_DIR, VCU118_FILE, 100, 900) else {
+        return;
+    };
+    assert!(items >= 1000, "{items} items");
+    println!("VCU118: the board wrote {board} bytes, the paste {paste}");
+    assert!(
+        paste * 20 < board,
+        "the paste wrote {paste} bytes, the board {board}"
+    );
 }

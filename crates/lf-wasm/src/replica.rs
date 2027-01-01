@@ -10,10 +10,11 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use lf_board::net_settings::NetSettings;
 use lf_board::{
-    Board, BoardChild, BoardItem, Footprint, ItemId, Kiid, LayerSet, NetInfo, PcbLayerId,
+    Board, BoardChild, BoardItem, Footprint, ItemId, ItemTransform, Kiid, LayerSet, NetInfo,
+    PcbLayerId,
 };
 use lf_connectivity::{Connectivity, LocalRatsnest, NetCode, Unconnected};
-use lf_geom::{Vector2I, ki_round};
+use lf_geom::{Box2I, EdaAngle, FlipDirection, Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
     Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, Ratsnest, RatsnestLine, RenderLayer,
@@ -22,7 +23,7 @@ use lf_render::{
 use serde::{Deserialize, Serialize};
 
 /// Millimetres in a board unit's reciprocal: 1 mm is a million units.
-const IU_PER_MM: f64 = 1_000_000.0;
+pub(crate) const IU_PER_MM: f64 = 1_000_000.0;
 
 /// The most and fewest board units a pixel may cover: a tenth of a micrometre up to a metre.
 const MIN_IU_PER_PX: f64 = 100.0;
@@ -58,15 +59,20 @@ pub struct ChangeSet {
     /// The change to Board Setup, if the step made one. Absent from an older server.
     #[serde(default)]
     pub setup: Option<SetupChanged>,
+    /// Every zone whose fill is out of date after the change. Empty from an older server.
+    #[serde(default)]
+    pub stale_fills: Vec<String>,
 }
 
 /// What a change set says of a change to Board Setup: the board's header sections as replica
-/// text, and the project's whole settings tree with the text variables and net settings the
-/// board reads from it, each when it changed.
+/// text, its embedded files the same way, and the project's whole settings tree with the text
+/// variables and net settings the board reads from it, each when it changed.
 #[derive(Debug, Deserialize)]
 pub struct SetupChanged {
     #[serde(default)]
     pub board: Option<String>,
+    #[serde(default)]
+    pub embedded: Option<String>,
     #[serde(default)]
     pub project: Option<serde_json::Value>,
     #[serde(default)]
@@ -105,7 +111,10 @@ pub struct FootprintInfo {
 /// One board layer for the layer list.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LayerInfo {
+    /// The user's name for the layer, or else its canonical one.
     pub name: String,
+    /// The name a board file and the interface use, such as `F.SilkS`.
+    pub canonical: String,
     /// `#rrggbb`.
     pub color: String,
     pub visible: bool,
@@ -127,8 +136,8 @@ const NETNAME_LAYERS: [(&str, RenderLayer); 4] = [
 
 /// The board, its drawing, the camera and the previews.
 pub struct Replica {
-    board: Board,
-    scene: Scene,
+    pub(crate) board: Board,
+    pub(crate) scene: Scene,
     revision: u64,
     text_variables: BTreeMap<String, String>,
     net_settings: NetSettings,
@@ -151,6 +160,9 @@ pub struct Replica {
     loaded: bool,
     /// A change set failed: see [`Replica::apply_change_set`].
     stale: bool,
+    /// The zones whose fills the server says are out of date. The board's text doesn't hold
+    /// this, so it comes beside each snapshot and change set.
+    stale_fills: HashSet<ItemId>,
     /// The board's connectivity, built from the snapshot and followed through change sets.
     connectivity: Connectivity,
     /// The ratsnest's lines: the static ones from the connectivity and the dynamic ones of the
@@ -158,6 +170,8 @@ pub struct Replica {
     ratsnest: Ratsnest,
     ratsnest_generation: u64,
     dynamic_generation: u64,
+    /// What a paste would add, drawn over the board: see [`crate::ghost`].
+    pub(crate) ghost: Option<crate::ghost::Ghost>,
     /// The lines that follow the preview, made for its items.
     local: Option<Local>,
     /// The pads the local ratsnest tool switched from the ratsnest's own setting: their lines
@@ -182,9 +196,39 @@ pub struct UnconnectedChanges {
     pub nets: BTreeMap<String, usize>,
 }
 
+/// The turns and flips of a move, from their JSON ([`Replica::preview_turned`]).
+fn turns_from(json: &str) -> Result<Vec<ItemTransform>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Turn {
+        Rotate { degrees: f64, about: (f64, f64) },
+        Flip { about: (f64, f64) },
+    }
+    let point = |(x, y): (f64, f64)| Ok::<_, String>(Vector2I::new(to_iu(x)?, to_iu(y)?));
+    serde_json::from_str::<Vec<Turn>>(json)
+        .map_err(|e| format!("the turns are an array: {e}"))?
+        .into_iter()
+        .map(|turn| match turn {
+            Turn::Rotate { degrees, about } => {
+                finite(&[degrees])?;
+                Ok(ItemTransform::Rotate {
+                    centre: point(about)?,
+                    angle: EdaAngle::from_degrees(degrees),
+                })
+            }
+            Turn::Flip { about } => Ok(ItemTransform::Flip {
+                centre: point(about)?,
+                direction: FlipDirection::LeftRight,
+            }),
+        })
+        .collect()
+}
+
 /// The lines that follow a preview, and the items they were made for.
 struct Local {
     ids: Vec<ItemId>,
+    /// The preview's turns and flips the lines' moving ends were turned by.
+    turns: Vec<ItemTransform>,
     ratsnest: LocalRatsnest,
 }
 
@@ -216,10 +260,12 @@ impl Replica {
             emphasis: Emphasis::default(),
             loaded: false,
             stale: false,
+            stale_fills: HashSet::new(),
             connectivity,
             ratsnest: Ratsnest::default(),
             ratsnest_generation: 0,
             dynamic_generation: 0,
+            ghost: None,
             local: None,
             switched: HashSet::new(),
             lines_ms: 0.0,
@@ -463,12 +509,15 @@ impl Replica {
         self.text_variables = variables;
         self.net_settings = net_settings;
         self.project_classes = project_classes;
-        // Build the pick index now, so the first click doesn't wait for it.
+        // Build the board's index of who lists what now, so the first change set doesn't
+        // wait for it, and the pick index, so the first click doesn't.
+        self.board.index();
         self.scene
             .inspector_mut(&self.board)
             .set_net_settings(self.net_settings.clone());
         self.revision = revision;
         self.stale = false;
+        self.stale_fills.clear();
         self.prune_switched();
         // The browser reads every net after a snapshot, so no net is left to report.
         self.missing = missing_by_net(&self.connectivity);
@@ -476,6 +525,7 @@ impl Replica {
         // The new scene has no preview, so the drag's lines go too.
         self.refresh_lines();
         self.refresh_mask();
+        self.place_ghost();
         if !self.loaded {
             self.loaded = true;
             self.fit();
@@ -488,6 +538,20 @@ impl Replica {
             self.camera.view_scale(),
         );
         Ok(())
+    }
+
+    /// Takes the zones whose fills are out of date, a JSON array of their UUIDs, as a
+    /// snapshot lists them: [`Replica::load_snapshot`] forgets the ones before.
+    pub fn set_stale_fills(&mut self, ids: &str) -> Result<(), String> {
+        let ids: Vec<String> =
+            serde_json::from_str(ids).map_err(|e| format!("not a list of item IDs: {e}"))?;
+        self.stale_fills = item_ids(&ids);
+        Ok(())
+    }
+
+    /// Whether the server says the fill of the zone `id` is out of date.
+    pub(crate) fn fill_is_stale(&self, id: &ItemId) -> bool {
+        self.stale_fills.contains(id)
     }
 
     /// Sets the project's text variables and redraws the text that uses them.
@@ -537,6 +601,17 @@ impl Replica {
             }
             None => None,
         };
+        let embedded = match setup.and_then(|s| s.embedded.as_deref()).map(read_board) {
+            Some(Ok(text)) => Some(text.embedded()),
+            Some(Err(e)) => {
+                self.stale = true;
+                return Err(format!(
+                    "the board's embedded files can't be read: {e}; the replica needs a new \
+                     snapshot"
+                ));
+            }
+            None => None,
+        };
         let project = match setup.filter(|s| s.project.is_some()).map(project_settings) {
             Some(Ok(project)) => Some(project),
             Some(Err(e)) => {
@@ -567,6 +642,7 @@ impl Replica {
         {
             self.scene.clear_preview();
         }
+        self.stale_fills = item_ids(&change_set.stale_fills);
         // The server's renames come first, each net keeping its place, then its new nets go on
         // the end, in its order, so the items' nets get the server's numbers whatever order the
         // items come in.
@@ -623,6 +699,10 @@ impl Replica {
         if !change_set.nets_removed.is_empty() {
             let gone = &change_set.nets_removed;
             self.board.nets.retain(|net| !gone.contains(&net.name));
+        }
+        // Nothing drawn or joined reads them.
+        if let Some(embedded) = embedded {
+            self.board.set_embedded(embedded);
         }
         let project_changed = project.is_some();
         let mut drills = false;
@@ -692,6 +772,7 @@ impl Replica {
         self.prune_switched();
         self.refresh_lines();
         self.refresh_mask();
+        self.place_ghost();
         self.scene.lay_out_now(
             &self.board,
             self.camera.viewport(self.viewport),
@@ -756,9 +837,17 @@ impl Replica {
     /// lines with them.
     fn refresh_lines(&mut self) {
         let start = now_ms();
-        self.local = self.scene.preview().map(|p| Local {
-            ids: p.ids().to_vec(),
-            ratsnest: self.connectivity.local(&self.board, p.ids()),
+        // A ghost's items aren't in the connectivity, so it has no lines.
+        self.local = self.scene.preview().filter(|p| !p.is_ghost()).map(|p| {
+            let mut ratsnest = self.connectivity.local(&self.board, p.ids());
+            for turn in p.turns() {
+                ratsnest.map_moving(&|at| turn.point(at));
+            }
+            Local {
+                ids: p.ids().to_vec(),
+                turns: p.turns().to_vec(),
+                ratsnest,
+            }
         });
         self.refresh_ratsnest();
         self.refresh_dynamic();
@@ -767,9 +856,10 @@ impl Replica {
 
     /// Follows the scene's preview after it was set or ended: the drag's lines move with it,
     /// and are made again for other items.
-    fn follow_preview(&mut self) {
-        let same = match (self.scene.preview(), &self.local) {
-            (Some(p), Some(l)) => p.ids() == l.ids.as_slice(),
+    pub(crate) fn follow_preview(&mut self) {
+        let preview = self.scene.preview().filter(|p| !p.is_ghost());
+        let same = match (preview, &self.local) {
+            (Some(p), Some(l)) => p.ids() == l.ids.as_slice() && p.turns() == l.turns.as_slice(),
             (None, None) => true,
             _ => false,
         };
@@ -934,38 +1024,125 @@ impl Replica {
             i32::try_from(i64::from(at.x) - i64::from(from.x)).map_err(|_| OFF_BOARD)?,
             i32::try_from(i64::from(at.y) - i64::from(from.y)).map_err(|_| OFF_BOARD)?,
         );
-        self.set_preview(&[id], offset)
+        self.set_preview(&[id], &[], offset)
     }
 
     /// Draws the items (a JSON array of UUIDs or footprint references) moved by `(dx_mm,
     /// dy_mm)`, as a group drag shows them, without touching the board or its revision. A zero
     /// offset ends the preview.
     pub fn preview_items(&mut self, ids_json: &str, dx_mm: f64, dy_mm: f64) -> Result<(), String> {
+        let ids = self.moving_ids(ids_json)?;
+        let offset = Vector2I::new(to_iu(dx_mm)?, to_iu(dy_mm)?);
+        self.set_preview(&ids, &[], offset)
+    }
+
+    /// Draws the items turned and flipped by `turns_json`, then moved by `(dx_mm, dy_mm)`, as
+    /// a move shows them after R or F, without touching the board or its revision: what each
+    /// turn's `rotate_items` or `flip_items`, then `move_items`, would do. `turns_json` is the
+    /// turns and flips in order, such as `[{"rotate": {"degrees": 90, "about": [10, 20]}},
+    /// {"flip": {"about": [10, 20]}}]`: a turn in degrees counter-clockwise, a flip left to
+    /// right, each about a point in mm.
+    pub fn preview_turned(
+        &mut self,
+        ids_json: &str,
+        turns_json: &str,
+        dx_mm: f64,
+        dy_mm: f64,
+    ) -> Result<(), String> {
+        let ids = self.moving_ids(ids_json)?;
+        let turns = turns_from(turns_json)?;
+        let offset = Vector2I::new(to_iu(dx_mm)?, to_iu(dy_mm)?);
+        self.set_preview(&ids, &turns, offset)
+    }
+
+    /// `[x, y]` in mm: the point F flips the items about during a move that has made
+    /// `turns_json` so far, as it is before the move's offset. As `EDIT_TOOL::Flip` has it,
+    /// that is the point they were picked up by, `grab`, for a lone item, and the middle of
+    /// the box around them for several, and for a lone rectangle, rectangular text box or
+    /// table.
+    pub fn flip_pivot(
+        &self,
+        ids_json: &str,
+        turns_json: &str,
+        (grab_x_mm, grab_y_mm): (f64, f64),
+    ) -> Result<[f64; 2], String> {
+        let ids = self.moving_ids(ids_json)?;
+        if let [one] = ids[..]
+            && !lf_board::selection::flips_about_centre(&self.board, &one)
+        {
+            finite(&[grab_x_mm, grab_y_mm])?;
+            return Ok([grab_x_mm, grab_y_mm]);
+        }
+        let turns = turns_from(turns_json)?;
+        // The boxes as the turns so far have the items.
+        let turned;
+        let board = if turns.is_empty() {
+            &self.board
+        } else {
+            let copies = self
+                .board
+                .previewed_copies(&ids, &turns, Vector2I::default())
+                .map_err(|e| e.to_string())?;
+            let mut scratch = self.board.clone();
+            scratch.apply_copies(copies);
+            turned = scratch;
+            &turned
+        };
+        let inspector = self.scene.inspector(&self.board);
+        let boxes = |id: &ItemId| {
+            inspector
+                .fresh_bounding_box(board, id)
+                .map(|[x0, y0, x1, y1]| {
+                    Box2I::new(
+                        Vector2I::new(x0 as i32, y0 as i32),
+                        Vector2I::new((x1 - x0) as i32, (y1 - y0) as i32),
+                    )
+                })
+        };
+        let centre = lf_board::selection::selection_center(&ids, &boxes);
+        Ok([f64::from(centre.x) / 1e6, f64::from(centre.y) / 1e6])
+    }
+
+    /// The items of a move, as the commands of its drop take them.
+    fn moving_ids(&self, ids_json: &str) -> Result<Vec<ItemId>, String> {
+        let ids = self.ids_from(ids_json)?;
+        Ok(lf_board::selection::selection(&self.board, &ids))
+    }
+
+    /// IDs from a JSON array of UUIDs or footprint references.
+    fn ids_from(&self, ids_json: &str) -> Result<Vec<ItemId>, String> {
         let names: Vec<String> = serde_json::from_str(ids_json)
             .map_err(|e| format!("the items are an array of IDs: {e}"))?;
-        let ids = names
+        names
             .iter()
             .map(|n| crate::inspect::resolve(&self.board, n))
-            .collect::<Result<Vec<ItemId>, String>>()?;
-        let offset = Vector2I::new(to_iu(dx_mm)?, to_iu(dy_mm)?);
-        self.set_preview(&ids, offset)
+            .collect()
     }
 
     /// Sets the scene's preview, and says so when the board refuses the move.
-    fn set_preview(&mut self, ids: &[ItemId], offset: Vector2I) -> Result<(), String> {
-        self.scene.set_preview(&self.board, ids, offset);
+    fn set_preview(
+        &mut self,
+        ids: &[ItemId],
+        turns: &[ItemTransform],
+        offset: Vector2I,
+    ) -> Result<(), String> {
+        self.scene
+            .set_turned_preview(&self.board, ids, turns, offset);
         self.follow_preview();
-        if offset == Vector2I::default() {
+        if turns.is_empty() && offset == Vector2I::default() {
             return Ok(());
         }
         match self.scene.preview() {
-            Some(p) if ids.iter().all(|id| p.moves(id)) => Ok(()),
+            Some(p) if p.turns() == turns && ids.iter().all(|id| p.moves(id)) => Ok(()),
             _ => Err("the board can't move these items there".into()),
         }
     }
 
-    /// Ends the preview: the board is drawn as it is.
+    /// Ends the preview: the board is drawn as it is. A ghost stays.
     pub fn end_preview(&mut self) {
+        if self.scene.preview().is_some_and(|p| p.is_ghost()) {
+            return;
+        }
         self.scene.clear_preview();
         self.follow_preview();
     }
@@ -985,12 +1162,14 @@ impl Replica {
             .into_iter()
             .map(|id| LayerInfo {
                 name: self.display_name(id),
+                canonical: id.name(),
                 color: swatch(RenderLayer::Board(id)),
                 visible: self.mask.layers.contains(id),
             })
             .collect();
         list.extend(NETNAME_LAYERS.iter().map(|(name, layer)| LayerInfo {
             name: (*name).to_string(),
+            canonical: (*name).to_string(),
             color: swatch(*layer),
             visible: !self.hidden.contains(*name),
         }));
@@ -1181,7 +1360,7 @@ pub fn missing_by_net(connectivity: &Connectivity) -> BTreeMap<NetCode, Vec<Unco
 }
 
 /// A millimetre value in board units, with `KiROUND`.
-fn to_iu(mm: f64) -> Result<i32, String> {
+pub(crate) fn to_iu(mm: f64) -> Result<i32, String> {
     let iu = mm * IU_PER_MM;
     if !iu.is_finite() || iu.abs() > f64::from(i32::MAX) / 2.0 {
         return Err(format!("{mm} mm is off the board"));
@@ -1234,6 +1413,11 @@ fn give_net_settings(board: &mut Board, net_settings: &NetSettings, project: Opt
     } else {
         board.clear_project_net_settings();
     }
+}
+
+/// The keys of `ids`; text that isn't an item ID names no item.
+fn item_ids(ids: &[String]) -> HashSet<ItemId> {
+    ids.iter().filter_map(|id| Kiid::parse(id)).collect()
 }
 
 fn parse_net_settings(json: &str) -> Result<NetSettings, String> {

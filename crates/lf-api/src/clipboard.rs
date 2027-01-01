@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::copyToClipboard: `FilterCollectorForHierarchy`, then `SaveSelection` with the selection's reference point), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::Paste for the board editor, PCB_CONTROL::pruneItemLayers, PCB_CONTROL::placeBoardItems, discardClashingDrillMaps), pcbnew/board.cpp (BOARD::MapNets), pcbnew/tools/board_reannotate_tool.cpp (BOARD_REANNOTATE_TOOL::ReannotateDuplicates), common/refdes_utils.cpp (GetRefDesPrefix, GetRefDesNumber), pcbnew/board_item.cpp, pcbnew/footprint.h and pcbnew/pcb_track.h (FitsEnabledLayers) @ 97647cd
-// Deliberate differences: the copy's origin is the selection's centre (a lone item's position, `EDIT_TOOL::updateModificationPoint` without a grid) or the point the call gives, where KiCad's Copy takes the item anchor nearest the cursor (`BestDragOrigin`); KiCad's API copies with the origin at (0, 0). The copies come in the board's order, where KiCad's come in pointer order, which is the same for a board read from a file. A footprint's pad, field or drawing can't be copied on its own (`unsupported`), where KiCad copies a pad in a footprint of its own and a field as a text. Paste puts the origin at the call's point, where KiCad's paste follows the cursor until a click; `references` defaults to `unique` where Ctrl+V, and Paste Special as it opens, keep them. An item on layers the board lacks is refused, where KiCad leaves it out with a warning, and an item partly on such layers keeps them. Text that isn't KiCad's clipboard is refused, where KiCad pastes it as a text item. A pasted dimension keeps its text as the clipboard has it, where `placeBoardItems` calls `UpdateUnits`, which in automatic units takes the editor's units: Leadframe has no editor units. A bare `(footprint ...)` has its nets matched by name, new ones added, and takes `clear_nets`, as a board's items do, where KiCad's footprint branch calls no `MapNets` and hides "Clear net assignments".
+// Deliberate differences: the copy's origin is the selection's centre (a lone item's position, `EDIT_TOOL::updateModificationPoint` without a grid) or the point the call gives, where KiCad's Copy takes the item anchor nearest the cursor (`BestDragOrigin`); KiCad's API copies with the origin at (0, 0). The copies come in the board's order, where KiCad's come in pointer order, which is the same for a board read from a file. A footprint's pad, field or drawing can't be copied on its own (`unsupported`), where KiCad copies a pad in a footprint of its own and a field as a text. Paste puts the origin at the call's point, where KiCad's paste follows the cursor until a click; `references` defaults to `unique` where Ctrl+V, and Paste Special as it opens, keep them. An item on layers the board lacks is refused, where KiCad leaves it out with a warning, and an item partly on such layers keeps them. Text that isn't KiCad's clipboard is refused, where KiCad pastes it as a text item. A pasted dimension keeps its text as the clipboard has it, where `placeBoardItems` calls `UpdateUnits`, which in automatic units takes the editor's units: Leadframe has no editor units. `angle` and `flip` turn and then flip the pasted items about the point, as R and then F do while KiCad's paste follows the cursor, F for a lone item. A bare `(footprint ...)` has its nets matched by name, new ones added, and takes `clear_nets`, as a board's items do, where KiCad's footprint branch calls no `MapNets` and hides "Clear net assignments".
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `copy_items` and `paste`: KiCad's clipboard text, written from a selection and pasted.
@@ -8,9 +8,9 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use lf_board::selection::{modification_point, selection};
-use lf_board::{Board, BoardChild, BoardItem, FontResolver, ItemId, PcbLayerId};
+use lf_board::{Board, BoardChild, BoardItem, FontResolver, ItemId, ItemTransform, PcbLayerId};
 use lf_commit::Change;
-use lf_geom::{Box2I, Vector2I};
+use lf_geom::{Box2I, EdaAngle, FlipDirection, Vector2I};
 use lf_inspect::{Inspector, ResolvedFrame};
 use lf_pcb_io::WriteError;
 use lf_pcb_io::clipboard::{parse_clipboard, save_selection};
@@ -18,7 +18,7 @@ use lf_pcb_io::clipboard::{parse_clipboard, save_selection};
 use crate::actions::{boxes, named};
 use crate::command::Command;
 use crate::dispatch::framed_point;
-use crate::edit::{Entry, Placing, Source, move_new, stage_entries};
+use crate::edit::{Entry, Placing, Source, move_new, stage_entries, turn_new};
 use crate::error::ApiError;
 use crate::view::field_text;
 
@@ -142,6 +142,8 @@ fn stage(
         y,
         references,
         clear_nets,
+        angle,
+        flip,
     } = command
     else {
         return Err(ApiError::internal(format!(
@@ -209,11 +211,9 @@ fn stage(
     };
     let staged = stage_entries(board, entries, how, None, frame)?;
     let mut changes = staged.changes;
-    if discard_clashing_drill_maps(board, &mut changes) {
-        // KiCad reverts the paste: nothing changes.
-        return Ok(StagedPaste::default());
-    }
 
+    // Before the turns: a tie between duplicates goes by position, and KiCad reannotates where
+    // the items are before they move.
     match mode {
         PasteMode::Remove => {
             for fp in pasted_footprints(&changes) {
@@ -222,6 +222,28 @@ fn stage(
         }
         PasteMode::Unique => reannotate_duplicates(board, &mut changes),
         PasteMode::Keep => {}
+    }
+
+    // The interactive move's Rotate and Flip, made while the copy's origin is still (0, 0).
+    // Before the drill maps are compared, as a flip moves one to another layer.
+    let centre = Vector2I::default();
+    let mut turns = Vec::new();
+    if let Some(degrees) = angle {
+        if !degrees.is_finite() {
+            return Err(ApiError::invalid("angle must be a finite number"));
+        }
+        let angle = EdaAngle::from_degrees(*degrees);
+        turns.push(ItemTransform::Rotate { centre, angle });
+    }
+    if flip.unwrap_or(false) {
+        let direction = FlipDirection::LeftRight;
+        turns.push(ItemTransform::Flip { centre, direction });
+    }
+    turn_new(board, &mut changes, &turns)?;
+
+    if discard_clashing_drill_maps(board, &mut changes) {
+        // KiCad reverts the paste: nothing changes.
+        return Ok(StagedPaste::default());
     }
 
     // The interactive move: the copy's origin, (0, 0) in the clipboard, goes to the point.

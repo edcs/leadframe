@@ -120,6 +120,16 @@ pub struct BoardSetup {
     pub properties: BTreeMap<String, String>,
 }
 
+/// The board's own `EMBEDDED_FILES`, which Board Setup's Embedded Files page changes. Kept
+/// apart from [`BoardSetup`], as its data is large and a change to any other page leaves it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BoardEmbedded {
+    /// `Board::embedded_fonts`.
+    pub fonts: bool,
+    /// `Board::embedded_files`.
+    pub files: BTreeMap<String, EmbeddedFile>,
+}
+
 /// A board: its header, its top-level children in order, and the arena of typed items.
 ///
 /// Typed items appear in `children` as [`BoardChild::Item`]. Items owned by another item, such
@@ -234,6 +244,21 @@ impl Board {
         self.layers = layers;
         self.design_settings = design_settings;
         self.properties = properties;
+    }
+
+    /// The board's embedded files and whether it embeds its fonts.
+    pub fn embedded(&self) -> BoardEmbedded {
+        BoardEmbedded {
+            fonts: self.embedded_fonts,
+            files: self.embedded_files.clone(),
+        }
+    }
+
+    /// Replaces the board's embedded files and whether it embeds its fonts.
+    pub fn set_embedded(&mut self, embedded: BoardEmbedded) {
+        let BoardEmbedded { fonts, files } = embedded;
+        self.embedded_fonts = fonts;
+        self.embedded_files = files;
     }
 
     /// `BOARD::FindNet( name )`: the index in `nets`. The unconnected net, whose name is empty,

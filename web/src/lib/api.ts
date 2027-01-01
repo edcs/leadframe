@@ -18,7 +18,7 @@ export type About = AboutName | {
 export type AboutName = "centre" | "anchor";
 
 /**
- * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.
+ * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text, field with `parent`) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.
  */
 export type AddItemsCommand = {
   /**
@@ -239,6 +239,48 @@ export type BatchStep = {
    * Delete locked items. Default false.
    */
   include_locked?: boolean | null;
+  /**
+   * Remove user fields, rather than hide them. Default false.
+   */
+  remove_fields?: boolean | null;
+} | {
+  command: "set_footprint_models";
+  /**
+   * The footprint: a UUID, or a reference designator such as `U3`.
+   */
+  id: string;
+  /**
+   * The whole list, in order; empty removes every model.
+   */
+  models: FootprintModel[];
+} | {
+  command: "set_padstack";
+  /**
+   * The pad or via: a UUID, or `REF.PAD` such as `U3.2`.
+   */
+  id: string;
+  /**
+   * Change a locked item. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The whole padstack, as `get_item` gives it.
+   */
+  padstack: PadStack;
+} | {
+  command: "set_zone_settings";
+  /**
+   * The zone's UUID.
+   */
+  id: string;
+  /**
+   * Change a locked zone. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The settings to change, in the shape `get_item` gives `zone_settings`.
+   */
+  settings: ZoneSettings;
 } | {
   command: "move_items";
   /**
@@ -465,10 +507,18 @@ export type BatchStep = {
   justify: string;
 } | {
   /**
+   * Turn about (`x`, `y`), in degrees counter-clockwise.
+   */
+  angle?: number | null;
+  /**
    * Paste without nets. Default false.
    */
   clear_nets?: boolean | null;
   command: "paste";
+  /**
+   * Then flip left to right about (`x`, `y`). Default false.
+   */
+  flip?: boolean | null;
   /**
    * `"unique"` (default), `"keep"` or `"remove"`.
    */
@@ -856,6 +906,16 @@ export type BoxMm = {
 };
 
 /**
+ * The corners a `chamfered_rect` has cut off, as the pad lies before it turns.
+ */
+export type ChamferedCorners = {
+  bottom_left?: boolean;
+  bottom_right?: boolean;
+  top_left?: boolean;
+  top_right?: boolean;
+};
+
+/**
  * What changed in one step, sent to every client of the board so it can update its copy.
  */
 export type ChangeSet = {
@@ -887,6 +947,10 @@ export type ChangeSet = {
    * The change to the board's setup and the project's settings, as `set_board_setup` and its undo make. Left out when the change made none.
    */
   setup?: SetupChanged | null;
+  /**
+   * The UUIDs of every zone whose fill is out of date after the change, as `get_item`'s `fill_stale` says: the full list each time, empty when none are.
+   */
+  stale_fills?: string[];
 };
 
 /**
@@ -1083,7 +1147,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetLibraryTableCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | NewBoardCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetFootprintModelsCommand | SetLibraryTableCommand | SetPadstackCommand | SetPropertiesCommand | SetZoneSettingsCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -1191,7 +1255,7 @@ export type Courtyard = {
 };
 
 /**
- * Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Locked items need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
+ * Delete by UUID, reference or `REF.PAD`. Fields hide unless `remove_fields`; mandatory ones stay. Locks need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
  */
 export type DeleteItemsCommand = {
   /**
@@ -1211,6 +1275,10 @@ export type DeleteItemsCommand = {
    * Delete locked items, and the pads of locked footprints. Default false.
    */
   include_locked?: boolean | null;
+  /**
+   * Remove user fields from their footprints, rather than hide them. Default false.
+   */
+  remove_fields?: boolean | null;
 };
 
 /**
@@ -1766,6 +1834,48 @@ export type Envelope = ({
    * Delete locked items, and the pads of locked footprints. Default false.
    */
   include_locked?: boolean | null;
+  /**
+   * Remove user fields from their footprints, rather than hide them. Default false.
+   */
+  remove_fields?: boolean | null;
+} | {
+  command: "set_footprint_models";
+  /**
+   * The footprint: a UUID, or a reference designator such as `U3`.
+   */
+  id: string;
+  /**
+   * The whole list, in order; empty removes every model.
+   */
+  models: FootprintModel[];
+} | {
+  command: "set_padstack";
+  /**
+   * The pad or via: a UUID, or `REF.PAD` such as `U3.2`.
+   */
+  id: string;
+  /**
+   * Change a locked item. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The whole padstack, as `get_item` gives it.
+   */
+  padstack: PadStack;
+} | {
+  command: "set_zone_settings";
+  /**
+   * The zone's UUID.
+   */
+  id: string;
+  /**
+   * Change a locked zone. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The settings to change, in the shape `get_item` gives `zone_settings`.
+   */
+  settings: ZoneSettings;
 } | {
   command: "move_items";
   /**
@@ -2006,10 +2116,18 @@ export type Envelope = ({
   y?: number | null;
 } | {
   /**
+   * Turn the pasted items about (`x`, `y`), in degrees counter-clockwise.
+   */
+  angle?: number | null;
+  /**
    * Paste every item without a net. Default false.
    */
   clear_nets?: boolean | null;
   command: "paste";
+  /**
+   * Then flip them left to right about (`x`, `y`). Default false.
+   */
+  flip?: boolean | null;
   /**
    * `"unique"` (default), `"keep"` or `"remove"`.
    */
@@ -2156,6 +2274,10 @@ export type Envelope = ({
   net: string;
 } | {
   command: "list_libraries";
+  /**
+   * List one table's rows as it holds them: a nested table is one row, and disabled rows are listed.
+   */
+  table?: LibraryScope | null;
 } | {
   command: "get_library_footprint";
   /**
@@ -2283,7 +2405,7 @@ export type Envelope = ({
    */
   position?: number | null;
   /**
-   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
+   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set, left out when `position` only moves the row. Not given for `remove`.
    */
   row?: LibraryTableRow | null;
 } | {
@@ -2565,6 +2687,10 @@ export type FootprintDetail = {
    */
   lib_id: string;
   locked: boolean;
+  /**
+   * The 3D models, in order.
+   */
+  models?: FootprintModel[];
   pads: PadInfo[];
   /**
    * The anchor, in millimetres.
@@ -2634,6 +2760,36 @@ export type FootprintMatch = {
    * Footprints whose value matches this pattern (`*` and `?`, case ignored).
    */
   value?: string | null;
+};
+
+/**
+ * A 3D model on a footprint, as `get_item` gives it and `set_footprint_models` takes it. Everything but the file name has KiCad's default when left out.
+ */
+export type FootprintModel = {
+  /**
+   * The model file, as the board file names it, such as `${KICAD10_3DMODEL_DIR}/x.3dshapes/y.step` or `kicad-embed://y.step`.
+   */
+  filename: string;
+  /**
+   * The offset in millimetres, x, y and z, whatever the frame.
+   */
+  offset?: number[];
+  /**
+   * From 0 (clear) to 1 (solid, the default).
+   */
+  opacity?: number;
+  /**
+   * The rotation in degrees about x, y and z, as the board file holds it: KiCad's 3D model page shows the opposite sign.
+   */
+  rotation?: number[];
+  /**
+   * The scale factors, x, y and z. Default 1, 1, 1.
+   */
+  scale?: number[];
+  /**
+   * Whether the model is shown. Default true.
+   */
+  show?: boolean;
 };
 
 /**
@@ -3142,7 +3298,7 @@ export type ItemDetail = {
    */
   copper_layers?: string[] | null;
   /**
-   * For a zone, true when a property the fill depends on, or a pad, track, via, shape or zone on one of its layers near it, changed after the fill was made: the fill shown is the old one until the zone is filled again. Never saved to the file.
+   * For a zone, true when a property the fill depends on, or a pad, track, via, shape or zone on one of its layers near it, changed after the fill was made: the fill shown is the old one until the zone is filled again. False for a rule area, which has no fill. Never saved to the file.
    */
   fill_stale?: boolean | null;
   footprint?: FootprintDetail | null;
@@ -3169,6 +3325,10 @@ export type ItemDetail = {
   owner?: string | null;
   pad?: PadInfo | null;
   /**
+   * A pad's layers and copper shapes, or a via's diameters, as `set_padstack` takes them.
+   */
+  padstack?: PadStack | null;
+  /**
    * The item's properties, as KiCad's Properties panel lists them, in its order.
    */
   properties?: Property[] | null;
@@ -3176,6 +3336,10 @@ export type ItemDetail = {
    * The item as a saved file writes it, except that every item carries its id as `(uuid ...)`. An item a footprint owns is given in the footprint's frame, as the board file holds it. Null for an item KiCad writes nothing for, such as an empty group.
    */
   sexpr?: string | null;
+  /**
+   * A zone's settings, as `set_zone_settings` takes them. Left out for a copper thieving zone.
+   */
+  zone_settings?: ZoneSettings | null;
 };
 
 /**
@@ -3284,6 +3448,10 @@ export type LibraryList = {
    * Something to tell the user about where the libraries come from, such as a fetched library older than this Leadframe's pin and how to update it.
    */
   notice?: string | null;
+  /**
+   * With `table`, the path variables the table's URIs name, and `KIPRJMOD` and KiCad's footprint and 3D model folders, by name. Left out of the merged list.
+   */
+  variables?: PathVariable[];
 };
 
 /**
@@ -3436,7 +3604,7 @@ export type ListFootprintsCommand = {
 };
 
 /**
- * List the footprint libraries KiCad would load for this board: the global table's rows in order, then those of the board's `fp-lib-table` that aren't already listed (a project row hides the global row of the same name), with nested tables expanded in place. Each row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each time; changes nothing.
+ * List the footprint libraries KiCad would load for this board: the global table's rows in order, then those of the board's `fp-lib-table` that aren't already listed (a project row hides the global row of the same name), with nested tables expanded in place. Each row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each time; changes nothing. With `table`, that table's own rows instead, as Manage Footprint Libraries shows a tab, and the path variables.
  */
 export type ListLibrariesCommand = {
   /**
@@ -3448,6 +3616,10 @@ export type ListLibrariesCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * List one table's rows as it holds them: a nested table is one row, and disabled rows are listed.
+   */
+  table?: LibraryScope | null;
 };
 
 /**
@@ -3888,9 +4060,13 @@ export type NewItem = {
   sexpr: string;
 } | {
   /**
-   * `track`, `arc`, `via`, `shape` (a line) or `text`.
+   * `track`, `arc`, `via`, `shape` (a line), `text`, or `field` (a footprint's user field).
    */
   kind: string;
+  /**
+   * The footprint a `field` goes in: a UUID, or a reference designator such as `U3`. Only a `field` takes it.
+   */
+  parent?: string | null;
   /**
    * Property names and values, as `set_properties` takes them.
    */
@@ -4090,9 +4266,83 @@ export type PadLayerShape = {
 };
 
 /**
+ * A pad's or a via's padstack, as `get_item` gives it and `set_padstack` takes it: KiCad's `PadStack`, without the hole and the settings the item's properties hold.
+ */
+export type PadStack = {
+  copper_layers: PadStackLayer[];
+  /**
+   * The board layers the pad is on. `*.Cu` stands for every copper layer. Empty for a via.
+   */
+  layers: string[];
+  mode: PadStackMode;
+  /**
+   * A via's annular rings; a pad's are its `Copper Layers` property. Left out, the via keeps its own.
+   */
+  unconnected_layers?: UnconnectedLayers | null;
+};
+
+/**
+ * One copper layer of a padstack: KiCad's `PadStackLayer`. Given to `set_padstack`, a value left out stays as the layer had it.
+ */
+export type PadStackLayer = {
+  /**
+   * The chamfer as a fraction of the shorter side, 0 to 0.5, for `chamfered_rect`.
+   */
+  chamfer_ratio?: number | null;
+  chamfered_corners?: ChamferedCorners | null;
+  /**
+   * The corner radius as a fraction of the shorter side, 0 to 0.5, for `roundrect` and `chamfered_rect`.
+   */
+  corner_rounding_ratio?: number | null;
+  /**
+   * The anchor of a `custom` shape: `circle` or `rectangle`.
+   */
+  custom_anchor_shape?: PadStackShape | null;
+  /**
+   * The copper layer, such as `F.Cu`.
+   */
+  layer: string;
+  /**
+   * The shape's centre from the pad's position (its hole), in the pad's own axes.
+   */
+  offset_mm?: PadVectorMm | null;
+  shape: PadStackShape;
+  /**
+   * The shape's size, or the anchor's for a `custom` shape, in millimetres.
+   */
+  size_mm: PadVectorMm;
+  /**
+   * A `trapezoid`'s difference between its sides, on one axis: the other is 0.
+   */
+  trapezoid_delta_mm?: PadVectorMm | null;
+};
+
+/**
+ * How a padstack's copper shapes differ between layers: KiCad's `PadStackType`.
+ */
+export type PadStackMode = "normal" | "front_inner_back" | "custom";
+
+/**
+ * A pad's shape on one copper layer: KiCad's `PadStackShape`.
+ */
+export type PadStackShape = "circle" | "rectangle" | "oval" | "trapezoid" | "roundrect" | "chamfered_rect" | "custom";
+
+/**
+ * A size or offset of a pad's shape, in millimetres along the pad's own axes. The request's frame doesn't turn it.
+ */
+export type PadVectorMm = {
+  x: number;
+  y: number;
+};
+
+/**
  * Paste clipboard text as KiCad's Paste does, the copy's origin at (`x`, `y`) in the frame. Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added; zone names are made unique; footprints lose their paths. `references` is `"unique"` (default: a reference the board has takes the next free number), `"keep"` or `"remove"` (`REF**`); `clear_nets` pastes without nets, as Paste Special does. A drill map on a layer that has one is left out, and a paste left empty changes nothing. Gives the new items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard, an item on a layer the board lacks), `unsupported`, `revision_mismatch`.
  */
 export type PasteCommand = {
+  /**
+   * Turn the pasted items about (`x`, `y`), in degrees counter-clockwise.
+   */
+  angle?: number | null;
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
    */
@@ -4106,6 +4356,10 @@ export type PasteCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * Then flip them left to right about (`x`, `y`). Default false.
+   */
+  flip?: boolean | null;
   /**
    * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
    */
@@ -4156,6 +4410,17 @@ export type PasteResult = {
    * The board's revision afterwards.
    */
   revision: number;
+};
+
+/**
+ * A variable a library's URI may name.
+ */
+export type PathVariable = {
+  name: string;
+  /**
+   * Empty when nothing defines it.
+   */
+  value: string;
 };
 
 /**
@@ -4303,6 +4568,10 @@ export type PropertyInfo = {
    * The names a choice or a layer takes. Empty for the rest, a net included.
    */
   choices: string[];
+  /**
+   * True for a footprint's user field, whose name `set_properties` reads as another item's property when an item it names has that property. Left out otherwise.
+   */
+  dynamic?: boolean;
   /**
    * KiCad's group, such as `Basic Properties`.
    */
@@ -4727,6 +4996,29 @@ export type SetBoardSetupCommand = {
 };
 
 /**
+ * Replace a footprint's 3D model list, as the footprint dialog's OK does. `id` is a UUID or reference; a locked footprint changes too. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type SetFootprintModelsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_footprint_models";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The footprint: a UUID, or a reference designator such as `U3`.
+   */
+  id: string;
+  /**
+   * The whole list, in order; empty removes every model.
+   */
+  models: FootprintModel[];
+};
+
+/**
  * Add, change or remove a row of a footprint library table, as KiCad's Manage Footprint Libraries dialog does, and write the table in KiCad's format. The project table is the `fp-lib-table` beside the board, made if missing; `global: true` edits the global table in KiCad's settings directory instead. Only the table's own rows are edited: a `Table` row is one row, whatever table it names. `add` needs `row.uri`, takes `type` `KiCad` by default and appends the row unless `position` is given; `change` finds the row by `name` and sets the fields given, a rename included, and moves it to `position` if given; `remove` drops it. KiCad's checks on nicknames and URIs apply. The file is written at once: it isn't a board edit, has no undo and can't go in a batch. Gives the libraries as `list_libraries` does, after the change. Errors: `invalid_argument` (a check, or no settings directory for `global`), `not_found` (no row `name` in the table), `io`.
  */
 export type SetLibraryTableCommand = {
@@ -4756,9 +5048,36 @@ export type SetLibraryTableCommand = {
    */
   position?: number | null;
   /**
-   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
+   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set, left out when `position` only moves the row. Not given for `remove`.
    */
   row?: LibraryTableRow | null;
+};
+
+/**
+ * Replace a pad's layers and copper shapes, or a via's diameters, as their dialogs' OK does. `id` is a UUID or `REF.PAD`. A locked item, or a pad of a locked footprint, needs `include_locked`. KiCad's pad and via checks apply. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type SetPadstackCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_padstack";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The pad or via: a UUID, or `REF.PAD` such as `U3.2`.
+   */
+  id: string;
+  /**
+   * Change a locked item. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The whole padstack, as `get_item` gives it.
+   */
+  padstack: PadStack;
 };
 
 /**
@@ -4831,6 +5150,33 @@ export type SetPropertiesResult = {
 };
 
 /**
+ * Change what a zone's properties dialog edits, as its OK does: only the settings given change. A locked zone needs `include_locked`. Errors: `invalid_argument` (a setting the zone's kind hasn't got, a value outside KiCad's limits, a copper thieving zone), `not_found`, `revision_mismatch`.
+ */
+export type SetZoneSettingsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_zone_settings";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The zone's UUID.
+   */
+  id: string;
+  /**
+   * Change a locked zone. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The settings to change, in the shape `get_item` gives `zone_settings`.
+   */
+  settings: ZoneSettings;
+};
+
+/**
  * What a change set says of a change to Board Setup: each part it changed, as it is now.
  */
 export type SetupChanged = {
@@ -4838,6 +5184,10 @@ export type SetupChanged = {
    * The board's header sections (general, paper, title block, layers, setup, properties and variants) in replica text: a `kicad_pcb` with no items. A client takes its layers, design settings and properties. Left out when the board's setup didn't change.
    */
   board?: string | null;
+  /**
+   * The board's `embedded_fonts` and its own embedded files, with their data, in replica text: a `kicad_pcb` with no items. Left out when neither changed.
+   */
+  embedded?: string | null;
   /**
    * The net classes and assignments the board reads now, as a snapshot gives them, in the `.kicad_pro`'s `net_settings` form; empty for a board with no project file whose project is as it was read. Left out when the project didn't change.
    */
@@ -5091,6 +5441,11 @@ export type UnconnectedItem = {
 };
 
 /**
+ * Which annular rings a via keeps on layers it isn't connected on: KiCad's `UNCONNECTED_LAYER_MODE`.
+ */
+export type UnconnectedLayers = "keep_all" | "remove_except_start_and_end" | "remove_all" | "start_end_only";
+
+/**
  * The result of `list_unconnected`.
  */
 export type UnconnectedList = {
@@ -5154,7 +5509,159 @@ export type UngroupCommand = {
   include_locked?: boolean | null;
 };
 
+export type ZoneCornerSmoothing = "none" | "chamfer" | "fillet";
+
 /**
  * How `render_png` draws zone fills.
  */
 export type ZoneDisplay = "filled" | "outline" | "hidden";
+
+export type ZoneFill = "solid" | "hatch";
+
+export type ZoneHatchOffset = {
+  layer: string;
+  x_mm: number;
+  y_mm: number;
+};
+
+/**
+ * Which unconnected islands of a copper zone's fill are removed.
+ */
+export type ZoneIslandRemoval = "always" | "never" | "below_area_limit";
+
+/**
+ * What a rule area keeps out.
+ */
+export type ZoneKeepOut = {
+  footprints: boolean;
+  pads: boolean;
+  tracks: boolean;
+  vias: boolean;
+  zone_fills: boolean;
+};
+
+/**
+ * How a zone's outline is drawn. KiCad's dialogs offer all but `invisible`.
+ */
+export type ZoneOutlineDisplay = "line" | "hatched" | "fully_hatched" | "invisible";
+
+/**
+ * How a copper zone connects to the pads of its net.
+ */
+export type ZonePadConnection = "solid" | "thermal_reliefs" | "none" | "thermal_reliefs_pth";
+
+/**
+ * What a rule area places in itself.
+ */
+export type ZonePlacement = {
+  enabled: boolean;
+  /**
+   * The sheet's, component class's, group's or design block's name.
+   */
+  source: string;
+  source_type: ZonePlacementSource;
+};
+
+export type ZonePlacementSource = "sheet_name" | "component_class" | "group" | "design_block";
+
+/**
+ * A zone's settings, as `get_item` gives them and `set_zone_settings` takes them: what KiCad's three zone dialogs edit. `get_item` gives those of the zone's kind: every zone's `layers` to `hatch_pitch_mm`, a filled zone's `corner_smoothing` to `hatch_smoothing_amount`, a copper zone's `net` to `hatch_offsets`, and a rule area's `keep_out` and `placement`. In a command, a setting left out stays as it is.
+ */
+export type ZoneSettings = {
+  /**
+   * The fill's clearance from other copper, 0 to 100.
+   */
+  clearance_mm?: number | null;
+  /**
+   * The chamfer's distance or the fillet's radius.
+   */
+  corner_radius_mm?: number | null;
+  /**
+   * How the outline's corners are smoothed in the fill.
+   */
+  corner_smoothing?: ZoneCornerSmoothing | null;
+  /**
+   * Solid, or a hatch pattern.
+   */
+  fill_mode?: ZoneFill | null;
+  /**
+   * The gap between a hatch pattern's lines; at least `min_width_mm`.
+   */
+  hatch_gap_mm?: number | null;
+  /**
+   * The hatch's offset on each layer that has one. Given, it replaces them all.
+   */
+  hatch_offsets?: ZoneHatchOffset[] | null;
+  /**
+   * The hatch's angle, which a `frame` doesn't turn.
+   */
+  hatch_orientation_deg?: number | null;
+  /**
+   * The spacing of the outline's hatch marks, 0.1 to 2.
+   */
+  hatch_pitch_mm?: number | null;
+  /**
+   * How far the hatch corners are smoothed, 0 to 1.
+   */
+  hatch_smoothing_amount?: number | null;
+  /**
+   * The hatch corners' smoothing effort, 0 to 3.
+   */
+  hatch_smoothing_level?: number | null;
+  /**
+   * The width of a hatch pattern's lines; at least `min_width_mm`.
+   */
+  hatch_width_mm?: number | null;
+  /**
+   * Which unconnected islands of the fill are removed.
+   */
+  island_removal?: ZoneIslandRemoval | null;
+  /**
+   * What a rule area keeps out.
+   */
+  keep_out?: ZoneKeepOut | null;
+  /**
+   * The layers the zone is on: copper for a copper zone, others for a non-copper zone, any for a rule area.
+   */
+  layers?: string[] | null;
+  /**
+   * Whether the zone is locked.
+   */
+  locked?: boolean | null;
+  /**
+   * The area under which `below_area_limit` removes an island.
+   */
+  min_island_area_mm2?: number | null;
+  /**
+   * The narrowest copper or shape the fill keeps; at least 0.025 on a copper zone.
+   */
+  min_width_mm?: number | null;
+  /**
+   * The zone's name, taken as given.
+   */
+  name?: string | null;
+  /**
+   * Empty for no net.
+   */
+  net?: string | null;
+  /**
+   * How the outline is drawn.
+   */
+  outline_display?: ZoneOutlineDisplay | null;
+  /**
+   * How the fill connects to the pads of its net.
+   */
+  pad_connection?: ZonePadConnection | null;
+  /**
+   * What a rule area places in itself.
+   */
+  placement?: ZonePlacement | null;
+  /**
+   * The width of a thermal relief's spokes; at least `min_width_mm`.
+   */
+  spoke_width_mm?: number | null;
+  /**
+   * The gap a thermal relief leaves around a pad.
+   */
+  thermal_gap_mm?: number | null;
+};

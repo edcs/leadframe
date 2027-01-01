@@ -309,33 +309,38 @@ impl<'a> Build<'a> {
             }
             (NodeKind::Zone { layer, fill, .. }, _) => self.zone_connects(*layer, fill, item),
             (_, NodeKind::Zone { layer, fill, .. }) => self.zone_connects(*layer, fill, candidate),
-            _ => {
-                let shared = a.layers.0 & b.layers.0;
-                let all_cu = LayerSet::all_cu_mask().0;
-                let mut last = None;
-                let on_copper = layers_of(LayerSet(shared & all_cu)).any(|layer| {
-                    let shape = |n: u32| self.copper[n as usize].certain(layer);
-                    let (Some(x), Some(y)) = (shape(candidate), shape(item)) else {
-                        return false;
-                    };
-                    // The same two shapes give the same answer on the next layer.
-                    let pair = (std::ptr::from_ref(x), std::ptr::from_ref(y));
-                    last.replace(pair) != Some(pair) && x.collides(y)
-                });
-                on_copper
-                    || layers_of(LayerSet(shared & !all_cu)).any(|layer| {
-                        let shape = |n: u32| {
-                            let n = n as usize;
-                            let (node, copper) = (&self.nodes[n], &self.copper[n]);
-                            self.sources[n].certain_off_copper(self.board, node, copper, layer)
-                        };
-                        match (shape(candidate), shape(item)) {
-                            (Some(x), Some(y)) => x.collides(y),
-                            _ => false,
-                        }
-                    })
-            }
+            _ => self.shapes_collide(candidate, item),
         }
+    }
+
+    /// Whether the shapes of two items, neither a zone, touch on a layer they share, whatever
+    /// their nets.
+    pub(crate) fn shapes_collide(&self, candidate: u32, item: u32) -> bool {
+        let (a, b) = (&self.nodes[candidate as usize], &self.nodes[item as usize]);
+        let shared = a.layers.0 & b.layers.0;
+        let all_cu = LayerSet::all_cu_mask().0;
+        let mut last = None;
+        let on_copper = layers_of(LayerSet(shared & all_cu)).any(|layer| {
+            let shape = |n: u32| self.copper[n as usize].certain(layer);
+            let (Some(x), Some(y)) = (shape(candidate), shape(item)) else {
+                return false;
+            };
+            // The same two shapes give the same answer on the next layer.
+            let pair = (std::ptr::from_ref(x), std::ptr::from_ref(y));
+            last.replace(pair) != Some(pair) && x.collides(y)
+        });
+        on_copper
+            || layers_of(LayerSet(shared & !all_cu)).any(|layer| {
+                let shape = |n: u32| {
+                    let n = n as usize;
+                    let (node, copper) = (&self.nodes[n], &self.copper[n]);
+                    self.sources[n].certain_off_copper(self.board, node, copper, layer)
+                };
+                match (shape(candidate), shape(item)) {
+                    (Some(x), Some(y)) => x.collides(y),
+                    _ => false,
+                }
+            })
     }
 
     /// `checkZoneItemConnection`, without the vias that may take the zone's net.
@@ -664,7 +669,7 @@ impl Tree {
     }
 
     /// `Query` for what may touch `node`.
-    fn query(&self, node: &Node, visit: &mut impl FnMut(u32)) {
+    pub(crate) fn query(&self, node: &Node, visit: &mut impl FnMut(u32)) {
         self.query_bounds(&node.bounds, node.start_layer, node.end_layer, visit);
     }
 

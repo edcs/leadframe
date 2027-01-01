@@ -2,7 +2,7 @@
 // Deliberate differences: tables are read each time rows are asked for rather than held in a manager, so a change on disk shows at once; a missing global table is read as the first-run table `CreateGlobalTable` would write (one `Table` row named KiCad pointing at the stock table) without writing it; the traversal of nested tables and the merge of global and project rows are one pass, with KiCad's seen-set and its replace-in-place order; a table that can't be read or is referenced twice is listed as a row that doesn't load, where KiCad leaves it out; a nested table named by a disabled row is read for the seen-set and not listed, as in KiCad; rows of a type other than `KiCad` are listed as not loadable; `${PROJECTNAME}` and the date variables of `PROJECT::TextVarResolver` are not defined, only the board's text variables and `KIPRJMOD`; `LibraryConfig::from_variables` falls back to the library `leadframe libraries fetch` unpacked into Leadframe's data directory when KiCad isn't installed, or, when the pin has moved since, the newest copy an earlier Leadframe fetched with a notice to fetch again, which KiCad has no counterpart for; `write_table_file` doesn't check whether the file changed on disk since it was read, as an edit here reads the table straight before it writes it, and keeps no load stamp.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::env::{expand, versioned_env_var_name};
@@ -236,27 +236,7 @@ impl Libraries {
         board_dir: Option<&Path>,
         text_vars: &BTreeMap<String, String>,
     ) -> Vec<ResolvedRow> {
-        let settings_vars = self
-            .config
-            .settings_dir
-            .as_deref()
-            .map(environment_vars)
-            .unwrap_or_default();
-        let defaults = self.install_defaults();
-        let kiprjmod = board_dir.map(|d| d.to_string_lossy().into_owned());
-        let lookup = |name: &str| -> Option<String> {
-            if name == "KIPRJMOD"
-                && let Some(dir) = &kiprjmod
-            {
-                return Some(dir.clone());
-            }
-            text_vars
-                .get(name)
-                .or_else(|| self.config.env.get(name))
-                .or_else(|| settings_vars.get(name))
-                .or_else(|| defaults.get(name))
-                .cloned()
-        };
+        let lookup = self.lookup(board_dir, text_vars);
 
         let mut walk = Walk {
             vars: &lookup,
@@ -307,6 +287,119 @@ impl Libraries {
             }
         }
         order
+    }
+
+    /// A variable's value as a library path of the board in `board_dir` reads it: `KIPRJMOD`,
+    /// the project's text variables, the environment, the settings' variables, then KiCad's
+    /// install.
+    fn lookup<'a>(
+        &'a self,
+        board_dir: Option<&Path>,
+        text_vars: &'a BTreeMap<String, String>,
+    ) -> impl Fn(&str) -> Option<String> + 'a {
+        let settings_vars = self
+            .config
+            .settings_dir
+            .as_deref()
+            .map(environment_vars)
+            .unwrap_or_default();
+        let defaults = self.install_defaults();
+        let kiprjmod = board_dir.map(|d| d.to_string_lossy().into_owned());
+        move |name: &str| -> Option<String> {
+            if name == "KIPRJMOD"
+                && let Some(dir) = &kiprjmod
+            {
+                return Some(dir.clone());
+            }
+            text_vars
+                .get(name)
+                .or_else(|| self.config.env.get(name))
+                .or_else(|| settings_vars.get(name))
+                .or_else(|| defaults.get(name))
+                .cloned()
+        }
+    }
+
+    /// One table's own rows, as KiCad's Manage Footprint Libraries shows a tab: a `Table` row
+    /// as it stands and not the rows of the table it names, and disabled rows too. A missing
+    /// table is what [`Libraries::table_for_edit`] starts from.
+    pub fn table_rows(
+        &self,
+        scope: Scope,
+        board_dir: Option<&Path>,
+        text_vars: &BTreeMap<String, String>,
+    ) -> Result<Vec<ResolvedRow>, String> {
+        let dir = match scope {
+            Scope::Global => self.config.settings_dir.as_deref(),
+            Scope::Project => board_dir,
+        };
+        let (file, table) = match dir.map(|d| d.join(TABLE_FILE_NAME)) {
+            Some(file) if file.exists() => {
+                let file = resolve_symlinks(&file);
+                let table = read_table_file(&file)?;
+                (file, table)
+            }
+            _ => {
+                let first_run = (scope == Scope::Global)
+                    .then(|| self.first_run_table())
+                    .flatten();
+                (
+                    PathBuf::from(TABLE_FILE_NAME),
+                    first_run.unwrap_or_default(),
+                )
+            }
+        };
+        let lookup = self.lookup(board_dir, text_vars);
+        let walk = Walk {
+            vars: &lookup,
+            out: Vec::new(),
+        };
+        Ok(table
+            .rows
+            .iter()
+            .map(|row| {
+                if row.kind != "Table" {
+                    return walk.resolve(row, scope, row.hidden);
+                }
+                let read = read_table_file(&walk.nested_table(&file, &row.uri));
+                ResolvedRow {
+                    description: row.description.clone(),
+                    disabled: row.disabled,
+                    hidden: row.hidden,
+                    loads: !row.disabled && read.is_ok(),
+                    error: read.err().filter(|_| !row.disabled),
+                    ..unreadable_table(&row.name, &row.uri, scope, String::new())
+                }
+            })
+            .collect())
+    }
+
+    /// The variables the table editor lists under "Available path substitutions", by name: each
+    /// one a URI of `uris` names, with `KIPRJMOD` and KiCad's footprint and 3D model folders,
+    /// and its value, empty when nothing defines it.
+    pub fn path_variables<'u>(
+        &self,
+        board_dir: Option<&Path>,
+        uris: impl IntoIterator<Item = &'u str>,
+    ) -> Vec<(String, String)> {
+        let mut names: BTreeSet<String> = [
+            "KIPRJMOD".to_string(),
+            versioned_env_var_name("FOOTPRINT_DIR"),
+            versioned_env_var_name("3DMODEL_DIR"),
+        ]
+        .into();
+        for uri in uris {
+            names.extend(referenced_variables(uri));
+        }
+        let no_text_vars = BTreeMap::new();
+        let lookup = self.lookup(board_dir, &no_text_vars);
+        names
+            .into_iter()
+            .map(|name| {
+                let value = lookup(&name).unwrap_or_default();
+                (name, value)
+            })
+            .collect()
     }
 
     /// The file of the table an edit of `scope` writes: `fp-lib-table` in the settings
@@ -488,14 +581,7 @@ impl Walk<'_> {
         for row in &table.rows {
             let hidden = row.hidden || parent_hidden;
             if row.kind == "Table" {
-                let expanded = expand(&row.uri, self.vars);
-                let mut file = PathBuf::from(&expanded);
-                if file.is_relative()
-                    && let Some(dir) = path.parent()
-                {
-                    file = dir.join(file);
-                }
-                let file = resolve_symlinks(&file);
+                let file = self.nested_table(path, &row.uri);
                 let listed = emit && !row.disabled;
                 if seen.contains(&file) {
                     if listed {
@@ -523,6 +609,17 @@ impl Walk<'_> {
                 self.out.push(resolved);
             }
         }
+    }
+
+    /// The file a `Table` row of the table at `path` names, a relative one beside it.
+    fn nested_table(&self, path: &Path, uri: &str) -> PathBuf {
+        let mut file = PathBuf::from(expand(uri, self.vars));
+        if file.is_relative()
+            && let Some(dir) = path.parent()
+        {
+            file = dir.join(file);
+        }
+        resolve_symlinks(&file)
     }
 
     fn resolve(&self, row: &TableRow, scope: Scope, hidden: bool) -> ResolvedRow {
@@ -594,9 +691,10 @@ fn unreadable_table(name: &str, uri: &str, scope: Scope, error: String) -> Resol
     }
 }
 
-/// The name of a `${NAME}` or `$(NAME)` that expansion left in `text`.
-fn undefined_variable(text: &str) -> Option<String> {
+/// The names of the `${NAME}` and `$(NAME)` references in `text`, in order.
+fn referenced_variables(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
+    let mut names = Vec::new();
     let mut i = 0;
     while i + 2 < chars.len() {
         if chars[i] == '$' && (chars[i + 1] == '{' || chars[i + 1] == '(') {
@@ -609,13 +707,18 @@ fn undefined_variable(text: &str) -> Option<String> {
                         .chars()
                         .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
                 {
-                    return Some(name);
+                    names.push(name);
                 }
             }
         }
         i += 1;
     }
-    None
+    names
+}
+
+/// The name of a reference that expansion left in `text`.
+fn undefined_variable(text: &str) -> Option<String> {
+    referenced_variables(text).into_iter().next()
 }
 
 /// `WX_FILENAME::ResolvePossibleSymlinks`, where the file exists.

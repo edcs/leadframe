@@ -212,7 +212,6 @@ fn an_out_of_scope_page_says_which_project_owns_it() {
         ("teardrops", "zones"),
         ("length_tuning_patterns", "routing"),
         ("tuning_profiles", "routing"),
-        ("embedded_files", "browser"),
     ] {
         for command in ["get_board_setup", "set_board_setup"] {
             let e = run(

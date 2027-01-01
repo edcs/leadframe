@@ -1,12 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { get } from 'svelte/store';
 
+  import { contextMenu, type MenuEntry } from '../lib/actions';
   import { PointerController } from '../lib/drag';
   import { FrameLoop } from '../lib/frameloop';
   import { handleKey, handleKeyUp } from '../lib/keys';
   import { watchPixelRatio } from '../lib/pixelratio';
+  import { isMac, selectMode } from '../lib/selection';
+  import ContextMenu from './ContextMenu.svelte';
   import MeasureOverlay from './MeasureOverlay.svelte';
   import PickList from './PickList.svelte';
+  import SelectionBox from './SelectionBox.svelte';
   import SelectionMarker from './SelectionMarker.svelte';
   import type { BoardStore, ViewerLike } from '../lib/stores';
 
@@ -28,6 +33,8 @@
   let space = $state(false);
   let panning = $state(false);
   let dpr = $state(1);
+  /** The context menu, while it is open. */
+  let menu = $state<{ entries: MenuEntry[]; x: number; y: number } | null>(null);
 
   const redraw = $derived(store ? store.redraw : null);
   const measuring = $derived(store ? store.measure.active : null);
@@ -40,9 +47,34 @@
     return () => made?.dispose();
   });
 
-  function local(e: PointerEvent | WheelEvent) {
+  function local(e: MouseEvent) {
     const r = canvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) * dpr, y: (e.clientY - r.top) * dpr };
+  }
+
+  /** KiCad's right click: the menu acts on the selection, or with nothing selected on what
+   * is under the pointer, asking which where a click would. */
+  function oncontextmenu(e: MouseEvent) {
+    e.preventDefault();
+    // A right click during a dialog's pick does nothing: Esc gives the pick up.
+    if (!pointer || !store || !viewer || pointer.moving() || get(store.picking)) return;
+    const s = store;
+    const show = () => {
+      menu = { entries: contextMenu(s, isMac()), x: e.clientX, y: e.clientY };
+    };
+    if (get(s.selection).length === 0) {
+      const at = local(e);
+      const found = viewer.selection_candidates(at.x, at.y);
+      if (found.items.length > 1) {
+        s.offerChoices(found, at, 'replace', (id) => {
+          s.select([id]);
+          show();
+        });
+        return;
+      }
+      if (found.items.length === 1) s.select([found.items[0].id]);
+    }
+    show();
   }
 
   function onpointerdown(e: PointerEvent) {
@@ -55,7 +87,7 @@
     canvas.setPointerCapture(e.pointerId);
     store?.setShift(e.shiftKey);
     panning = e.button === 1 || (e.button === 0 && space);
-    pointer.down({ ...local(e), button: e.button, space });
+    pointer.down({ ...local(e), button: e.button, space, mode: selectMode(e, isMac()) });
     e.preventDefault();
   }
   function onpointermove(e: PointerEvent) {
@@ -64,6 +96,9 @@
     store.setShift(e.shiftKey);
     pointer.move(p);
     store.pointerAt(p);
+  }
+  function ondblclick(e: MouseEvent) {
+    pointer?.doubleClick({ button: e.button, mode: selectMode(e, isMac()) });
   }
   function onpointerleave() {
     store?.pointerAt(null);
@@ -87,12 +122,6 @@
     store?.setShift(e.shiftKey);
     // Esc during a drag abandons it and does nothing else.
     if (e.key === 'Escape' && pointer?.escape()) {
-      e.preventDefault();
-      return;
-    }
-    // R during a group drag does nothing: there is no turn for a group, and turning one
-    // member alone would break the group apart.
-    if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && pointer?.draggingGroup()) {
       e.preventDefault();
       return;
     }
@@ -185,7 +214,7 @@
   <div
     class="surface"
     role="img"
-    aria-label="Board view. Click an item to select it; drag a footprint or one of its pads to move the footprint, or a grouped item to move its whole group. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
+    aria-label="Board view. Click an item to select it, with Shift to add, Ctrl to toggle or Ctrl+Shift to remove; drag from empty board to select with a box; drag an item or the selection to move it, or press M and click where it goes; R turns and F flips the selection, or what is being moved; Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste, and a click puts down what is pasted; a right click opens the edit menu; Home fits the board. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
   >
     <canvas
       bind:this={canvas}
@@ -194,14 +223,19 @@
       {onpointerup}
       {onpointercancel}
       {onpointerleave}
+      {ondblclick}
       {onwheel}
-      oncontextmenu={(e) => e.preventDefault()}
+      {oncontextmenu}
     ></canvas>
   </div>
   {#if store && viewer}
     <SelectionMarker {store} {viewer} {width} {height} {dpr} />
+    <SelectionBox {store} {viewer} {width} {height} {dpr} />
     <PickList {store} {dpr} {width} {height} />
     <MeasureOverlay {store} {viewer} {width} {height} {dpr} />
+  {/if}
+  {#if menu}
+    <ContextMenu {...menu} label="Board" onclose={() => (menu = null)} />
   {/if}
 </div>
 

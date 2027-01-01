@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PAD* ), unbakeSize, unbakeSizeUniform) @ 97647cd
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. The pad's footprint is passed as its transform (`None` for a pad on its own), as the pad doesn't point at its footprint. Pad nets are always written, as the board writer does (`CTL_OMIT_PAD_NETS` is for footprint libraries). A polygon primitive with fewer than three points is left out: KiCad prints its width and fill with no opening `(gr_poly`, which unbalances the file. Text for a replica (`write_board_transport`) adds `(transport_lib_at x y angle)`, the library position and angle as held, and `(transport_zone_layers ...)`, every zone-layer override, in place of `zone_layer_connections`: neither is KiCad's, and a save writes neither.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. The pad's footprint is passed as its transform (`None` for a pad on its own), as the pad doesn't point at its footprint. Pad nets are always written, as the board writer does (`CTL_OMIT_PAD_NETS` is for footprint libraries). A polygon primitive with fewer than three points is left out: KiCad prints its width and fill with no opening `(gr_poly`, which unbalances the file. Text for a replica (`write_board_transport`) adds `(transport_lib_at x y angle)`, the library position and angle as held, and `(transport_zone_layers ...)`, every zone-layer override, in place of `zone_layer_connections`: neither is KiCad's, and a save writes neither. It also writes `remove_unused_layers` and `keep_end_layers` for a pad that isn't a plated hole when it holds a mode that removes layers, where a save writes them for a plated hole only.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `pad`.
@@ -355,7 +355,10 @@ pub(crate) fn format_pad(pad: &Pad, fp: Option<&TransformTrs>, board: Option<&Bo
     items.push(format_layers(pad.layer_set(), board));
 
     let pth = pad.attribute() == PadAttrib::Pth;
-    if pth {
+    // Text for a replica keeps the mode a pad of another type holds, which its Copper Layers
+    // property can set; a save writes it only for a plated hole.
+    let held = !pth && pad.remove_unconnected() && crate::writer::replica_text();
+    if pth || held {
         items.push(boolean("remove_unused_layers", pad.remove_unconnected()));
         if pad.remove_unconnected() {
             items.push(boolean("keep_end_layers", pad.keep_top_bottom()));

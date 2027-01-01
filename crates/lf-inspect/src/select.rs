@@ -1,8 +1,8 @@
-// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (collectAtPoint, FilterCollectorForHierarchy with aMultiselect false, GuessSelectionCandidates, hitTestDistance), pcbnew/pcb_group.cpp (getClosestGroup, getNestedGroup), and the GetCoverageArea overrides: pcbnew/board_item.cpp, pcbnew/footprint.cpp (GetCoverageArea, CoverageRatio), pcbnew/pad.cpp, pcbnew/pcb_shape.cpp, pcbnew/pcb_text.cpp, pcbnew/pcb_textbox.cpp, pcbnew/pcb_track.cpp, pcbnew/zone.cpp, pcbnew/pcb_group.cpp, pcbnew/pcb_drill_map.cpp @ 97647cd
-// Deliberate differences: no group is ever entered, and nothing is filtered by the selection filter or locks. `pruneObscuredSelectionCandidates` is left out, as KiCad's default visibility ratio of 1 leaves it out. Table cells aren't separate items, so a table is measured on its box. Distances and areas are taken on `crate::hit`'s shapes: a text is its box (grown by the margin for its area) rather than its glyphs, a pad's area is its largest layer's, a shape's area adds its pieces without removing their overlaps, a drill map's is a square per mark plus its outline strokes, overlaps counted twice, and a stroke's is its length times its width plus its round ends. A footprint's coverage ratio is sampled on a 48 by 48 grid over its hull rather than computed by polygon booleans: the index keeps each footprint's samples, those its pads cover and its texts' shapes, so a click only adds the texts (grown by its margin) and the other hits; and the count stops once it passes the 0.70 KiCad compares it with. `FilterCollectorForFootprints` isn't ported: it acts only on a footprint whose own layer is hidden, which the hit test already leaves out, or outside the high-contrast layers, which goes unfiltered here (its direct-hit rule applies only to such footprints too). The groups each hit was promoted to remember the hit the narrowing picks among their hits (`Candidates::promoted`), which KiCad doesn't need: a drag moves the whole group, as in KiCad, but turning a selected group turns the footprint under the click. Where the narrowing leaves a group more than one hit, it remembers the one with the smallest coverage area, where KiCad would ask with a menu. Markers don't exist here. The active-layer preference takes a plated pad's or via's layers less those it has no copper on, as hit testing does (`crate::hit`), where KiCad's `IsOnLayer` takes its whole span.
+// Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (collectAtPoint, selectCursor with the move's filter of pcbnew/tools/edit_tool_move_fct.cpp doMoveSelection, FilterCollectorForFreePads, FilterCollectorForLockedItems, itemPassesFilter's locked items, FilterCollectorForHierarchy, CollectMultiple for a box, GuessSelectionCandidates, hitTestDistance), pcbnew/pcb_group.cpp (getClosestGroup, getNestedGroup), and the GetCoverageArea overrides: pcbnew/board_item.cpp, pcbnew/footprint.cpp (GetCoverageArea, CoverageRatio), pcbnew/pad.cpp, pcbnew/pcb_shape.cpp, pcbnew/pcb_text.cpp, pcbnew/pcb_textbox.cpp, pcbnew/pcb_track.cpp, pcbnew/zone.cpp, pcbnew/pcb_group.cpp, pcbnew/pcb_drill_map.cpp @ 97647cd
+// Deliberate differences: no group is ever entered, and the selection filter is KiCad's as it starts, which only leaves out locked items, and it can't be changed. `pruneObscuredSelectionCandidates` is left out, as KiCad's default visibility ratio of 1 leaves it out. Table cells aren't separate items, so a table is measured on its box. Distances and areas are taken on `crate::hit`'s shapes: a text is its box (grown by the margin for its area) rather than its glyphs, a pad's area is its largest layer's, a shape's area adds its pieces without removing their overlaps, a drill map's is a square per mark plus its outline strokes, overlaps counted twice, and a stroke's is its length times its width plus its round ends. A footprint's coverage ratio is sampled on a 48 by 48 grid over its hull rather than computed by polygon booleans: the index keeps each footprint's samples, those its pads cover and its texts' shapes, so a click only adds the texts (grown by its margin) and the other hits; and the count stops once it passes the 0.70 KiCad compares it with. `FilterCollectorForFootprints` isn't ported: it acts only on a footprint whose own layer is hidden, which the hit test already leaves out, or outside the high-contrast layers, which goes unfiltered here (its direct-hit rule applies only to such footprints too). The groups each hit was promoted to remember the hit the narrowing picks among their hits (`Candidates::promoted`), which KiCad doesn't need. A selected group moves and turns as a whole, as in KiCad. Where the narrowing leaves a group more than one hit, it remembers the one with the smallest coverage area, where KiCad would ask with a menu. Markers don't exist here. A box selection has no lasso, filters on the board layers shown and not on high contrast or the footprint, value and reference switches, and takes a via stitching area's vias one by one, not the area. The active-layer preference takes a plated pad's or via's layers less those it has no copper on, as hit testing does (`crate::hit`), where KiCad's `IsOnLayer` takes its whole span.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a click selects. The hit test gives every item under the point; the selection tool
+//! What a click or a box selects. The hit test gives every item under the point; the selection tool
 //! then promotes items to their groups and narrows the list with KiCad's heuristics, and only
 //! asks with a menu when more than one item is left.
 
@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lf_board::{Board, BoardItem, GeneratorKind, ItemId, Kiid, PcbLayerId, ShapeKind};
 use lf_geom::flatten::arc_points;
-use lf_geom::{Vector2I, ki_round};
+use lf_geom::{IU_PER_MM, Vector2I, ki_round};
 
 use crate::hit::{HitOptions, P, Prim, dist, inside_rings, stroke_distance};
-use crate::index::{Inspector, max_error};
+use crate::index::{Inspector, bbox_inflate, bbox_union, max_error};
 
 /// What `selectPoint` reads besides the hit test's options: the size of a pixel, the view's
 /// size for footprints larger than it, and whether high contrast is on.
@@ -51,6 +51,120 @@ const COVER_SAMPLES: usize = 48;
 const FAR: i64 = i32::MAX as i64;
 
 impl Inspector {
+    /// `CollectMultiple` for a box: the items `SelectMultiple` takes, the box `area`
+    /// (`[x_min, y_min, x_max, y_max]` in board units) taking what lies wholly inside it when
+    /// `contained` (a box drawn left to right), else what it crosses. Only layers in
+    /// `visible` count. Items of a group give way to the top group, a footprint's children to
+    /// their footprint, and pads are taken only when nothing else is. In KiCad's order: by
+    /// position, rows before columns.
+    pub fn box_candidates(
+        &self,
+        board: &Board,
+        area: [f64; 4],
+        contained: bool,
+        visible: &BTreeSet<PcbLayerId>,
+    ) -> Vec<ItemId> {
+        let mut items = Vec::new();
+        let mut pads = Vec::new();
+        let mut grouped: BTreeSet<ItemId> = BTreeSet::new();
+        // A window around a whole group takes one of its members, promoted to the group below,
+        // and no member on its own.
+        let groups = self
+            .all_members()
+            .filter(|(id, _)| contained && matches!(board.item(id), Some(BoardItem::Group(_))));
+        for (group, members) in groups {
+            grouped.extend(members.iter().copied());
+            let holds = self.group_box(board, group, 0).is_some_and(|b| {
+                b[0] >= area[0] && b[1] >= area[1] && b[2] <= area[2] && b[3] <= area[3]
+            });
+            if holds
+                && let Some(member) = members.iter().find(|m| {
+                    self.selectable(board, m, visible, 0) && self.passes_lock_filter(board, m, true)
+                })
+            {
+                items.push(*member);
+            }
+        }
+        for id in self.candidates(&area) {
+            // Of a footprint's children, only fields, pads and texts are selectable on the
+            // board.
+            if self.owner(&id).is_some()
+                && !matches!(
+                    board.item(&id),
+                    Some(BoardItem::Field(_) | BoardItem::Pad(_) | BoardItem::Text(_))
+                )
+            {
+                continue;
+            }
+            if grouped.contains(&id)
+                || !self.selectable(board, &id, visible, 0)
+                || !self.passes_lock_filter(board, &id, true)
+                || !self.hit_box(board, &id, &area, contained)
+            {
+                continue;
+            }
+            if matches!(board.item(&id), Some(BoardItem::Pad(_))) {
+                pads.push(id);
+            } else {
+                items.push(id);
+            }
+        }
+        self.hierarchy_of_area(board, &mut items);
+        if items.is_empty() {
+            items = pads;
+            self.hierarchy_of_area(board, &mut items);
+        }
+        let mut placed: Vec<((i32, i32, u64), ItemId)> = items
+            .into_iter()
+            .map(|id| {
+                let at = self.area_position(board, &id);
+                ((at.y, at.x, self.rank_of(&id)), id)
+            })
+            .collect();
+        placed.sort_unstable_by_key(|(key, _)| *key);
+        placed.dedup_by_key(|(_, id)| *id);
+        placed.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// `FilterCollectorForHierarchy( aCollector, true )`: groups for their members, and no
+    /// child beside its footprint.
+    fn hierarchy_of_area(&self, board: &Board, items: &mut Vec<ItemId>) {
+        let found: BTreeSet<ItemId> = items.iter().copied().collect();
+        self.filter_collector_for_hierarchy(board, items);
+        items.retain(|id| !self.owner(id).is_some_and(|fp| found.contains(fp)));
+    }
+
+    /// `PCB_GROUP::GetBoundingBox`: its members' boxes, grown by 0.25 mm.
+    fn group_box(&self, board: &Board, id: &ItemId, depth: usize) -> Option<[f64; 4]> {
+        let mut bbox = None;
+        for member in self.members_of(id) {
+            let b = match board.item(member) {
+                Some(BoardItem::Group(_) | BoardItem::Generator(_)) if depth < 64 => {
+                    self.group_box(board, member, depth + 1)
+                }
+                _ => self.entry(member).and_then(|e| e.bbox),
+            };
+            bbox = bbox_union(bbox, b);
+        }
+        bbox.map(|b| bbox_inflate(&b, 0.25 * IU_PER_MM))
+    }
+
+    /// `GetPosition()`, a group's being its box's centre.
+    fn area_position(&self, board: &Board, id: &ItemId) -> Vector2I {
+        board
+            .item(id)
+            .and_then(|item| self.position(board, id, item))
+            .or_else(|| {
+                self.group_box(board, id, 0).map(|b| {
+                    Vector2I::new(
+                        ((b[0] + b[2]) / 2.0).round() as i32,
+                        ((b[1] + b[3]) / 2.0).round() as i32,
+                    )
+                })
+            })
+            .unwrap_or_default()
+    }
+
     /// `collectAtPoint` for a plain click: the hits under `at`, each child of a group
     /// promoted to its top-level group, then `GuessSelectionCandidates` when more than one
     /// is left. KiCad selects `items` when there is one and asks with a menu otherwise.
@@ -61,6 +175,7 @@ impl Inspector {
         opts: &SelectOptions,
     ) -> Candidates {
         let mut items = self.hit_test(board, at, &opts.hit);
+        items.retain(|id| self.passes_lock_filter(board, id, false));
         let stands_for = self.filter_collector_for_hierarchy(board, &mut items);
         // Each group stands for the hit the narrowing picks among those it was promoted
         // from, so a drag or a turn acts on what the click landed on, not on the first hit
@@ -94,7 +209,104 @@ impl Inspector {
         }
     }
 
-    /// `FilterCollectorForHierarchy( aCollector, false )` with no group entered: an item in a
+    /// `collectAtPoint` for an edit action with nothing selected, as `RequestSelection` makes
+    /// it for a move (`SelectionCursor` with the move's filter): a click's hits, then, before
+    /// the narrowing, items of a group given to the group, pads to their footprints and locked
+    /// items left out. KiCad moves `items` when there is one and asks with a menu otherwise.
+    pub fn move_candidates(&self, board: &Board, at: Vector2I, opts: &SelectOptions) -> Candidates {
+        let mut items = self.hit_test(board, at, &opts.hit);
+        items.retain(|id| self.passes_lock_filter(board, id, false));
+        self.filter_collector_for_hierarchy(board, &mut items);
+        // Multiselect hierarchy: a footprint in the hits drops its own children.
+        let whole: BTreeSet<ItemId> = items.iter().copied().collect();
+        items.retain(|id| !self.owner(id).is_some_and(|fp| whole.contains(fp)));
+        // `FilterCollectorForFreePads`: each pad's footprint joins the end.
+        let mut footprints = Vec::new();
+        items.retain(|id| {
+            if matches!(board.item(id), Some(BoardItem::Pad(_)))
+                && let Some(fp) = self.owner(id)
+            {
+                footprints.push(*fp);
+                return false;
+            }
+            true
+        });
+        for fp in footprints {
+            if !items.contains(&fp) {
+                items.push(fp);
+            }
+        }
+        items.retain(|id| !self.holds_locked(board, id));
+        let mut more = Vec::new();
+        if items.len() > 1 {
+            self.guess_selection_candidates(board, at, opts, &mut items, &mut more);
+        }
+        Candidates {
+            items,
+            more,
+            promoted: BTreeMap::new(),
+        }
+    }
+
+    /// `itemPassesFilter` with KiCad's filter as it starts, which leaves out locked items: one
+    /// locked itself or by a group, or a child of a locked footprint. A click, but not a box
+    /// (`multi`), still takes a pad.
+    pub fn passes_lock_filter(&self, board: &Board, id: &ItemId, multi: bool) -> bool {
+        if !multi && matches!(board.item(id), Some(BoardItem::Pad(_))) {
+            return true;
+        }
+        !self.is_locked(board, id) && !self.owner(id).is_some_and(|fp| self.is_locked(board, fp))
+    }
+
+    /// `FilterCollectorForLockedItems` for a selection a move takes: whether the item is
+    /// locked ([`BOARD_ITEM::IsLocked`], a child of a locked footprint too), or is a group or
+    /// generator holding a locked item at any depth (`HasLockedDescendant`, which leaves a
+    /// footprint's children out).
+    pub fn holds_locked(&self, board: &Board, id: &ItemId) -> bool {
+        if self.is_locked(board, id) || self.owner(id).is_some_and(|fp| self.is_locked(board, fp)) {
+            return true;
+        }
+        let mut seen = BTreeSet::from([*id]);
+        let mut stack = match board.item(id) {
+            Some(item @ (BoardItem::Group(_) | BoardItem::Generator(_))) => {
+                Board::member_uuids(item)
+            }
+            _ => return false,
+        };
+        while let Some(member) = stack.pop() {
+            if !seen.insert(member) {
+                continue;
+            }
+            let Some(item) = board.item(&member) else {
+                continue;
+            };
+            if item.own_lock() == Some(true) {
+                return true;
+            }
+            if matches!(item, BoardItem::Group(_) | BoardItem::Generator(_)) {
+                stack.extend(Board::member_uuids(item));
+            }
+        }
+        false
+    }
+
+    /// `BOARD_ITEM::IsLocked`: the item's own lock, or a group's or generator's that holds it
+    /// at any depth.
+    fn is_locked(&self, board: &Board, id: &ItemId) -> bool {
+        let mut at = *id;
+        let mut seen = BTreeSet::new();
+        loop {
+            if board.item(&at).and_then(BoardItem::own_lock) == Some(true) {
+                return true;
+            }
+            match self.group_of(&at) {
+                Some(up) if seen.insert(at) => at = *up,
+                _ => return false,
+            }
+        }
+    }
+
+    /// `FilterCollectorForHierarchy` with no group entered: an item in a
     /// group (an item in a footprint by its footprint's group) gives way to the top-level
     /// group, unless it is a via stitching area's via, which is selected alone. Gives each
     /// group's hits, in the order they were found.

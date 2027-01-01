@@ -186,7 +186,7 @@ jobs:
       - name: Run the font tests with the corpus fonts
         run: |
           cargo test -j 8 -p lf-font -- --test-threads=8
-          cargo test -j 8 -p lf-api --test outline_text --test fonts --test properties --test add_items --test clipboard --test global_edit --test libraries -- --test-threads=8
+          cargo test -j 8 -p lf-api --test outline_text --test fonts --test properties --test add_items --test clipboard --test global_edit --test libraries --test setup_embedded_files -- --test-threads=8
           cargo test -j 8 -p lf-server --lib -- --test-threads=8 project::
         env:
           LEADFRAME_REQUIRE_FONTS: "1"

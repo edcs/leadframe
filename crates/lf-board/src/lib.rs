@@ -76,7 +76,7 @@ pub mod typeinfo;
 pub mod zone;
 
 pub use arena::Arena;
-pub use board::{Board, BoardChild, BoardError, BoardSetup, Header, Variant};
+pub use board::{Board, BoardChild, BoardEmbedded, BoardError, BoardSetup, Header, Variant};
 pub use board_index::BoardIndex;
 pub use board_item::BoardItem;
 pub use board_stackup::{
@@ -90,8 +90,8 @@ pub use design_settings::{
     NetSettings, ZoneLayerProperties,
 };
 pub use eda_text::{
-    DynOutlineFont, EdaText, FontResolver, HorizAlign, OutlineFont, RenderCache, TextAttributes,
-    VertAlign,
+    DynOutlineFont, EdaText, FontFile, FontResolver, HorizAlign, OutlineFont, RenderCache,
+    TextAttributes, VertAlign,
 };
 pub use effective_shape::{Flash, effective_shape};
 pub use flashing::{Flashing, pad_flashes, via_flashes};

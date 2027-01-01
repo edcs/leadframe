@@ -1,7 +1,10 @@
+// Ported from KiCad: pcbnew/tools/pcb_actions.cpp and common/tool/actions.cpp (the default hotkeys) @ 97647cd
+// Deliberate differences: Cmd+0 fits only with Cmd, as Ctrl+0 is the browser's zoom reset. Redo has no Ctrl+Y. Ctrl+C and Ctrl+X are the browser's while nothing is selected or text of the page is. No key acts on the board while a dialog is open, Position Relative To's too, which KiCad leaves open beside the board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keyboard shortcuts.
 import { get } from 'svelte/store';
 
+import * as actions from './actions';
 import type { BoardStore } from './stores';
 
 export interface KeyLike {
@@ -10,6 +13,10 @@ export interface KeyLike {
   metaKey: boolean;
   shiftKey: boolean;
   altKey?: boolean;
+  /** The physical key, for Alt combinations a Mac types another character for. */
+  code?: string;
+  /** Something nearer the key has taken it. */
+  defaultPrevented?: boolean;
   /** True for the presses a held key repeats. */
   repeat?: boolean;
   /** The element the key went to (an `EventTarget` in the browser). */
@@ -36,10 +43,32 @@ function spaceIsTheElements(raw: unknown): boolean {
   return typing(raw) || tag === 'BUTTON' || tag === 'INPUT';
 }
 
+/** The action a plain key runs. Shift+R is the only one Shift changes. */
+function plainAction(key: string, shift: boolean): actions.Action | null {
+  if (key === 'r') return shift ? actions.rotateCw : actions.rotateCcw;
+  if (key === 'delete' || key === 'backspace') return shift ? null : actions.deleteSelection;
+  if (shift) return null;
+  if (key === 'f') return actions.flip;
+  if (key === 'l') return actions.toggleLock;
+  if (key === 'e') return actions.properties;
+  if (key === 'a') return actions.placeFootprint;
+  return null;
+}
+
 /** Runs the shortcut for a key press. True when it was one. */
 export function handleKey(e: KeyLike, store: BoardStore): boolean {
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
+  // With a dialog open no key is the board's. Esc during a pick gives up the pick alone.
+  if (get(store.dialog) !== null) {
+    if (mod && key === 's') e.preventDefault();
+    else if (key === 'escape' && get(store.picking) !== null) {
+      e.preventDefault();
+      if (get(store.pickChoices) !== null) store.closeChoices();
+      else store.cancelPick();
+    } else return false;
+    return true;
+  }
   // Saving works from a text field too; the browser's own Save page dialog never helps.
   if (mod && key === 's') {
     e.preventDefault();
@@ -62,26 +91,86 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     store.cycleHighContrast();
     return true;
   }
+  // During a move Ctrl+Z puts the items back, as KiCad's move tool takes Undo, and redo does
+  // nothing.
+  const mover = store.mover;
   if (mod && key === 'z') {
     e.preventDefault();
+    if (mover?.moving()) {
+      if (!e.shiftKey) mover.escape();
+      return true;
+    }
     void (e.shiftKey ? store.redo() : store.undo());
     return true;
   }
-  if (mod) return false;
-  if (key === 'r') {
+  const alt = e.altKey ?? false;
+  if (mod) {
+    if (alt) return false;
+    if (key === 'd') {
+      e.preventDefault();
+      if (!e.repeat) void (e.shiftKey ? actions.duplicateIncrement : actions.duplicate)(store);
+      return true;
+    }
+    if (key === 'a') {
+      e.preventDefault();
+      void (e.shiftKey ? actions.unselectAll : actions.selectAll)(store);
+      return true;
+    }
+    if (key === 'c' || key === 'x') {
+      // With nothing selected, or text of the page selected, the key is the browser's.
+      const text = globalThis.getSelection?.()?.toString() ?? '';
+      if (e.shiftKey || get(store.selection).length === 0 || text !== '') return false;
+      e.preventDefault();
+      if (!e.repeat) void (key === 'c' ? actions.copy : actions.cut)(store);
+      return true;
+    }
+    if (key === 'v') {
+      e.preventDefault();
+      if (!e.repeat) void (e.shiftKey ? actions.pasteSpecial : actions.paste)(store);
+      return true;
+    }
+    if (key === '0' && e.metaKey && !e.shiftKey) {
+      e.preventDefault();
+      store.fit();
+      return true;
+    }
+    return false;
+  }
+  // KiCad's Swap. A Mac's Option+S types another character, so the physical key counts too.
+  if (alt && !e.shiftKey && (key === 's' || (e.code === 'KeyS' && !/^[a-z]$/.test(key)))) {
     e.preventDefault();
-    void store.rotateSelected();
+    if (!e.repeat) void actions.swap(store);
+    return true;
+  }
+  // KiCad's Move Exactly and Position Relative To.
+  if (e.shiftKey && !alt && (key === 'm' || key === 'p')) {
+    e.preventDefault();
+    if (!e.repeat) void (key === 'm' ? actions.moveExactly : actions.positionRelative)(store);
+    return true;
+  }
+  // KiCad's Move.
+  if (key === 'm' && !e.shiftKey && !alt) {
+    e.preventDefault();
+    if (!e.repeat) mover?.startMoveTool();
+    return true;
+  }
+  const action = alt ? null : plainAction(key, e.shiftKey);
+  if (action) {
+    e.preventDefault();
+    // Only a turn repeats with a held key: a second Delete would take the footprint of a pad.
+    if (!e.repeat || key === 'r') void action(store);
+    return true;
+  }
+  if (key === 'home') {
+    if (e.defaultPrevented) return false;
+    e.preventDefault();
+    store.fit();
     return true;
   }
   // KiCad's Select Connection. The measure and local ratsnest tools pass it on, as KiCad's do.
   if (key === 'u' && !e.shiftKey && !(e.altKey ?? false)) {
     e.preventDefault();
     store.expandConnection();
-    return true;
-  }
-  if (key === 'f') {
-    e.preventDefault();
-    store.fit();
     return true;
   }
   if (key === '`') {
@@ -108,7 +197,7 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     if (get(store.pickChoices) !== null) store.closeChoices();
     else if (store.measure.escape()) return true;
     else if (store.localRatsnest.escape()) return true;
-    else if (get(store.selection) !== null) store.select(null);
+    else if (get(store.selection).length > 0) store.select([]);
     else store.clearHighlight();
     return true;
   }

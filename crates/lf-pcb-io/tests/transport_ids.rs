@@ -446,3 +446,72 @@ fn the_header_text_carries_the_setup() {
         assert_eq!(read, given, "{file}");
     }
 }
+
+/// A line's ending of style `none` with sizes of its own, as the Properties panel leaves one
+/// when a length is typed before a shape is chosen: a save writes no ending, where text for
+/// transport keeps the sizes.
+#[test]
+fn transport_text_keeps_the_sizes_of_a_line_ending_with_no_style() {
+    let mut board = read_board(
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
+         (general (thickness 1.6)) (paper \"A4\")
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (37 \"F.SilkS\" user))
+         (gr_line (start 0 0) (end 10 0) (stroke (width 0.1) (type solid)) (layer \"F.SilkS\")
+           (uuid \"00000000-0000-4000-8000-000000000002\")))",
+    )
+    .unwrap();
+    let id = *board.items().next().unwrap().0;
+    let Some(BoardItem::Shape(shape)) = board.item_mut(&id) else {
+        panic!("not a shape");
+    };
+    shape.start_ending.length = 100_000;
+    shape.end_ending.width = 200_000;
+    let ends = |board: &Board| match board.item(&id) {
+        Some(BoardItem::Shape(s)) => (s.start_ending, s.end_ending),
+        _ => panic!("not a shape"),
+    };
+    let sent = read_board(&write_board_transport(&board).unwrap()).unwrap();
+    assert_eq!(ends(&sent), ends(&board));
+    let saved = write_board(&board).unwrap();
+    assert!(
+        !saved.contains("start_shape") && !saved.contains("end_shape"),
+        "{saved}"
+    );
+}
+
+/// A surface-mount pad told to remove its unused layers, as its Copper Layers property can:
+/// a save writes the mode for a plated hole only, where text for transport keeps it.
+#[test]
+fn transport_text_keeps_a_surface_mount_pads_unused_layer_mode() {
+    let mut board = read_board(
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
+         (general (thickness 1.6)) (paper \"A4\")
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) (13 \"F.Paste\" user))
+         (footprint \"R\" (layer \"F.Cu\") (at 10 10)
+           (uuid \"00000000-0000-4000-8000-000000000003\")
+           (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\" \"F.Mask\" \"F.Paste\")
+             (uuid \"00000000-0000-4000-8000-000000000004\"))))",
+    )
+    .unwrap();
+    let mode = |board: &Board| {
+        board
+            .items()
+            .find_map(|(_, item)| match item {
+                BoardItem::Pad(p) => Some(p.padstack.unconnected_layer_mode),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let pad = board
+        .items()
+        .find_map(|(id, item)| matches!(item, BoardItem::Pad(_)).then_some(*id))
+        .unwrap();
+    let Some(BoardItem::Pad(p)) = board.item_mut(&pad) else {
+        panic!("not a pad");
+    };
+    p.set_keep_top_bottom(true);
+    let sent = read_board(&write_board_transport(&board).unwrap()).unwrap();
+    assert_eq!(mode(&sent), mode(&board));
+    let saved = write_board(&board).unwrap();
+    assert!(!saved.contains("remove_unused_layers"), "{saved}");
+}

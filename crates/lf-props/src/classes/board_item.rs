@@ -322,7 +322,7 @@ pub(crate) fn get_layer(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFra
     layer_value(layer(item))
 }
 
-fn set_layer_prop(
+pub(crate) fn set_layer_prop(
     board: &Board,
     _: &ItemId,
     item: &mut BoardItem,

@@ -15,8 +15,8 @@ use lf_board::drill_symbol_assigner::{
     resolve_drill_symbols_by_item, resolve_hole_entries,
 };
 use lf_board::{
-    Board, BoardItem, DrillMap, Footprint, HorizAlign, ItemId, Point as PcbPoint, Target,
-    TextAttributes, VertAlign, font,
+    Board, BoardItem, DrillMap, Footprint, HorizAlign, ItemId, ItemTransform, Point as PcbPoint,
+    Target, TextAttributes, VertAlign, font,
 };
 use lf_geom::shape_polygon::transform_oval_to_polygon;
 use lf_geom::{EdaAngle, Vector2I};
@@ -424,27 +424,28 @@ pub(super) fn draw_drill_symbols(ctx: &Context, sink: &mut Sink, hole: &ItemId) 
         return;
     };
     // The marks were resolved where the hole stands on the board.
-    let moved_by = match ctx.moved {
-        Some(moved) if moved.contains_key(hole) => ctx.moved_by,
-        _ => Vector2I::default(),
+    let (turns, moved_by) = match ctx.moved {
+        Some(moved) if moved.contains_key(hole) => (ctx.turns, ctx.moved_by),
+        _ => (&[][..], Vector2I::default()),
     };
     // The marks are placed in the board frame.
     let previous = sink.transform.take();
     for map in &ctx.drill.maps {
         sink.draw(RenderLayer::DrillSymbol(map.layer), |m| {
-            draw_drill_marks(ctx, m, map, entries, moved_by)
+            draw_drill_marks(ctx, m, map, entries, turns, moved_by)
         });
     }
     sink.transform = previous;
 }
 
-/// `drawDrillMarks`: each entry's mark that `map` covers, moved by the map's offset and by
-/// `moved_by`, a drag preview's offset for a hole it moves.
+/// `drawDrillMarks`: each entry's mark that `map` covers, moved by the map's offset and, for a
+/// hole a drag preview moves, turned by `turns` and moved by `moved_by`.
 fn draw_drill_marks(
     ctx: &Context,
     m: &mut Mesh,
     map: &DrillMap,
     entries: &[DrillSymbolEntry],
+    turns: &[ItemTransform],
     moved_by: Vector2I,
 ) {
     let width = f64::from(ctx.drill.symbol_width);
@@ -455,7 +456,8 @@ fn draw_drill_marks(
             continue;
         }
         // The mark is displaced from the hole it reports.
-        let pos = entry.position + map.offset + moved_by;
+        let at = turns.iter().fold(entry.position, |p, t| t.point(p));
+        let pos = at + map.offset + moved_by;
         let p = point(pos);
         if entry.symbol.mark_mode == DrillMarkMode::Shape {
             let shape = curated_shape(entry.symbol.shape_index);

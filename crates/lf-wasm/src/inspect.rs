@@ -1,18 +1,26 @@
-// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; GetArcAnchors; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), libs/kimath/src/geometry/oval.cpp (KIGEOM::GetOvalKeyPoints), libs/kimath/src/geometry/shape_utils.cpp (KIGEOM::GetCircleKeyPoints), libs/kimath/src/geometry/shape_segment.cpp (SHAPE_SEGMENT::BySizeAndCenter), pcbnew/pcb_selection_tool.cpp (selectPoint, and selectCursor for Select Connection: the items under the cursor, through lf_inspect's hit test, and the narrowing collectAtPoint does, through lf_inspect's port of GuessSelectionCandidates), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance) @ 97647cd
+// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; GetArcAnchors; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), libs/kimath/src/geometry/oval.cpp (KIGEOM::GetOvalKeyPoints), libs/kimath/src/geometry/shape_utils.cpp (KIGEOM::GetCircleKeyPoints), libs/kimath/src/geometry/shape_segment.cpp (SHAPE_SEGMENT::BySizeAndCenter), pcbnew/pcb_selection_tool.cpp (selectPoint, and selectCursor for Select Connection: the items under the cursor, through lf_inspect's hit test, and the narrowing collectAtPoint does, through lf_inspect's port of GuessSelectionCandidates), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance), pcbnew/pcb_selection_tool.cpp (CollectMultiple, through lf_inspect's port; Main: a drag of a zone starts on its outline only), pcbnew/dialogs/dialog_track_via_properties.cpp (TransferDataFromWindow: the connected tracks, the shorted nets and the pads that change net) @ 97647cd
 // Deliberate differences: a pad's outline anchors come from its F.Cu shape only, not from each of its padstack's layers; a custom pad's outline points and a pad's hole points aren't ported. A footprint snaps by its origin only, not by the centre of its box. A table, a drill map, a text box, a dimension and a zone don't snap. KiCad's magnetic settings, selection filter, high-contrast filter and grid and construction-geometry snaps aren't ported; an item snaps when one of its layers is shown. A polygon's nearest point on its outline isn't an anchor. A hit's label is Leadframe's own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the viewer answers about the board under it: the items under a pixel, an item's
 //! description, `find`, the nets, a measurement, and the board point a pixel is at, with and
 //! without snapping. They are the server's answers from the same query core, in the same JSON
-//! shapes: `describe` carries what `get_item` does, less the board file text.
+//! shapes: `describe` carries what `get_item` does, less the board file text. A footprint's
+//! `fields` are its field items, each by ID and name.
 
-use lf_board::{Board, BoardItem, ItemId, Kiid, PcbLayerId};
+use std::collections::BTreeSet;
+
+use lf_api::describe::Target;
+use lf_api::result::FootprintModel;
+use lf_api::result::PadStack;
+use lf_api::setup::physical_stackup::rows_for_layers;
+use lf_board::net_settings::pattern_matcher;
+use lf_board::{Board, BoardItem, Flash, ItemId, Kiid, LayerSet, PcbLayerId, effective_shape};
 use lf_geom::{EdaAngle, Vector2I};
 use lf_inspect::{
     Frame, Geometry, GeometryOptions, HitOptions, MeasureError, MeasureTarget, PointMm, Query,
     QueryError, ResolvedFrame, SelectOptions, item_geometry, item_net, item_properties, kind_name,
-    missing_connections, net_list_with, unconnected_item,
+    missing_connections, net_list_with, pad_outline, unconnected_item,
 };
 use lf_render::{Emphasis, HighContrast, LayerPreset, RatsnestMode, ViewOptions, ZoneDisplay};
 use serde::Deserialize;
@@ -24,6 +32,27 @@ use crate::replica::{Replica, field_text};
 /// `m_accuracy`, `KiROUND( 5 * m_onePixelInIU )`. The canvas counts device pixels, so the hit
 /// test scales it by the replica's pixel ratio, as the measure tool does its snap radius.
 const HIT_TOLERANCE_PX: f64 = 5.0;
+
+/// A pad's copper shapes as a `PadStack` would give them, for the pad dialog's preview:
+/// `{position, layers: [{layer, polygons}]}` in mm on the page, one layer for each entry.
+pub fn preview_pad(replica: &Replica, id: &str, stack_json: &str) -> Result<Value, String> {
+    let stack: PadStack =
+        serde_json::from_str(stack_json).map_err(|e| format!("not a padstack: {e}"))?;
+    let (_, frame) = frame_of(replica, "")?;
+    let board = replica.board();
+    let (pad, fp) = lf_api::tools::preview_pad(board, id, &stack).map_err(|e| e.message.clone())?;
+    let layers: Vec<Value> = stack
+        .copper_layers
+        .iter()
+        .filter_map(|entry| {
+            let layer = PcbLayerId::from_name(&entry.layer)?;
+            let polygons = pad_outline(board, &pad, fp.as_ref(), layer, &frame);
+            Some(json!({"layer": entry.layer, "polygons": polygons}))
+        })
+        .collect();
+    let position = frame.to_frame(pad.position(fp.as_ref()));
+    Ok(json!({"position": position, "layers": layers}))
+}
 
 /// The frame JSON gives, or the page frame for no text, `null` or a blank.
 fn frame_of(replica: &Replica, json: &str) -> Result<(Frame, ResolvedFrame), String> {
@@ -185,6 +214,16 @@ fn summary(replica: &Replica, id: &ItemId) -> Option<Value> {
 /// `{id, kind, label}`, as `hits` gives, and a group's has `from`, the item under the click it
 /// was promoted from.
 pub fn selection_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value, String> {
+    candidates(replica, px, py, false)
+}
+
+/// As [`selection_candidates`], for what M takes with nothing selected
+/// ([`lf_inspect::Inspector::move_candidates`]).
+pub fn move_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value, String> {
+    candidates(replica, px, py, true)
+}
+
+fn candidates(replica: &Replica, px: f64, py: f64, moving: bool) -> Result<Value, String> {
     if !px.is_finite() || !py.is_finite() {
         return Ok(json!({"items": [], "more": []}));
     }
@@ -198,10 +237,12 @@ pub fn selection_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value
         viewport: Some((width * camera.iu_per_px, height * camera.iu_per_px)),
         high_contrast: replica.view().high_contrast != HighContrast::Normal,
     };
-    let found = replica
-        .scene()
-        .inspector(board)
-        .selection_candidates(board, at, &opts);
+    let inspector = replica.scene().inspector(board);
+    let found = if moving {
+        inspector.move_candidates(board, at, &opts)
+    } else {
+        inspector.selection_candidates(board, at, &opts)
+    };
     // A group stands for the item the click landed on: `from` names it, so a drag on a
     // grouped footprint can move that footprint.
     let list = |ids: &[ItemId]| -> Vec<Value> {
@@ -215,12 +256,55 @@ pub fn selection_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value
             })
             .collect()
     };
-    Ok(json!({"items": list(&found.items), "more": list(&found.more)}))
+    let mut out = json!({"items": list(&found.items), "more": list(&found.more)});
+    // A zone hit on its fill alone, not its outline: a drag from there draws a box.
+    let inspector = replica.scene().inspector(board);
+    for entry in out["items"].as_array_mut().into_iter().flatten() {
+        if let Some(id) = entry["id"].as_str().and_then(Kiid::parse)
+            && matches!(board.item(&id), Some(BoardItem::Zone(_)))
+            && !inspector.on_zone_outline(&id, at, opts.hit.tolerance_iu)
+        {
+            entry["fill"] = json!(true);
+        }
+    }
+    Ok(out)
+}
+
+/// The IDs a box selection takes, the box between two corners in page millimetres: what lies
+/// wholly inside it, or with `crossing` what it crosses, on the layers shown.
+pub fn items_in_box(
+    replica: &Replica,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    crossing: bool,
+) -> Result<Value, String> {
+    if ![x1, y1, x2, y2].iter().all(|v| v.is_finite()) {
+        return Err("a corner was not finite".into());
+    }
+    let iu = |mm: f64| (mm * lf_geom::IU_PER_MM).round();
+    let area = [
+        iu(x1.min(x2)),
+        iu(y1.min(y2)),
+        iu(x1.max(x2)),
+        iu(y1.max(y2)),
+    ];
+    let board = replica.board();
+    let visible = replica.mask().layers.seq().into_iter().collect();
+    let ids: Vec<String> = replica
+        .scene()
+        .inspector(board)
+        .box_candidates(board, area, !crossing, &visible)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    to_value(&ids)
 }
 
 /// What the server's `get_item` carries, less the file text and the footprint and pad
 /// summaries: `{id, kind, owner, net, net_classes, copper_layers, properties, geometry,
-/// approximate}` (`net` is null for an item with none; `copper_layers`, from the replica's
+/// approximate}`, a footprint's `models` as `get_item` gives them (`net` is null for an item with none; `copper_layers`, from the replica's
 /// connectivity, is there for a pad or a via only) and the `frame` when one was given.
 pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, String> {
     let (given, resolved) = frame_of(replica, frame)?;
@@ -242,6 +326,25 @@ pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, Strin
     if let Some(net) = item_net(item) {
         map.insert("net_classes".into(), json!(inspector.net_classes(net)));
     }
+    if let BoardItem::Pad(pad) = item {
+        let transform = inspector.owner(&key).and_then(|o| match board.item(o) {
+            Some(BoardItem::Footprint(fp)) => Some(fp.transform),
+            _ => None,
+        });
+        let stack = lf_api::tools::pad_stack(pad, transform.as_ref());
+        map.insert("padstack".into(), to_value(&stack)?);
+    }
+    if let BoardItem::Via(via) = item {
+        map.insert("padstack".into(), to_value(&lf_api::tools::via_stack(via))?);
+    }
+    if let BoardItem::Zone(zone) = item {
+        if let Some(settings) = lf_api::tools::zone_settings(zone) {
+            map.insert("zone_settings".into(), to_value(&settings)?);
+        }
+        // A rule area has no fill.
+        let stale = !zone.is_rule_area && replica.fill_is_stale(&key);
+        map.insert("fill_stale".into(), json!(stale));
+    }
     if matches!(item, BoardItem::Pad(_) | BoardItem::Via(_)) {
         let layers = replica
             .connectivity()
@@ -255,10 +358,40 @@ pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, Strin
     {
         map.insert("geometry".into(), to_value(&geometry)?);
     }
+    if let BoardItem::Footprint(fp) = item {
+        let models: Vec<FootprintModel> = fp.models.iter().map(FootprintModel::from).collect();
+        map.insert("models".into(), to_value(&models)?);
+        // In the footprint's order, so the properties dialog can name each field's item.
+        let fields: Vec<Value> = fp
+            .fields
+            .iter()
+            .filter_map(|id| match board.item(id) {
+                Some(BoardItem::Field(field)) => Some(json!({
+                    "id": id.to_string(),
+                    "name": field.name(),
+                    "mandatory": field.is_mandatory(),
+                })),
+                _ => None,
+            })
+            .collect();
+        map.insert("fields".into(), json!(fields));
+    }
     if frame.trim() != "" && frame.trim() != "null" {
         map.insert("frame".into(), to_value(&given)?);
     }
     Ok(out)
+}
+
+/// The server's `describe_properties` for an item. The frame is only checked: nothing in the
+/// list depends on it.
+pub fn describe_properties(replica: &Replica, id: &str, frame: &str) -> Result<Value, String> {
+    frame_of(replica, frame)?;
+    let board = replica.board();
+    let key = resolve(board, id)?;
+    let item = board.item(&key).ok_or_else(|| format!("no item {id}"))?;
+    let list = lf_api::describe::describe_properties(board, Target::Item(&key, item))
+        .map_err(|e| e.message)?;
+    to_value(&list)
 }
 
 /// `find_items`: `{revision, frame, items, truncated}` for the query in the frame.
@@ -302,6 +435,42 @@ pub fn nets_matching(replica: &Replica, contains: &str) -> Result<Value, String>
         None,
         Some(contains),
     ))
+}
+
+/// The names of the nets a net class pattern matches, sorted, as the net classes panel lists
+/// them; none for an empty pattern.
+pub fn nets_matching_pattern(replica: &Replica, pattern: &str) -> Vec<String> {
+    if pattern.is_empty() {
+        return Vec::new();
+    }
+    let matches = pattern_matcher(pattern);
+    let names: BTreeSet<&str> = replica
+        .board()
+        .nets
+        .iter()
+        .map(|net| net.name.as_str())
+        .filter(|name| !name.is_empty() && matches(name))
+        .collect();
+    names.into_iter().map(String::from).collect()
+}
+
+/// What the component class conditions offer to pick from: `{fields, sheets}`, the names of the
+/// footprints' fields and of the sheets they came from, each sorted.
+pub fn component_class_choices(replica: &Replica) -> Value {
+    let board = replica.board();
+    let mut fields = BTreeSet::new();
+    let mut sheets = BTreeSet::new();
+    for (_, footprint) in board.footprints() {
+        if !footprint.sheetname.is_empty() {
+            sheets.insert(footprint.sheetname.as_str());
+        }
+        for id in &footprint.fields {
+            if let Some(BoardItem::Field(field)) = board.item(id) {
+                fields.insert(field.name());
+            }
+        }
+    }
+    json!({ "fields": fields, "sheets": sheets })
 }
 
 /// `list_nets`: the nets with their classes, or the one net called `filter` with its pads.
@@ -523,7 +692,7 @@ fn pad_anchors(out: &mut Vec<Vector2I>, pad: &lf_board::Pad, t: Option<&lf_geom:
 }
 
 /// A drawn shape's snap points, `handleShape`'s.
-fn shape_anchors(
+pub(crate) fn shape_anchors(
     out: &mut Vec<Vector2I>,
     shape: &lf_board::Shape,
     t: Option<&lf_geom::TransformTrs>,
@@ -642,8 +811,24 @@ pub fn snap(replica: &Replica, px: f64, py: f64, radius_px: f64) -> Result<Optio
     Ok(Some(json!({"x": at.x, "y": at.y, "id": id.to_string()})))
 }
 
+/// The items a group or generator holds itself, as IDs, those the board has; none for any
+/// other item. The server's `delete_items` removes a group alone, so the browser names the
+/// members with it, as KiCad's Delete takes them.
+pub fn group_members(replica: &Replica, id: &str) -> Result<Vec<String>, String> {
+    let board = replica.board();
+    let key = resolve(board, id)?;
+    Ok(match board.item(&key) {
+        Some(item @ (BoardItem::Group(_) | BoardItem::Generator(_))) => Board::member_uuids(item)
+            .into_iter()
+            .filter(|member| board.item(member).is_some())
+            .map(|member| member.to_string())
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
 /// IDs from a JSON array of UUIDs or footprint references.
-fn ids_of(board: &Board, json: &str) -> Result<Vec<ItemId>, String> {
+pub(crate) fn ids_of(board: &Board, json: &str) -> Result<Vec<ItemId>, String> {
     let names: Vec<String> =
         serde_json::from_str(json).map_err(|e| format!("the selection is an array of IDs: {e}"))?;
     names.iter().map(|n| resolve(board, n)).collect()
@@ -694,15 +879,139 @@ pub fn select_connection(replica: &Replica, px: f64, py: f64) -> Result<Value, S
     let board = replica.board();
     let at = board_point(replica, px, py)?;
     let opts = hit_options(replica, hit_tolerance(replica));
-    let under: Vec<ItemId> = replica
-        .scene()
-        .inspector(board)
+    // KiCad picks it as a click would, so a locked item isn't picked.
+    let inspector = replica.scene().inspector(board);
+    let under: Vec<ItemId> = inspector
         .hits(board, at, &opts)
         .into_iter()
         .map(|hit| hit.id)
+        .filter(|id| inspector.passes_lock_filter(board, id, false))
         .collect();
     let got = lf_connectivity::select_connection(board, replica.connectivity(), &under);
     Ok(connection(replica, &got))
+}
+
+/// Physical Stackup's rows for a new set of the board's layers, as
+/// [`lf_api::setup::physical_stackup::rows_for_layers`] works them out: `old` and `new` are
+/// JSON arrays of layer names, `rows` of the dialog's rows.
+pub fn stackup_for_layers(
+    replica: &Replica,
+    old: &str,
+    new: &str,
+    rows: &str,
+) -> Result<Value, String> {
+    let names = |text: &str| -> Result<Vec<String>, String> {
+        serde_json::from_str(text).map_err(|e| format!("layers: {e}"))
+    };
+    let (old, new) = (names(old)?, names(new)?);
+    let rows: Vec<Value> = serde_json::from_str(rows).map_err(|e| format!("rows: {e}"))?;
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    let new: Vec<&str> = new.iter().map(String::as_str).collect();
+    Ok(rows_for_layers(replica.board(), &old, &new, &rows))
+}
+
+/// What giving the tracks and vias of `ids` the net `net` would touch, as the track and via
+/// dialog looks before its OK: `{connected, shorting, pads}`. `connected` is the tracks and
+/// vias joined to `ids` through copper, zones aside, without `ids`; `shorting` the other nets
+/// that this copper touches; `pads` the pads of its old nets that it touches, each
+/// `{id, reference, number}`. An empty name is no net. From
+/// `DIALOG_TRACK_VIA_PROPERTIES::TransferDataFromWindow`.
+pub fn net_change(replica: &Replica, ids: &str, net: &str) -> Result<Value, String> {
+    let board = replica.board();
+    let given = ids_of(board, ids)?;
+    let connectivity = replica.connectivity();
+    let net_of = |id: &ItemId| board.item(id).and_then(item_net).unwrap_or_default();
+    let is_copper = |id: &ItemId| {
+        board
+            .item(id)
+            .is_some_and(|i| matches!(kind_name(i), "track" | "arc" | "via"))
+    };
+    let mut tracks: Vec<ItemId> = given.iter().copied().filter(is_copper).collect();
+    for id in given.iter().filter(|id| is_copper(id)) {
+        for other in connectivity.connected_on_net(id) {
+            if is_copper(&other) && !tracks.contains(&other) {
+                tracks.push(other);
+            }
+        }
+    }
+    let inspector = replica.scene().inspector(board);
+    let shape = |id: &ItemId, item: &BoardItem, layer| {
+        let footprint = match inspector.owner(id).and_then(|o| board.item(o)) {
+            Some(BoardItem::Footprint(fp)) => Some(fp),
+            _ => None,
+        };
+        // `FlashLayer`: a shape flashed only on a condition is there where the connectivity
+        // flashes it; elsewhere it is its hole.
+        let conditional = match item {
+            BoardItem::Pad(pad) => pad.conditionally_flashed(layer),
+            BoardItem::Via(via) => via.conditionally_flashed(layer),
+            _ => false,
+        };
+        let flash = if conditional
+            && !connectivity
+                .flashing()
+                .copper_layers(board, id)
+                .contains(layer)
+        {
+            Flash::Never
+        } else {
+            Flash::Always
+        };
+        effective_shape(board, item, footprint.map(|v| &**v), layer, flash)
+    };
+    // `collide`: the shapes on a layer the two share.
+    let collide = |a: &ItemId, b: &ItemId| {
+        let (Some(x), Some(y)) = (board.item(a), board.item(b)) else {
+            return false;
+        };
+        let shared = LayerSet(board.layer_set_of(x).0 & board.layer_set_of(y).0);
+        shared
+            .seq()
+            .into_iter()
+            .any(|layer| match (shape(a, x, layer), shape(b, y, layer)) {
+                (Some(x), Some(y)) => x.collides(&y),
+                _ => false,
+            })
+    };
+    let mut shorting = BTreeSet::new();
+    let mut pads = BTreeSet::new();
+    for track in &tracks {
+        let old = net_of(track);
+        for other in connectivity.near(track) {
+            let other_net = net_of(&other);
+            let pad = matches!(board.item(&other), Some(BoardItem::Pad(_)));
+            if other_net == net
+                || !(pad || is_copper(&other) && other_net != old)
+                || !collide(track, &other)
+            {
+                continue;
+            }
+            if pad && other_net == old {
+                pads.insert(other);
+            } else {
+                shorting.insert(other_net.to_string());
+            }
+        }
+    }
+    let pads: Vec<Value> = pads
+        .iter()
+        .filter_map(|id| {
+            let Some(BoardItem::Pad(pad)) = board.item(id) else {
+                return None;
+            };
+            let reference = match inspector.owner(id).and_then(|o| board.item(o)) {
+                Some(BoardItem::Footprint(fp)) => field_text(board, fp, "Reference"),
+                _ => String::new(),
+            };
+            Some(json!({"id": id.to_string(), "reference": reference, "number": pad.number}))
+        })
+        .collect();
+    let connected: Vec<String> = tracks
+        .iter()
+        .filter(|id| !given.contains(id))
+        .map(ToString::to_string)
+        .collect();
+    Ok(json!({"connected": connected, "shorting": shorting, "pads": pads}))
 }
 
 /// `{items, length_mm}` for the items of `ids` the board still has.
@@ -892,6 +1201,57 @@ mod tests {
     (pad "1" smd rect (at 20 0) (size 1 1) (layers "F.Cu" "F.Mask") (uuid "00000000-0000-0000-0000-000000000005"))
   )
 )"#;
+
+    #[test]
+    fn a_footprint_names_its_fields_and_says_which_are_mandatory() {
+        let out = describe(&replica(), "00000000-0000-0000-0000-000000000002", "").unwrap();
+        assert_eq!(
+            out["fields"],
+            json!([
+                {"id": "00000000-0000-0000-0000-000000000003", "name": "Reference", "mandatory": true},
+                {"id": "00000000-0000-0000-0000-000000000004", "name": "Value", "mandatory": true},
+                // The reader adds the mandatory fields a file leaves out.
+                {"id": "00000000-0000-0000-0000-000000000006", "name": "Datasheet", "mandatory": true},
+                {"id": "00000000-0000-0000-0000-000000000007", "name": "Description", "mandatory": true},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_net_class_pattern_matches_whole_net_names_sorted() {
+        let board = BOARD.replace(
+            r#"(pad "1" smd rect (at 20 0) (size 1 1) (layers "F.Cu" "F.Mask")"#,
+            r#"(pad "3" smd rect (at 3 0) (size 1 1) (layers "F.Cu") (net "VCC_IN") (uuid "00000000-0000-0000-0000-000000000009"))
+    (pad "2" smd rect (at 2 0) (size 1 1) (layers "F.Cu") (net "VCC") (uuid "00000000-0000-0000-0000-000000000008"))
+    (pad "4" smd rect (at 4 0) (size 1 1) (layers "F.Cu") (net "AVCC") (uuid "00000000-0000-0000-0000-00000000000a"))
+    (pad "1" smd rect (at 20 0) (size 1 1) (layers "F.Cu" "F.Mask")"#,
+        );
+        let mut r = Replica::new((800.0, 600.0));
+        r.load_snapshot(&board, 0, "{}", "{}", "")
+            .expect("the board loads");
+        assert_eq!(nets_matching_pattern(&r, "VCC*"), ["VCC", "VCC_IN"]);
+        assert_eq!(nets_matching_pattern(&r, ".VCC"), ["AVCC"]);
+        assert!(nets_matching_pattern(&r, "").is_empty());
+    }
+
+    #[test]
+    fn component_class_choices_are_the_boards_field_and_sheet_names() {
+        let board = BOARD.replace(
+            r#"(property "Reference" "R1""#,
+            r#"(sheetname "/Power/") (property "MPN" "a" (at 0 0) (layer "F.Fab") (uuid "00000000-0000-0000-0000-000000000008"))
+    (property "Reference" "R1""#,
+        );
+        let mut r = Replica::new((800.0, 600.0));
+        r.load_snapshot(&board, 0, "{}", "{}", "")
+            .expect("the board loads");
+        assert_eq!(
+            component_class_choices(&r),
+            json!({
+                "fields": ["Datasheet", "Description", "MPN", "Reference", "Value"],
+                "sheets": ["/Power/"],
+            })
+        );
+    }
 
     fn replica() -> Replica {
         let mut r = Replica::new((800.0, 600.0));

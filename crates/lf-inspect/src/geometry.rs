@@ -835,6 +835,25 @@ fn pad_geometry(
     }
 }
 
+/// The shape a pad has on one layer, as rings in the frame: for a pad that isn't on the
+/// board, such as the one a dialog previews.
+pub fn pad_outline(
+    board: &Board,
+    pad: &Pad,
+    fp: Option<&TransformTrs>,
+    layer: PcbLayerId,
+    frame: &ResolvedFrame,
+) -> Vec<Vec<PointMm>> {
+    let ctx = Ctx {
+        board,
+        frame,
+        max_error: board.design_settings.legacy.max_error.max(1),
+        variables: &BTreeMap::new(),
+        names: false,
+    };
+    pad_polygons(&ctx, pad, layer, fp)
+}
+
 /// A pad's shape on one layer, as rings in the frame.
 fn pad_polygons(
     ctx: &Ctx,

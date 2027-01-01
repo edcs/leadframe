@@ -19,7 +19,7 @@ try {
   await page.evaluate((ref) => {
     const { store, viewer } = window.__leadframe;
     const fp = viewer.footprints().find((x) => x.reference === ref);
-    if (fp) store.select(fp.id);
+    if (fp) store.select([fp.id]);
   }, f.select ?? 'U3');
   await page.waitForTimeout(1500);
   await page.screenshot({ path: f.out ?? resolve(repo, '.github/assets/hero.png') });

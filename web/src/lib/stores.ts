@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The app's state, and what the server's frames and the user's actions do to it.
+import type { NetChange } from './trackvia';
 import { derived, get, writable, type Readable, type Writable } from 'svelte/store';
 
 import type {
@@ -7,23 +8,32 @@ import type {
   Envelope,
   FoundItems,
   Frame,
+  FootprintModel,
   ItemDetail,
   Measured,
   NetInfo,
   NetList,
   Origin,
+  PropertyList,
   UnconnectedItem,
+  PointMm,
 } from './api';
 import { frameFor, frameJson, PAGE_FRAME, choiceOf, toNm, type FrameChoice, type Point } from './frame';
+import type { DialogMemory } from './dialogs';
+import { skippedNotice } from './tools';
 import { MeasureTool } from './measure';
+import { panelRows, positionCommands, type PanelGroup, type PanelItem, type Placed } from './panel';
 import { LocalRatsnestTool } from './ratsnest';
 import {
+  applySelection,
   choiceNote,
   footprintOf,
   itemTitle,
   PICK_LIMIT,
   type Candidates,
   type HitSummary,
+  type SelectMode,
+  LOCKED,
 } from './selection';
 import {
   loadViewOptions,
@@ -37,7 +47,10 @@ import {
 import { CommandError, type ConnectionState, type ServerFrame } from './ws';
 
 export interface LayerInfo {
+  /** The user's name for the layer, or else its canonical one. */
   name: string;
+  /** The name the interface takes, such as `F.SilkS`. */
+  canonical: string;
   color: string;
   visible: boolean;
 }
@@ -54,7 +67,19 @@ export interface FootprintInfo {
 
 /** What `describe` gives: `get_item`'s fields, with the item's `net` (null for none), which
  * the generated type leaves out. */
-export type Described = ItemDetail & { net?: string | null };
+export type Described = ItemDetail & {
+  net?: string | null;
+  /** A footprint's field items, in its order. */
+  fields?: { id: string; name: string; mandatory: boolean }[];
+  /** A footprint's 3D models, as `get_item` gives them in `footprint.models`. */
+  models?: FootprintModel[];
+};
+
+/** `preview_pad`: the pad's position and each copper layer's shape, in mm on the page. */
+export interface PadPreviewShapes {
+  position: PointMm;
+  layers: { layer: string; polygons: PointMm[][] }[];
+}
 
 /** The part of the wasm `Viewer` the app uses. */
 export interface ViewerLike {
@@ -69,6 +94,9 @@ export interface ViewerLike {
     projectClasses?: boolean,
   ): void;
   apply_change_set(json: string): boolean;
+  /** Takes a snapshot's `stale_fills`, as a JSON array, for `describe`'s `fill_stale`; a
+   * change set carries its own. */
+  set_stale_fills(idsJson: string): void;
   is_stale(): boolean;
   layers(): LayerInfo[];
   footprints(): FootprintInfo[];
@@ -99,6 +127,21 @@ export interface ViewerLike {
   /** `get_item`'s fields for an item, in a frame (`''` for the page frame). Throws for an
    * item the board doesn't have. */
   describe(id: string, frameJson: string): Described;
+  /** `describe_properties` for an item: each property's type, choices, and whether it shows
+   * and can be written. Throws for an item the board doesn't have. */
+  describe_properties(id: string, frameJson: string): PropertyList;
+  /** What giving the tracks and vias `idsJson` the net `net` would touch. */
+  net_change(idsJson: string, net: string): NetChange;
+  /** A pad's copper shapes as a `PadStack` (JSON) would give them, for the pad dialog's
+   * preview. Throws for a padstack `set_padstack` can't read. */
+  preview_pad(id: string, stackJson: string): PadPreviewShapes;
+  /** Board Setup's Physical Stackup fields once the board's layers go from `oldJson` to
+   * `newJson` (layer names), with the thickness of the dialog's `rowsJson` spread again. */
+  stackup_for_layers(
+    oldJson: string,
+    newJson: string,
+    rowsJson: string,
+  ): Record<string, any>;
   set_selection(idsJson: string): void;
   /** KiCad's Select Connection on the selected items (a JSON array of IDs): the items selected
    * after the press, those given first, and their tracks' length. No items when none of them is
@@ -116,6 +159,10 @@ export interface ViewerLike {
   nets(filter?: string | null): NetList;
   /** The nets whose names contain the text, ignoring case: `list_nets`'s `name_contains`. */
   nets_matching(contains: string): NetList;
+  /** The names of the nets a net class pattern matches, sorted. */
+  nets_matching_pattern(pattern: string): string[];
+  /** `{fields, sheets}`: the footprints' field names and sheet names. */
+  component_class_choices(): { fields: string[]; sheets: string[] };
   /** Every missing connection, or a net's, in page mm, from the replica's own connectivity:
    * `list_unconnected`'s entries. Throws for a net the board lacks. */
   unconnected(net: string | null): UnconnectedItem[];
@@ -129,13 +176,47 @@ export interface ViewerLike {
   to_frame(x: number, y: number, frameJson: string): { x: number; y: number };
   /** The item anchor nearest a pixel within the radius, in page mm, or undefined. */
   snap(px: number, py: number, radiusPx: number): { x: number; y: number; id: string } | undefined;
+  /** The ids a box selection takes, between two corners in page mm: what lies wholly inside,
+   * or with `crossing` what the box crosses. */
+  items_in_box(x1: number, y1: number, x2: number, y2: number, crossing: boolean): string[];
   /** The server's `measure`: each end a JSON point in the frame or an item ID. */
   measure(fromJson: string, toJson: string, frameJson: string): Measured;
   /** Draws a footprint with its anchor at a point (mm) over the board, which stays put. */
-  preview_move(id: string, x: number, y: number): void;
   /** Draws items (a JSON array of IDs) moved by an offset (mm) over the board. */
   preview_items(idsJson: string, dx: number, dy: number): void;
+  /** Draws items turned and flipped, then moved by an offset (mm); `turnsJson` is a JSON
+   * array of `Turn`s, in order. */
+  preview_turned(
+    idsJson: string,
+    turnsJson: string,
+    dx: number,
+    dy: number,
+  ): void;
+  /** `[x, y]` in page mm: the anchor of the items that a move picks up with the pointer at a
+   * canvas pixel. */
+  drag_origin(idsJson: string, px: number, py: number): ArrayLike<number>;
+  /** `[x, y]` in page mm, before the move's offset: the point KiCad's Flip takes during a move
+   * that has made these turns and picked the items up at `(grabX, grabY)`. */
+  flip_pivot(idsJson: string, turnsJson: string, grabX: number, grabY: number): ArrayLike<number>;
+  /** What M takes with nothing selected, the pointer at a pixel. */
+  move_candidates(px: number, py: number): Candidates;
+  /** Whether a move of the items is refused because of a lock. */
+  holds_locked(idsJson: string): boolean;
+  /** The items a group holds itself; none for anything else. */
+  group_members(id: string): string[];
   end_preview(): void;
+  /** As `show_ghost`, for a library footprint's file text, drawn as it would be placed. */
+  show_footprint_ghost(sexpr: string): [number, number, number, number];
+  /** Draws the items of clipboard or footprint text over the board, their origin at (0, 0),
+   * and gives their box in mm. Throws, drawing nothing, for text it can't read. */
+  show_ghost(text: string): [number, number, number, number];
+  /** Puts the ghost's origin at a page point, turned by `angle` degrees counter-clockwise
+   * about it and then flipped left to right. */
+  move_ghost(x: number, y: number, angle: number, flip: boolean): void;
+  /** `[x, y]`: the middle of the ghost, which Flip turns several items about; empty when it
+   * flips about the point they are held by. */
+  ghost_flip_pivot(): ArrayLike<number>;
+  end_ghost(): void;
   pan(dx: number, dy: number): void;
   zoom_at(px: number, py: number, factor: number): void;
   fit(): void;
@@ -145,10 +226,67 @@ export interface ViewerLike {
   render(): void;
 }
 
+/** A turn (degrees counter-clockwise) or a flip left to right made during a move. */
+export type Turn =
+  | { rotate: { degrees: number; about: [number, number] } }
+  | { flip: { about: [number, number] } };
+
+/** What the pointer offers the keys: KiCad's move tool. */
+export interface Mover {
+  /** KiCad's Move (`M`): the selection follows the pointer until a click drops it.
+   * `abandoned` runs when the user gives the move up. */
+  startMoveTool(abandoned?: () => void): void;
+  /** Whether items are being moved, by a drag or the move tool. */
+  moving(): boolean;
+  /** Turns what is being moved 90 degrees about the point it was picked up by. */
+  turn(clockwise: boolean): void;
+  /** Flips what is being moved about that point. */
+  flip(): void;
+  /** Puts what is being moved back, or drops what is being pasted; false when there is
+   * nothing to abandon. */
+  escape(): boolean;
+  /** The pointer over the board, or where it last was, in canvas pixels. */
+  pointer(): { x: number; y: number } | null;
+  /** KiCad's Paste: the items of the clipboard's text follow the pointer until a click puts
+   * them on the board. `moving` holds meanwhile. False, saying why, for text it can't read. */
+  startPaste(text: string, options: PasteOptions): boolean;
+  /** KiCad's Place Footprint tool, started with nothing held: a click on the board opens the
+   * chooser, and Esc ends it, as another tool starting does. `moving` doesn't hold. False while
+   * something is moving. */
+  placeTool(): boolean;
+  /** The library footprint follows the pointer until a click places it, which leaves the tool
+   * on with nothing held. Esc drops it. `moving` holds meanwhile. False, saying why, for text it
+   * can't read. */
+  startPlacing(footprint: LibraryChoice): boolean;
+  /** Ends the placing tool, and drops what is being pasted or placed. */
+  endPlacing(): void;
+}
+
+/** A library footprint picked in the chooser: its names, and its file's text. */
+export interface LibraryChoice {
+  library: string;
+  name: string;
+  sexpr: string;
+}
+
+/** Paste Special's choices. */
+export interface PasteOptions {
+  references: 'unique' | 'keep' | 'remove';
+  clearNets: boolean;
+}
+
 /** Items selected together, and the summed length of their tracks and arcs, in mm. */
 export interface Connection {
   items: string[];
   length_mm: number;
+}
+
+/** The box being dragged to select, between two corners in page mm. */
+export interface SelectionBox {
+  from: Point;
+  to: Point;
+  /** Drawn right to left: it takes what it crosses. */
+  crossing: boolean;
 }
 
 /** What is highlighted in the picture: items brightened, a net, or both. */
@@ -201,13 +339,6 @@ export function originLabel(origin: Origin | null): string {
   return origin.kind;
 }
 
-/** An angle folded into (-180, 180], the range the server stores. */
-export function normaliseAngle(degrees: number): number {
-  let a = ((degrees % 360) + 360) % 360;
-  if (a > 180) a -= 360;
-  return a;
-}
-
 /** Whether the server's name for a board is the one asked for: the same, or the same file
  * named from the project directory (`./a.kicad_pcb`) or by an absolute path. */
 export function sameBoard(requested: string | null, served: string): boolean {
@@ -219,6 +350,8 @@ export function sameBoard(requested: string | null, served: string): boolean {
 const NOTICE_MS = 4000;
 /** How long a command waits for the change set of the one before it. */
 const SETTLE_MS = 500;
+/** How long `shows` waits for a change set before saying it hasn't come. */
+export const SHOW_LIMIT_MS = 30_000;
 
 /** The ratsnest's view options as `set_view_options` takes them: those given. */
 function ratsnestJson(o: Partial<ViewOptions>): Record<string, unknown> {
@@ -229,7 +362,32 @@ function ratsnestJson(o: Partial<ViewOptions>): Record<string, unknown> {
 }
 
 /** A command's own fields; the store adds the board and the revision. */
-type Fields = { command: Command['command'] } & Record<string, unknown>;
+export type Fields = { command: Command['command'] } & Record<string, unknown>;
+
+/** What a half-typed edit started from. */
+export interface EditStart {
+  revision: number;
+  frame: Frame;
+  generation: number;
+}
+
+/** The dialog open over the board. */
+export interface OpenDialog {
+  name: string;
+  props: Record<string, unknown>;
+  /** Why the last OK failed, or empty. */
+  error: string;
+  /** An OK is on its way to the server. */
+  busy: boolean;
+  /** Tells one opening from the next. */
+  key: number;
+}
+
+/** A dialog waiting for a click on the board: on an item, or on a point. `message` says so. */
+export type Pick = { message: string } & (
+  | { kind: 'item'; done: (id: string) => void }
+  | { kind: 'point'; done: (at: Point) => void }
+);
 
 export class BoardStore {
   readonly revision = writable(0);
@@ -244,17 +402,19 @@ export class BoardStore {
   /** How the board is shown; kept per browser. The store pushes it to the viewer. */
   readonly viewOptions: Writable<ViewOptions>;
   readonly footprints = writable<FootprintInfo[]>([]);
-  /** The selected item: any item's ID. */
-  readonly selection = writable<string | null>(null);
-  /** The items selected along with `selection` by Select Connection (`U`). Any other change of
-   * the selection empties it. */
-  readonly connection: Readable<string[]>;
-  private readonly connectionItems = writable<string[]>([]);
-  /** How many items are selected and the length of their tracks and arcs, in mm, while
-   * `connection` holds some; null otherwise. */
-  readonly connectionSummary = writable<{ count: number; length: number } | null>(null);
-  /** The selected item as `get_item` describes it, in `frame`. */
+  /** The selected items' IDs, in the order they were selected. */
+  readonly selection = writable<string[]>([]);
+  /** The zones whose fills are out of date, as the server last listed them. */
+  readonly staleFills = writable<string[]>([]);
+  /** How many items are selected and the length of their tracks and arcs, in mm, while more
+   * than one is; null otherwise. */
+  readonly selectionSummary = writable<{ count: number; length: number } | null>(null);
+  /** The box being dragged over the board, while there is one. */
+  readonly selectionBox = writable<SelectionBox | null>(null);
+  /** The one selected item as `get_item` describes it, in `frame`; null with none or several. */
   readonly detail = writable<ItemDetail | null>(null);
+  /** What the Properties panel shows of the selection. */
+  readonly panel = writable<PanelGroup[]>([]);
   /** The frame the cursor, Properties and the measure tool read positions in. */
   readonly frame = writable<Frame>(PAGE_FRAME);
   /** The local origin Space sets, in page mm; null until it is set. */
@@ -263,10 +423,24 @@ export class BoardStore {
   readonly frameChoices: Readable<FrameChoice[]>;
   /** The measure tool. */
   readonly measure: MeasureTool;
+  /** The open dialog, or none. */
+  readonly dialog = writable<OpenDialog | null>(null);
+  /** What the open dialog waits for a click to give; the dialog is hidden meanwhile. */
+  readonly picking = writable<Pick | null>(null);
+  /** What the dialogs keep for the session. */
+  readonly dialogMemory: DialogMemory = {
+    boards: 0,
+    moveExact: {},
+    footprintPage: 0,
+    pasteClearNets: false,
+  };
+  private dialogs = 0;
   /** KiCad's Local Ratsnest tool. One tool is on at a time: starting one ends the other. */
   readonly localRatsnest: LocalRatsnestTool;
   /** Device pixels per CSS pixel: canvas pixels are device pixels. */
   pixelRatio = 1;
+  /** The board's pointer handling, while there is one. */
+  mover: Mover | null = null;
   /** The net highlighted: its copper is brightened and the rest dimmed. The store owns it,
    * and draws it on every change; the pick list's brightening of the entry pointed at is
    * drawn on top and taken off again, leaving it as it was. */
@@ -300,7 +474,7 @@ export class BoardStore {
   readonly pickAt = writable<{ x: number; y: number } | null>(null);
   /** Whether the pick list can show more choices: the items the narrowing set aside. */
   readonly pickHasMore = writable(false);
-  /** The anchor the selected footprint is drawn at, in mm: its preview position while dragged. */
+  /** The anchor the one selected footprint is drawn at, in mm: its preview position while dragged. */
   readonly selectedAt = writable<{ x: number; y: number } | null>(null);
   /** The pointer over the board, in mm in `frame`. */
   readonly cursor = writable<{ x: number; y: number } | null>(null);
@@ -310,7 +484,8 @@ export class BoardStore {
   /** Bumped whenever the picture changes, so overlays redraw. */
   readonly redraw = writable(0);
 
-  private readonly viewer: ViewerLike;
+  /** The board's replica and renderer. */
+  readonly viewer: ViewerLike;
   private readonly link: Link;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   /** True from asking for a board until its snapshot arrives. */
@@ -327,10 +502,6 @@ export class BoardStore {
   private pressed: number | null = null;
   /** The revisions drops are walking `own` from now, each with how many walks. */
   private walking = new Map<number, number>();
-  /** The last turn this client asked for on the board shown now: the footprint, the angle it
-   * asked for and the revision its result announced. Until that revision's change set is
-   * shown, the next turn of the same footprint builds on this angle, not the one shown. */
-  private turned: { id: string; angle: number; revision: number } | null = null;
   /** Bumped when a snapshot or a board switch resets `announced`; results sent before it are stale. */
   private generation = 0;
   /** The board last asked for, as it was asked for. */
@@ -348,9 +519,10 @@ export class BoardStore {
   private spaceUndo: { previous: Point | null } | null = null;
   /** Shift is held. */
   private shift = false;
-  /** For a selected group, the item the click landed on, such as a grouped footprint: what
-   * `R` turns. */
-  private selectedFrom: string | null = null;
+  /** What the modifiers of the click that opened the pick list do with the choice. */
+  private pickMode: SelectMode = 'replace';
+  /** What the choice does instead of being selected. */
+  private pickThen: ((id: string) => void) | null = null;
 
   private readonly storage: StorageLike | null;
 
@@ -370,7 +542,6 @@ export class BoardStore {
       },
     };
     this.unconnected = { subscribe: this.unconnectedCount.subscribe };
-    this.connection = { subscribe: this.connectionItems.subscribe };
     this.frameChoices = derived(this.localOrigin, (o): FrameChoice[] =>
       o ? ['page', 'aux', 'grid', 'local'] : ['page', 'aux', 'grid'],
     );
@@ -471,6 +642,9 @@ export class BoardStore {
       frame.nets ? JSON.stringify(frame.nets) : '',
       frame.project_classes ?? undefined,
     );
+    const stale = frame.stale_fills ?? [];
+    this.viewer.set_stale_fills(JSON.stringify(stale));
+    this.staleFills.set(stale);
     this.board.set(frame.board);
     this.revision.set(frame.revision);
     // Revisions count from this snapshot: a board switched to, or a server restarted, starts
@@ -479,7 +653,6 @@ export class BoardStore {
     this.announced = frame.revision;
     this.own.clear();
     this.pressed = null;
-    this.turned = null;
     this.generation++;
     this.conflict.set(false);
     // A reload can drop nets: those hidden, open or highlighted go with them.
@@ -511,9 +684,14 @@ export class BoardStore {
     }
     this.revision.set(frame.revision);
     this.origin.set(frame.origin);
-    // A change to Board Setup can change every net's classes, so the list is read again;
-    // otherwise the counts of missing connections follow the board.
-    if (frame.setup) this.loadNets();
+    this.staleFills.set(frame.stale_fills ?? []);
+    // A change to Board Setup can change every net's classes, and a net renamed or gone may
+    // have no missing connection to tell of it, so the list is read again; otherwise the
+    // counts of missing connections follow the board.
+    const renamed = frame.nets_renamed ?? [];
+    this.followNets(renamed);
+    const listChanged = renamed.length + (frame.nets?.length ?? 0) + (frame.nets_removed?.length ?? 0);
+    if (frame.setup || listChanged > 0) this.loadNets();
     else this.updateCounts();
     this.refresh();
   }
@@ -523,35 +701,29 @@ export class BoardStore {
     this.layers.set(this.viewer.layers());
     const footprints = this.viewer.footprints();
     this.footprints.set(footprints);
-    const id = get(this.selection);
-    if (id !== null) {
-      // The selected item follows the board: described again where it is now, and dropped
-      // when the board no longer has it.
-      if (this.describeSelection()) {
-        const fp = footprints.find((f) => f.id === id);
-        this.selectedAt.set(fp ? { x: fp.x, y: fp.y } : null);
-        this.pruneConnection(id);
-      } else {
-        this.select(null);
-      }
-    }
+    // The selection follows the board: described again where it is now, less the items the
+    // board no longer has.
+    const selected = get(this.selection);
+    if (selected.length > 0) this.setSelection(selected);
     this.invalidate();
   }
 
-  /** Describes the selected item again. False when the board has no such item. */
-  private describeSelection(): boolean {
-    const id = get(this.selection);
-    if (id === null) {
-      this.detail.set(null);
-      return true;
+  /** Describes the selected items again: the one item's detail, and the panel's rows. */
+  private describeSelection(): void {
+    const frame = frameJson(get(this.frame));
+    const items: PanelItem[] = [];
+    for (const id of get(this.selection)) {
+      try {
+        items.push({
+          detail: this.viewer.describe(id, frame),
+          props: this.viewer.describe_properties(id, frame),
+        });
+      } catch {
+        // Gone from the board: the next change set drops it.
+      }
     }
-    try {
-      this.detail.set(this.viewer.describe(id, frameJson(get(this.frame))));
-      return true;
-    } catch {
-      this.detail.set(null);
-      return false;
-    }
+    this.detail.set(items.length === 1 ? items[0].detail : null);
+    this.panel.set(panelRows(items));
   }
 
   /** Draws the selection through the renderer's emphasis. */
@@ -573,11 +745,14 @@ export class BoardStore {
     this.announced = 0;
     this.own.clear();
     this.pressed = null;
-    this.turned = null;
     this.generation++;
     this.revision.set(0);
     this.board.set(name);
+    // KiCad destroys its dialogs with the board.
+    this.dialogMemory.boards++;
+    this.closeDialog();
     this.closeChoices();
+    this.mover?.endPlacing();
     this.measure.leave();
     this.localRatsnest.leave();
     // The local origin is a point on the board left; its frame goes with it.
@@ -589,14 +764,15 @@ export class BoardStore {
     this.nets.set([]);
     this.netIndex.clear();
     this.unconnectedCount.set(null);
+    this.staleFills.set([]);
     this.hiddenNets.set(new Set());
     this.openNet.set(null);
     this.onlyUnconnected.set(false);
-    this.selection.set(null);
-    this.selectedFrom = null;
-    this.connectionItems.set([]);
-    this.connectionSummary.set(null);
+    this.selection.set([]);
+    this.selectionSummary.set(null);
+    this.selectionBox.set(null);
     this.detail.set(null);
+    this.panel.set([]);
     this.selectedAt.set(null);
     this.showSelection([]);
     this.link.subscribe(name);
@@ -612,20 +788,33 @@ export class BoardStore {
 
   // Selection and the view.
 
-  /** Selects any item by ID, or nothing; `from` is the item a group was selected through. */
-  select(id: string | null, from: string | null = null): void {
-    this.selectedFrom = id === null ? null : from;
-    this.selection.set(id);
-    if (id !== null && !this.describeSelection()) {
-      this.selection.set(null);
-      id = null;
+  /** Changes the selection by `ids`, as the mode says; items the board lacks are left out. */
+  select(ids: string[], mode: SelectMode = 'replace'): void {
+    this.setSelection(applySelection(get(this.selection), ids, mode));
+  }
+
+  /** Selects the zones whose fills are out of date. */
+  selectStaleFills(): void {
+    this.select(get(this.staleFills));
+  }
+
+  /** Makes the selection the items of `ids` the board has, and draws them as selected. */
+  private setSelection(ids: string[]): void {
+    let got: Connection = { items: [], length_mm: 0 };
+    if (ids.length > 0) {
+      try {
+        got = this.viewer.connection_summary(JSON.stringify(ids));
+      } catch (e) {
+        console.error('The selection could not be read:', e);
+      }
     }
-    if (id === null) this.detail.set(null);
-    const fp = id === null ? undefined : this.viewer.footprints().find((f) => f.id === id);
+    const { items, length_mm } = got;
+    this.selection.set(items);
+    this.selectionSummary.set(items.length > 1 ? { count: items.length, length: length_mm } : null);
+    this.describeSelection();
+    const fp = items.length === 1 ? this.viewer.footprints().find((f) => f.id === items[0]) : undefined;
     this.selectedAt.set(fp ? { x: fp.x, y: fp.y } : null);
-    this.connectionItems.set([]);
-    this.connectionSummary.set(null);
-    this.showSelection(id === null ? [] : [id]);
+    this.showSelection(items);
     this.invalidate();
   }
 
@@ -636,10 +825,10 @@ export class BoardStore {
   expandConnection(): void {
     if (get(this.pickChoices) !== null) return;
     const selected = get(this.selection);
-    if (selected !== null) {
+    if (selected.length > 0) {
       let got: Connection;
       try {
-        got = this.viewer.expand_connection(JSON.stringify([selected, ...get(this.connectionItems)]));
+        got = this.viewer.expand_connection(JSON.stringify(selected));
       } catch (e) {
         // The selection holds only items the board has, as each change set prunes it, so this
         // is a fault: say so, and leave the selection as it is.
@@ -647,8 +836,7 @@ export class BoardStore {
         return;
       }
       if (got.items.length > 0) {
-        this.setConnection(selected, got);
-        this.invalidate();
+        this.setSelection(got.items);
         return;
       }
     }
@@ -662,39 +850,7 @@ export class BoardStore {
         return;
       }
     }
-    if (picked.items.length === 0) {
-      if (selected !== null) this.select(null);
-      return;
-    }
-    this.select(picked.items[0]);
-    this.setConnection(picked.items[0], picked);
-    this.invalidate();
-  }
-
-  /** Sets the items selected with `selection` from a connection that holds it, with what the
-   * Properties panel says of them, and draws them all as selected. */
-  private setConnection(selected: string, got: Connection): void {
-    const kept = got.items.filter((id) => id !== selected);
-    this.connectionItems.set(kept);
-    this.connectionSummary.set(kept.length > 0 ? { count: kept.length + 1, length: got.length_mm } : null);
-    this.showSelection([selected, ...kept]);
-  }
-
-  /** After a change: the connection keeps the items the board still has. */
-  private pruneConnection(selected: string): void {
-    const items = get(this.connectionItems);
-    if (items.length === 0) {
-      this.showSelection([selected]);
-      return;
-    }
-    let kept: Connection;
-    try {
-      kept = this.viewer.connection_summary(JSON.stringify([selected, ...items]));
-    } catch (e) {
-      console.error('The selected connection could not be read again:', e);
-      kept = { items: [selected], length_mm: 0 };
-    }
-    this.setConnection(selected, kept);
+    if (picked.items.length > 0 || selected.length > 0) this.select(picked.items);
   }
 
   // The pointer, frames and the local origin.
@@ -808,7 +964,14 @@ export class BoardStore {
   // The pick list.
 
   /** Opens the pick list at a canvas pixel: KiCad's menu when a click leaves several items. */
-  offerChoices(candidates: Candidates, at: { x: number; y: number }): void {
+  offerChoices(
+    candidates: Candidates,
+    at: { x: number; y: number },
+    mode: SelectMode = 'replace',
+    then: ((id: string) => void) | null = null,
+  ): void {
+    this.pickMode = mode;
+    this.pickThen = then;
     this.setChoices(candidates.items);
     this.pickMore = candidates.more;
     this.pickHasMore.set(candidates.more.length > 0);
@@ -855,9 +1018,10 @@ export class BoardStore {
     return netOf(HIGHLIGHT_KINDS) ?? netOf(['zone']);
   }
 
+  /** The net of the item selected first. */
   private selectedNet(): string | null {
-    const id = get(this.selection);
-    return id === null ? null : this.netOfItem(id);
+    const [id] = get(this.selection);
+    return id === undefined ? null : this.netOfItem(id);
   }
 
   private netOfItem(id: string): string | null {
@@ -865,6 +1029,18 @@ export class BoardStore {
       return this.viewer.describe(id, '').net || null;
     } catch {
       return null;
+    }
+  }
+
+  /** A renamed net stays highlighted, hidden and open, as KiCad's keeps its number. */
+  private followNets(renamed: [string, string][]): void {
+    for (const [from, to] of renamed) {
+      if (get(this.highlight)?.net === from) this.highlight.set({ net: to });
+      const hidden = get(this.hiddenNets);
+      if (hidden.has(from)) {
+        this.hiddenNets.set(new Set([...hidden].map((name) => (name === from ? to : name))));
+      }
+      if (get(this.openNet) === from) this.openNet.set(to);
     }
   }
 
@@ -1059,11 +1235,12 @@ export class BoardStore {
     this.pickChoices.set(shown);
   }
 
-  /** Selects an entry of the pick list and closes it. */
+  /** Selects an entry of the pick list, or gives it to what asked, and closes the list. */
   choose(id: string): void {
-    const entry = (get(this.pickChoices) ?? []).find((c) => c.id === id);
+    const then = this.pickThen;
     this.closeChoices();
-    this.select(id, entry?.from ?? null);
+    if (then) then(id);
+    else this.select([id], this.pickMode);
   }
 
   /** Closes the pick list, leaving the selection as it was. */
@@ -1073,6 +1250,7 @@ export class BoardStore {
     this.pickNotes.set([]);
     this.pickAt.set(null);
     this.pickMore = [];
+    this.pickThen = null;
     this.pickHasMore.set(false);
     this.previewChoice(null);
   }
@@ -1153,6 +1331,91 @@ export class BoardStore {
     this.invalidate();
   }
 
+  // Dialogs.
+
+  openDialog(name: string, props: object = {}): void {
+    this.cancelPick();
+    this.closeChoices();
+    const key = ++this.dialogs;
+    this.dialog.set({ name, props: { ...props }, error: '', busy: false, key });
+  }
+
+  closeDialog(): void {
+    this.cancelPick();
+    this.dialog.set(null);
+  }
+
+  /** Shows why the dialog's values can't be sent. */
+  dialogError(error: string): void {
+    this.dialog.update((d) => d && { ...d, error });
+  }
+
+  /** The dialog's OK: sends its command, and closes the dialog unless it fails. `ids` are
+   * the items the command names, for the message to call by their titles. It expects the
+   * revision the user has seen, or for a dialog that holds what it read, the one its `edit`
+   * started from (moved past this client's own edits since). `explain` may word a refusal
+   * itself, and `stale` says what to show once the page has caught up with a newer board.
+   * With `done`, the result goes to it and the dialog stays open; a dialog
+   * closed meanwhile doesn't get it. */
+  async submitDialog(
+    fields: Fields,
+    ids: string[],
+    edit?: EditStart,
+    stale?: () => string | Promise<string>,
+    explain?: (error: unknown) => string | null,
+    done?: (result: Record<string, unknown>) => void,
+  ): Promise<boolean> {
+    const open = get(this.dialog);
+    if (!open || open.busy) return false;
+    this.dialog.set({ ...open, error: '', busy: true });
+    const still = () => get(this.dialog)?.key === open.key;
+    try {
+      const result = await (edit
+        ? this.serial(() => this.transmit(fields, this.walkOwn(edit.revision), edit.generation))
+        : this.send(fields, true));
+      // A dialog that shows what was done stays open for it.
+      if (done) {
+        const answer = (result ?? {}) as Record<string, unknown>;
+        if (still()) {
+          this.dialog.update((d) => d && { ...d, busy: false });
+          done(answer);
+        } else {
+          // Cancelled meanwhile: what was left alone is still worth saying.
+          const notice = skippedNotice(answer);
+          if (notice) this.say(notice);
+        }
+        return true;
+      }
+    } catch (e) {
+      const behind = edit && stale && still() ? await this.outdated(e, edit) : null;
+      // Cancelled while the page caught up, there is no dialog to move to the newer board.
+      const error =
+        behind === 'caught up' && still()
+          ? await stale!()
+          : (behind ?? explain?.(e) ?? this.refusal(e, ids).text);
+      if (still()) this.dialog.update((d) => d && { ...d, error, busy: false });
+      // Cancelled meanwhile: the refusal is still worth saying.
+      else this.fail(e, ids);
+      return false;
+    }
+    if (still()) this.closeDialog();
+    return true;
+  }
+
+  /** Hides the dialog until a click on the board gives what it asked for. */
+  startPick(pick: Pick): void {
+    this.measure.leave();
+    this.localRatsnest.end();
+    this.picking.set(pick);
+  }
+
+  /** Gives up a pick: the dialog comes back as it was. */
+  cancelPick(): void {
+    if (get(this.picking) === null) return;
+    this.closeChoices();
+    this.picking.set(null);
+  }
+
   // Commands.
 
   /** The revision a conditional command sent now should expect. */
@@ -1230,7 +1493,7 @@ export class BoardStore {
     return result;
   }
 
-  /** Forgets the revisions no drop can still walk to: a drag pressed later expects at least
+  /** Forgets the revisions no drop or edit can still walk to: a drag pressed later expects at least
    * the newest announced revision, so only a drag pressed or dropping now needs older ones. */
   private pruneOwn(): void {
     let floor = this.announced;
@@ -1253,26 +1516,157 @@ export class BoardStore {
    * the drop conflicts as it should. */
   async revisionAfterOwn(revision: number): Promise<number> {
     if (this.pressed === revision) this.pressed = null;
-    this.walking.set(revision, (this.walking.get(revision) ?? 0) + 1);
+    this.hold(revision);
     try {
       await this.tail;
-      let r = revision;
-      while (this.own.get(r + 1) === r) r++;
-      return r;
+      return this.walkOwn(revision);
     } finally {
-      const left = (this.walking.get(revision) ?? 1) - 1;
-      if (left > 0) this.walking.set(revision, left);
-      else this.walking.delete(revision);
+      this.release(revision);
     }
   }
 
-  move(id: string, x: number, y: number, expected?: number): Promise<unknown> {
-    return this.send({ command: 'move_footprint', id, x, y }, true, expected);
+  /** The last revision this client's own commands made straight from `revision`. */
+  private walkOwn(revision: number): number {
+    let r = revision;
+    while (this.own.get(r + 1) === r) r++;
+    return r;
   }
 
-  /** Moves a group and every member by `(dx, dy)` mm, as one undo step. */
-  moveGroup(id: string, dx: number, dy: number, expected?: number): Promise<unknown> {
-    return this.send({ command: 'move_group', id, dx, dy }, true, expected);
+  /** Keeps the revisions made from `revision` on known until it is released. */
+  private hold(revision: number): void {
+    this.walking.set(revision, (this.walking.get(revision) ?? 0) + 1);
+  }
+
+  private release(revision: number): void {
+    const left = (this.walking.get(revision) ?? 1) - 1;
+    if (left > 0) this.walking.set(revision, left);
+    else this.walking.delete(revision);
+  }
+
+  // The Properties panel.
+
+  /** A field of the panel started to be typed in: what its value will be sent on. Each call
+   * is paired with `endEdit`. */
+  startEdit(): EditStart {
+    const revision = this.expectedRevision();
+    this.hold(revision);
+    return { revision, frame: get(this.frame), generation: this.generation };
+  }
+
+  endEdit(edit: EditStart): void {
+    this.release(edit.revision);
+  }
+
+  /** For a command refused because the board moved on from `edit`: `'caught up'` once this
+   * page shows the newer board, or what to say while it doesn't. Null for any other refusal. */
+  private async outdated(error: unknown, edit: EditStart): Promise<string | null> {
+    const refused = error instanceof CommandError ? error.error : null;
+    const reloaded = edit.generation !== this.generation;
+    if (!reloaded && refused?.code !== 'revision_mismatch') return null;
+    if (!reloaded) this.announced = Math.max(this.announced, refused?.current_revision ?? 0);
+    await this.settle();
+    if (get(this.revision) >= this.announced) return 'caught up';
+    return 'The board changed while you were editing, and this page has not caught up yet. Press OK again in a moment.';
+  }
+
+  /** Sets properties of the items with one `set_properties`, on the revision the user has
+   * seen or, for a typed value, the one its `edit` started from (moved past this client's own
+   * edits since). A pad's position moves its footprint, as KiCad's panel does. False, with the
+   * server's reason shown, when it is refused. */
+  async setProperties(
+    ids: string[],
+    properties: Record<string, unknown>,
+    { edit, createNets = false }: { edit?: EditStart; createNets?: boolean } = {},
+  ): Promise<boolean> {
+    const frame = edit?.frame ?? get(this.frame);
+    const generation = edit?.generation ?? this.generation;
+    let named = ids;
+    try {
+      await this.serial(async () => {
+        // The positions a pad's move is worked out from are the board's once it has caught up.
+        await this.settle();
+        const fields: Fields = { command: 'set_properties', ids, properties };
+        if (createNets) fields.create_nets = true;
+        const commands = this.asPanelMoves(ids, properties, frame) ?? [fields];
+        if (commands.length === 0) return;
+        named = [...ids, ...commands.flatMap((c) => c.ids as string[])];
+        const one = commands.length === 1 ? commands[0] : { command: 'batch' as const, commands };
+        const expected = edit ? this.walkOwn(edit.revision) : this.expectedRevision();
+        await this.transmit({ ...one, frame }, expected, generation);
+      });
+      return true;
+    } catch (e) {
+      this.fail(e, [...new Set(named)]);
+      return false;
+    }
+  }
+
+  /** The commands of a change of position that takes a pad, or null for any other change. */
+  private asPanelMoves(
+    ids: string[],
+    properties: Record<string, unknown>,
+    frame: Frame,
+  ): Fields[] | null {
+    const [name, ...rest] = Object.keys(properties);
+    const value = properties[name];
+    if (rest.length > 0 || (name !== 'Position X' && name !== 'Position Y')) return null;
+    if (typeof value !== 'number') return null;
+    const items: Placed[] = [];
+    for (const id of ids) {
+      let detail: Described;
+      try {
+        detail = this.viewer.describe(id, frameJson(frame));
+      } catch {
+        // Gone from the board: the command names it, and the server refuses.
+        return null;
+      }
+      const at = (axis: string) => Number(detail.properties?.find((p) => p.name === axis)?.value);
+      items.push({
+        id,
+        footprint: detail.owner ?? null,
+        pad: detail.kind === 'pad',
+        x: at('Position X'),
+        y: at('Position Y'),
+      });
+    }
+    return items.some((item) => item.pad) ? positionCommands(items, name, value) : null;
+  }
+
+  /** What a move of the selection moves: a pad of a footprint stands for its footprint, and
+   * each item comes once. */
+  moveTargets(): string[] {
+    const ids = get(this.selection).map((id) => footprintOf(this.viewer, id) ?? id);
+    return [...new Set(ids)];
+  }
+
+  /** Moves the selected items, or those given, by `(dx, dy)` mm, as one undo step. */
+  moveSelection(
+    dx: number,
+    dy: number,
+    expected?: number,
+    ids: string[] = this.moveTargets(),
+  ): Promise<unknown> {
+    return this.send({ command: 'move_items', ids, dx, dy }, true, expected);
+  }
+
+  /** The drop of a move: the turns and flips made during it, in order, then the move, as one
+   * undo step. */
+  commitMove(
+    ids: string[],
+    turns: Turn[],
+    dx: number,
+    dy: number,
+    expected: number,
+  ): Promise<unknown> {
+    if (turns.length === 0) return this.moveSelection(dx, dy, expected, ids);
+    const point = ([x, y]: [number, number]) => ({ x, y });
+    const commands: Fields[] = turns.map((turn) =>
+      'flip' in turn
+        ? { command: 'flip_items', ids, about: point(turn.flip.about) }
+        : { command: 'rotate_items', ids, angle: turn.rotate.degrees, about: point(turn.rotate.about) },
+    );
+    if (dx !== 0 || dy !== 0) commands.push({ command: 'move_items', ids, dx, dy });
+    return this.send({ command: 'batch', commands }, true, expected);
   }
 
   /** Runs an action and shows its failure, so a key or button never throws. */
@@ -1294,35 +1688,111 @@ export class BoardStore {
     return this.attempt(() => this.send({ command: 'redo' }, false));
   }
 
-  /** Turns the selected footprint, or the footprint of the selected pad or other child, 90
-   * degrees counter-clockwise, as an absolute angle. */
-  async rotateSelected(): Promise<boolean> {
-    const selected = get(this.selection);
-    const id = selected === null ? null : footprintOf(this.viewer, this.selectedFrom ?? selected);
-    if (id === null) return false;
+  /** Sends an edit of the board, on the revision the user has seen, after any edit before it.
+   * Null, with the reason shown, when it is refused. */
+  async edit(fields: Fields): Promise<Record<string, unknown> | null> {
+    try {
+      return ((await this.send(fields, true)) ?? {}) as Record<string, unknown>;
+    } catch (e) {
+      this.fail(e, fields.ids as string[] | undefined);
+      return null;
+    }
+  }
+
+  /** Sends a command that changes nothing, once the edits before it are answered. Null, with
+   * the reason shown, when it fails. */
+  async read(fields: Fields): Promise<Record<string, unknown> | null> {
+    try {
+      const answer = await this.serial(() => this.transmit(fields, undefined));
+      return (answer ?? {}) as Record<string, unknown>;
+    } catch (e) {
+      this.fail(e, fields.ids as string[] | undefined);
+      return null;
+    }
+  }
+
+  /** A command that reads, for a caller that shows its own refusals: it rejects with them. */
+  async ask(fields: Fields): Promise<Record<string, unknown>> {
+    const answer = await this.serial(() => this.transmit(fields, undefined));
+    return (answer ?? {}) as Record<string, unknown>;
+  }
+
+  /** Waits, for a short time, for the board to show what the edits so far changed. */
+  settled(): Promise<void> {
+    return this.settle();
+  }
+
+  /** As `edit`, then waits for the board to show the edit, for a caller that selects what it
+   * made. `shown` is false when selecting would be wrong: the board never showed it, or a move
+   * started meanwhile and holds the selection. Null when the edit is refused. */
+  async editThenShow(
+    fields: Fields,
+  ): Promise<{ result: Record<string, unknown>; shown: boolean } | null> {
+    // Read before the edit: the board can be switched while it is on its way.
     const generation = this.generation;
-    return this.attempt(() =>
-      this.serial(async () => {
-        // The angle is read once the previous change has landed, so two quick presses add up.
-        // If that change is slow to come, the turn builds on the angle the previous turn asked
-        // for, so no press is lost.
-        await this.settle();
-        const fp = this.viewer.footprints().find((f) => f.id === id);
-        if (!fp) return;
-        const last = this.turned;
-        const from = last && last.id === fp.id && get(this.revision) < last.revision ? last.angle : fp.angle;
-        const angle = normaliseAngle(from + 90);
-        const result = await this.transmit(
-          { command: 'rotate_footprint', id: fp.id, angle },
-          this.expectedRevision(),
-          generation,
-        );
-        const revision = (result as { revision?: unknown } | null)?.revision;
-        if (typeof revision === 'number' && generation === this.generation) {
-          this.turned = { id: fp.id, angle, revision };
-        }
-      }),
-    );
+    const result = await this.edit(fields);
+    if (result === null) return null;
+    const shown = (await this.shows(result.revision, generation)) && !this.mover?.moving();
+    return { result, shown };
+  }
+
+  /** Waits for the board to show the revision a command of this board made. False if another
+   * board or snapshot takes its place first, or, saying so, if the change never arrives. */
+  private shows(revision: unknown, generation: number): Promise<boolean> {
+    if (typeof revision !== 'number') return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let stop: (() => void) | undefined;
+      const finish = (shown: boolean) => {
+        done = true;
+        clearTimeout(timer);
+        stop?.();
+        resolve(shown);
+      };
+      stop = this.revision.subscribe((now) => {
+        if (done) return;
+        // A snapshot of the same board that has the revision shows it too.
+        if (now >= revision) finish(true);
+        else if (generation !== this.generation) finish(false);
+      });
+      // The first call comes from `subscribe` itself, before `stop` is set.
+      if (done) return stop();
+      timer = setTimeout(() => {
+        this.say('The change hasn’t reached this page, so the selection is as it was.');
+        finish(false);
+      }, SHOW_LIMIT_MS);
+    });
+  }
+
+  /** Undoes, if the board is still at `revision`: takes back the edit that made it. */
+  undoAt(revision: number): Promise<boolean> {
+    return this.attempt(() => this.send({ command: 'undo' }, true, revision));
+  }
+
+  /** What an item is called, such as `Footprint U1`; its ID once it is gone. */
+  private titleOf(id: string): string {
+    try {
+      return itemTitle(this.viewer.describe(id, ''), this.viewer.footprints());
+    } catch {
+      return id;
+    }
+  }
+
+  /** A refusal with each item the edit named by ID given by its title. */
+  private named(error: unknown, ids: string[]): unknown {
+    if (!(error instanceof CommandError)) return error;
+    let { message } = error.error;
+    for (const id of ids) {
+      // Whole words only: an ID is never part of one.
+      const literal = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const whole = new RegExp(`(?<![\\w-])${literal}(?![\\w-])`, 'g');
+      if (message.search(whole) >= 0) {
+        const title = this.titleOf(id);
+        message = message.replace(whole, () => title);
+      }
+    }
+    return new CommandError({ ...error.error, message });
   }
 
   async save(force: boolean): Promise<boolean> {
@@ -1354,19 +1824,20 @@ export class BoardStore {
   }
 
   /** Shows why a command failed. */
-  fail(error: unknown): void {
-    if (!(error instanceof CommandError)) {
-      this.say(String(error));
-      return;
-    }
+  fail(error: unknown, ids: string[] = []): void {
+    const { text, sticky } = this.refusal(error, ids);
+    this.say(text, sticky);
+  }
+
+  /** What to tell the user about a refused command. */
+  private refusal(error: unknown, ids: string[]): Notice {
+    error = this.named(error, ids);
+    if (!(error instanceof CommandError)) return { text: String(error), sticky: false };
     const { code, message, current_revision } = error.error;
     if (code === 'revision_mismatch') {
       const now = current_revision == null ? '' : ` It is at revision ${current_revision} now.`;
-      this.say(`The board changed while you were editing.${now} Try again.`);
-    } else if (code === 'save_conflict' || code === 'lossy_save') {
-      this.say(message, true);
-    } else {
-      this.say(message);
+      return { text: `The board changed while you were editing.${now} Try again.`, sticky: false };
     }
+    return { text: message, sticky: code === 'save_conflict' || code === 'lossy_save' };
   }
 }

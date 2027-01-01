@@ -321,6 +321,92 @@ fn clear_nets_pastes_without_nets() {
     assert!(board.find_net("LONELY").is_none());
 }
 
+/// `angle` and `flip` do what `rotate_items` and then `flip_items` about the point would.
+#[test]
+fn paste_turns_and_flips_about_the_point() {
+    let (mut one, mut two) = (workspace("turned"), workspace("turned-after"));
+    let text = copy(&mut one, SOURCE, &[R1, POUR]);
+    let turned = run(
+        &mut one,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 150, "y": 60, "angle": 90, "flip": true}),
+    )
+    .unwrap();
+    let plain = run(
+        &mut two,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 150, "y": 60}),
+    )
+    .unwrap();
+    let ids = &plain["added"];
+    run(
+        &mut two,
+        Some(DEMO),
+        json!({"command": "rotate_items", "ids": ids, "angle": 90, "about": {"x": 150, "y": 60}}),
+    )
+    .unwrap();
+    run(
+        &mut two,
+        Some(DEMO),
+        json!({"command": "flip_items", "ids": ids, "about": {"x": 150, "y": 60}}),
+    )
+    .unwrap();
+    // New UUIDs differ between the two pastes, so they are matched in order.
+    let (a, b) = (added(&turned), added(&plain));
+    let (board_a, board_b) = (demo(&one), demo(&two));
+    let written = |board: &Board, id: &ItemId| {
+        let text = lf_pcb_io::item_to_sexpr_in(board, id).unwrap();
+        text.lines()
+            .filter(|l| !l.contains("(uuid "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for (a, b) in a.iter().zip(&b) {
+        assert_eq!(written(board_a, a), written(board_b, b));
+    }
+}
+
+/// KiCad reannotates before the move that R and F are made in, so they don't change which
+/// footprint takes which number.
+#[test]
+fn flip_doesnt_change_the_numbers_unique_gives() {
+    let numbers = |name: &str, flip: bool| {
+        let mut ws = workspace(name);
+        // A second R1 beside the first, level with it, so their x decides the order.
+        let one = run(
+            &mut ws,
+            Some(SOURCE),
+            json!({"command": "copy_items", "ids": [R1], "x": 20, "y": 20}),
+        )
+        .unwrap();
+        let second = run(
+            &mut ws,
+            Some(SOURCE),
+            json!({"command": "paste", "text": one["text"], "x": 30, "y": 20,
+                   "references": "keep"}),
+        )
+        .unwrap();
+        let second = added(&second)[0].to_string();
+        let text = copy(&mut ws, SOURCE, &[R1, &second]);
+        let result = run(
+            &mut ws,
+            Some(DEMO),
+            json!({"command": "paste", "text": text, "x": 100, "y": 100,
+                   "references": "unique", "flip": flip}),
+        )
+        .unwrap();
+        let board = demo(&ws);
+        let new = added(&result);
+        new.iter()
+            .map(|id| reference(board, id))
+            .collect::<Vec<_>>()
+    };
+    let plain = numbers("numbered", false);
+    assert_eq!(plain.len(), 2);
+    assert_ne!(plain[0], plain[1]);
+    assert_eq!(numbers("numbered-flipped", true), plain);
+}
+
 #[test]
 fn paste_goes_in_a_batch() {
     let mut ws = workspace("batch");
@@ -436,6 +522,24 @@ fn a_mixed_paste_drops_only_the_clashing_drill_map() {
         board.item(&group.members[0]),
         Some(BoardItem::Track(_))
     ));
+}
+
+/// A flip moves a drill map to the other side, and it clashes with what is on the layer it
+/// lands on, not the one it was copied from.
+#[test]
+fn a_flipped_drill_map_clashes_on_the_layer_it_lands_on() {
+    let mut ws = workspace("flipped-map");
+    let text = copy(&mut ws, SOURCE, &[MAP]).replace("(layer \"Dwgs.User\")", "(layer \"F.Fab\")");
+    let mut paste = |flip: bool| {
+        let command = json!({"command": "paste", "text": text, "x": 10, "y": 10, "flip": flip});
+        added(&run(&mut ws, Some(SOURCE), command).unwrap())
+    };
+    assert_eq!(paste(false).len(), 1);
+    // F.Fab has a map now, but the flipped one goes to B.Fab.
+    assert_eq!(paste(true).len(), 1);
+    // And B.Fab has one.
+    assert!(paste(true).is_empty());
+    assert_eq!(drill_maps(source(&ws)), 4);
 }
 
 #[test]

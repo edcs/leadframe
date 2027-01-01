@@ -1373,6 +1373,7 @@ dependencies = [
  "lf-inspect",
  "lf-pcb-io",
  "lf-render",
+ "pollster",
  "serde",
  "serde_json",
  "wasm-bindgen",

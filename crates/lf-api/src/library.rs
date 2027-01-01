@@ -30,7 +30,7 @@ use crate::edit::{Entry, Placing, Source, stage_entries};
 use crate::error::ApiError;
 use crate::result::{
     FootprintHit, FootprintSearch, LibraryFootprint, LibraryList, LibraryPad, LibraryRow,
-    LibraryScope, PointMm,
+    LibraryScope, PathVariable, PointMm,
 };
 use crate::view::{Extent, add_shape, footprint_extent};
 
@@ -74,7 +74,35 @@ impl Document {
         LibraryList {
             libraries: self.library_rows(&libraries).into_iter().map(row).collect(),
             notice: libraries.config().notice.clone(),
+            variables: Vec::new(),
         }
+    }
+
+    /// `list_libraries` with `table`: one table's own rows and the path variables.
+    pub(crate) fn library_table(&self, table: LibraryScope) -> Result<LibraryList, ApiError> {
+        let libraries = self.libraries();
+        let scope = match table {
+            LibraryScope::Global => Scope::Global,
+            LibraryScope::Project => Scope::Project,
+        };
+        let no_variables = Default::default();
+        let text_variables = self
+            .project_view
+            .as_ref()
+            .map_or(&no_variables, |p| &p.text_variables);
+        let rows = libraries
+            .table_rows(scope, self.path.parent(), text_variables)
+            .map_err(ApiError::io)?;
+        let variables = libraries
+            .path_variables(self.path.parent(), rows.iter().map(|r| r.uri.as_str()))
+            .into_iter()
+            .map(|(name, value)| PathVariable { name, value })
+            .collect();
+        Ok(LibraryList {
+            libraries: rows.into_iter().map(row).collect(),
+            notice: libraries.config().notice.clone(),
+            variables,
+        })
     }
 
     /// The rows of `libraries` for this board.
@@ -162,9 +190,11 @@ impl Document {
                 table.rows.insert(at, row);
             }
             "change" => {
-                let fields = fields.ok_or_else(|| {
-                    ApiError::invalid("change needs `row`, with the fields to set")
-                })?;
+                if fields.is_none() && position.is_none() {
+                    return Err(ApiError::invalid(
+                        "change needs `row`, with the fields to set, or `position`",
+                    ));
+                }
                 let index = find(&table.rows)?;
                 if let Some(at) = position
                     && at >= table.rows.len()
@@ -172,7 +202,9 @@ impl Document {
                     return Err(past_the_end(at, table.rows.len()));
                 }
                 let mut row = table.rows.remove(index);
-                set_fields(&mut row, fields);
+                if let Some(fields) = fields {
+                    set_fields(&mut row, fields);
+                }
                 table.rows.insert(position.unwrap_or(index), row);
             }
             "remove" => {

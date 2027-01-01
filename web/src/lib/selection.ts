@@ -1,8 +1,13 @@
+// Ported from KiCad: common/tool/selection_tool.cpp (setModifiersState), pcbnew/tools/pcb_selection_tool.cpp (selectPoint and SelectMultiple: what each modifier does to the selection; DragSelectionArea: a box drawn right to left crosses) @ 97647cd
+// Deliberate differences: Ctrl+click always toggles, KiCad's default, as the preference that makes it highlight a net isn't offered. Alt, which asks with the menu without narrowing, isn't ported. The properties rows, the pick list's names and its keys are Leadframe's own.
 // SPDX-License-Identifier: GPL-3.0-or-later
-// What the selection shows: an item's properties as rows, the names in the pick list, and the
-// keys the pick list takes.
+// The selection: what the modifiers do to it, and what it shows: an item's properties as rows,
+// the names in the pick list, and the keys the pick list takes.
 import type { Geometry, ItemDetail, Property } from './api';
 import type { FootprintInfo, ViewerLike } from './stores';
+
+/** Why a move or a turn of a locked item does nothing, as KiCad's info bar puts it. */
+export const LOCKED = 'Selection contains locked items.';
 
 /** An item under the pointer, as the viewer's `hits` and `selection_candidates` list it. */
 export interface HitSummary {
@@ -11,6 +16,44 @@ export interface HitSummary {
   label: string;
   /** For a group a click selects, the item under the click it stands for. */
   from?: string;
+  /** A zone hit on its fill alone: a drag from there draws a box. */
+  fill?: boolean;
+}
+
+/** What a click or a box does to the selection. */
+export type SelectMode = 'replace' | 'add' | 'remove' | 'toggle';
+
+/** KiCad's modifiers: Shift adds, Ctrl+Shift removes and Ctrl toggles; on a Mac, Cmd is
+ * Ctrl. */
+export function selectMode(
+  e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean },
+  mac: boolean,
+): SelectMode {
+  const ctrl = mac ? e.metaKey : e.ctrlKey;
+  if (e.shiftKey) return ctrl ? 'remove' : 'add';
+  return ctrl ? 'toggle' : 'replace';
+}
+
+export function isMac(): boolean {
+  return typeof navigator !== 'undefined' && /Mac|iP(hone|ad|od)/.test(navigator.platform);
+}
+
+/** The selection after `ids` are clicked or boxed with a mode, in the order items were
+ * selected. */
+export function applySelection(current: string[], ids: string[], mode: SelectMode): string[] {
+  const given = new Set(ids);
+  if (mode === 'replace') return [...given];
+  if (mode === 'remove') return current.filter((id) => !given.has(id));
+  const had = new Set(current);
+  const added = [...given].filter((id) => !had.has(id));
+  const kept = mode === 'toggle' ? current.filter((id) => !given.has(id)) : current;
+  return [...kept, ...added];
+}
+
+/** Whether a box drawn from one screen point to another takes what it crosses (right to
+ * left) rather than only what it encloses (left to right). */
+export function isCrossing(from: { x: number; y: number }, to: { x: number; y: number }): boolean {
+  return to.x < from.x;
 }
 
 /** What a click selects: one item, or several to choose from, and what the narrowing set
@@ -105,9 +148,14 @@ export function trackLength(geometry: Geometry | null | undefined): number | nul
 
 /** What the Properties panel says of several selected items: how many, and the length of
  * their tracks and arcs to two decimals when they have some. */
-export function connectionNote(summary: { count: number; length: number }): string {
+export function selectionNote(summary: { count: number; length: number }): string {
   const count = `${summary.count} items selected`;
   return summary.length > 0 ? `${count}, length ${summary.length.toFixed(2)} mm` : count;
+}
+
+/** The status bar's note of `n` zone fills that are out of date. */
+export function staleFillsStatus(n: number): string {
+  return n === 1 ? '1 zone fill is out of date' : `${n} zone fills are out of date`;
 }
 
 /** Millimetres as the properties give them: up to four decimals, no trailing zeros. */
@@ -158,18 +206,19 @@ export function choiceNote(detail: ItemDetail): string {
 }
 
 /** The footprint a drag or a rotation of this item applies to: a footprint itself, or the
- * footprint that owns a pad, a field or a drawing, as KiCad promotes a pad to its footprint.
- * Null for an item no footprint owns. */
+ * footprint that owns a pad, as KiCad promotes a pad to its footprint. Null for anything else,
+ * a footprint's field or drawing included: the command takes it as it is. */
 export function footprintOf(viewer: ViewerLike, id: string): string | null {
   const footprints = viewer.footprints();
   if (footprints.some((f) => f.id === id)) return id;
-  let owner: string | null | undefined;
+  let detail: { kind: string; owner?: string | null };
   try {
-    owner = viewer.describe(id, '').owner;
+    detail = viewer.describe(id, '');
   } catch {
     return null;
   }
-  return owner && footprints.some((f) => f.id === owner) ? owner : null;
+  const { kind, owner } = detail;
+  return kind === 'pad' && owner && footprints.some((f) => f.id === owner) ? owner : null;
 }
 
 export type MenuAction =

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Stand-ins for the tests: a viewer that records what it is asked, and a link to the server
 // that records what it is sent.
-import type { FoundItem, FoundItems, Frame, ItemDetail, NetInfo, NetList, UnconnectedItem } from './api';
+import type { FoundItem, FoundItems, Frame, ItemDetail, NetInfo, NetList, UnconnectedItem, PropertyInfo, PropertyList } from './api';
 import type { HitSummary } from './selection';
+import type { PadPreviewShapes } from './stores';
+import type { NetChange } from './trackvia';
 import type { StorageLike } from './view';
 import type { SocketLike } from './ws';
 
@@ -50,7 +52,6 @@ export class FakeViewer {
   /** The ids last given to `set_selection`, and every `set_highlight` argument. */
   selected: string[] = [];
   highlights: string[] = [];
-  previews: [string, number, number][] = [];
   loaded: { text: string; revision: number; netSettings: string; nets: string }[] = [];
   rev = 0;
   /** The nets `nets` lists, and what each item of `others` or each footprint is on. */
@@ -63,7 +64,7 @@ export class FakeViewer {
   texts: Record<string, string> = { x1: 'Hello board' };
   /** Every query `find` was given. */
   queries: Record<string, unknown>[] = [];
-  /** Makes `apply_change_set` and `preview_move` throw, as the wasm viewer does on bad input. */
+  /** Makes `apply_change_set` and the previews throw, as the wasm viewer does on bad input. */
   throwOnApply = false;
   throwOnPreview = false;
   /** Makes `set_highlight` throw, as the wasm viewer does for an id it lacks. */
@@ -75,7 +76,7 @@ export class FakeViewer {
   /** The layers `layers` lists. */
   layerNames = ['F.Cu'];
   layers() {
-    return this.layerNames.map((name) => ({ name, color: '#ff0000', visible: true }));
+    return this.layerNames.map((name) => ({ name, canonical: name, color: '#ff0000', visible: true }));
   }
   viewState: { high_contrast: string; active_layer: string | null; from_back: boolean } = {
     high_contrast: 'normal',
@@ -97,7 +98,48 @@ export class FakeViewer {
     const c = this.selection_candidates(x, y);
     return [...c.items, ...c.more];
   }
+  /** What `describe_properties` lists for an item; none by default. */
+  described: Record<string, PropertyInfo[]> = {};
+  describe_properties(id: string): PropertyList {
+    return { kind: this.others[id]?.kind ?? 'footprint', properties: this.described[id] ?? [] };
+  }
+  /** What `net_change` answers, and each call it got. */
+  netChange: NetChange = { shorting: [], pads: [], connected: [] };
+  netChanges: { ids: string[]; net: string }[] = [];
+  net_change(ids: string, net: string): NetChange {
+    this.netChanges.push({ ids: JSON.parse(ids) as string[], net });
+    return this.netChange;
+  }
+  /** What `nets_matching_pattern` answers, by pattern; matching is the wasm viewer's own. */
+  patternNets: Record<string, string[]> = {};
+  nets_matching_pattern(pattern: string): string[] {
+    return this.patternNets[pattern] ?? [];
+  }
+  component_class_choices() {
+    return { fields: ['Reference', 'Value'], sheets: [] };
+  }
+  /** What `stackup_for_layers` answers, and each call it got. */
+  stackupFor: (old: string[], next: string[], rows: any[]) => Record<string, any> = () => ({
+    impedance_controlled: false,
+    board_thickness: 0,
+    layers: [],
+  });
+  stackupCalls: { old: string[]; next: string[]; rows: any[] }[] = [];
+  stackup_for_layers(oldJson: string, newJson: string, rowsJson: string) {
+    const call = { old: JSON.parse(oldJson), next: JSON.parse(newJson), rows: JSON.parse(rowsJson) };
+    this.stackupCalls.push(call);
+    return this.stackupFor(call.old, call.next, call.rows);
+  }
+  /** A dialog's preview: no shapes. */
+  preview_pad(_id: string, _stack: string): PadPreviewShapes {
+    return { position: { x: 0, y: 0 }, layers: [] };
+  }
   describe(id: string, frame: string): ItemDetail & { net?: string | null } {
+    const detail = this.item(id, frame);
+    if (!this.locked.includes(id)) return detail;
+    return { ...detail, properties: [...(detail.properties ?? []), { name: 'Locked', value: 'true' }] };
+  }
+  private item(id: string, frame: string): ItemDetail & { net?: string | null } {
     const shift = frame ? ((JSON.parse(frame) as Frame).origin as number[] | undefined)?.[0] ?? 0 : 0;
     const fp = this.footprintList.find((f) => f.id === id);
     if (fp) {
@@ -209,7 +251,16 @@ export class FakeViewer {
   }
   connection_summary(idsJson: string) {
     const ids = JSON.parse(idsJson) as string[];
-    return this.connection(ids.filter((id) => id in this.others || this.footprintList.some((f) => f.id === id)));
+    const has = (id: string) =>
+      id in this.others || id in this.texts || this.footprintList.some((f) => f.id === id);
+    return this.connection(ids.filter(has));
+  }
+  /** What `items_in_box` answers, and every box it was given. */
+  inBox: string[] = [];
+  areas: [number, number, number, number, boolean][] = [];
+  items_in_box(x1: number, y1: number, x2: number, y2: number, crossing: boolean) {
+    this.areas.push([x1, y1, x2, y2, crossing]);
+    return this.inBox;
   }
   set_highlight(json: string) {
     if (this.throwOnHighlight && json !== 'null') throw new Error('no such item');
@@ -243,20 +294,72 @@ export class FakeViewer {
     const anchors = { dx, dy, distance: Math.hypot(dx, dy), angle_deg: 0 };
     return { revision: this.rev, frame: JSON.parse(frame || '{}'), anchors, bbox_centers: anchors };
   }
-  preview_move(id: string, x: number, y: number) {
-    if (this.throwOnPreview) throw new Error(`no footprint ${id}`);
-    this.previews.push([id, x, y]);
-    this.calls.push('preview_move');
-  }
   /** Every `preview_items` call: the ids and the offset. */
-  groupPreviews: [string[], number, number][] = [];
+  previews: [string[], number, number][] = [];
   preview_items(idsJson: string, dx: number, dy: number) {
     if (this.throwOnPreview) throw new Error('no such items');
-    this.groupPreviews.push([JSON.parse(idsJson) as string[], dx, dy]);
+    this.previews.push([JSON.parse(idsJson) as string[], dx, dy]);
     this.calls.push('preview_items');
+  }
+  /** Every `preview_turned` call: the ids, the turns, the point and the offset. */
+  turned: [string[], unknown[], number, number][] = [];
+  preview_turned(ids: string, turns: string, dx: number, dy: number) {
+    if (this.throwOnPreview) throw new Error('no such items');
+    this.turned.push([JSON.parse(ids) as string[], JSON.parse(turns) as unknown[], dx, dy]);
+    this.calls.push('preview_turned');
+  }
+  /** The anchors `drag_origin` picks items up by, by their first id; a footprint is picked up
+   * by its own, and anything else by (10, 20). */
+  anchors: Record<string, [number, number]> = {};
+  drag_origin(idsJson: string, _px: number, _py: number): [number, number] {
+    const [id] = JSON.parse(idsJson) as string[];
+    const fp = this.footprintList.find((f) => f.id === id);
+    return this.anchors[id] ?? (fp ? [fp.x, fp.y] : [10, 20]);
+  }
+  /** What `flip_pivot` answers for several items; a lone one flips about the grab point. */
+  pivot: [number, number] = [11, 22];
+  flip_pivot(idsJson: string, _turns: string, x: number, y: number): [number, number] {
+    return (JSON.parse(idsJson) as string[]).length > 1 ? this.pivot : [x, y];
+  }
+  /** What `move_candidates` answers. */
+  moveCandidates: { items: HitSummary[]; more: HitSummary[] } = { items: [], more: [] };
+  move_candidates(_x: number, _y: number) {
+    return this.moveCandidates;
+  }
+  /** The ids `holds_locked` answers for. */
+  locked: string[] = [];
+  holds_locked(idsJson: string) {
+    return (JSON.parse(idsJson) as string[]).some((id) => this.locked.includes(id));
+  }
+  /** Each group's direct members. */
+  members: Record<string, string[]> = {};
+  group_members(id: string) {
+    return this.members[id] ?? [];
   }
   end_preview() {
     this.calls.push('end_preview');
+  }
+  /** Every `move_ghost` call, and what `ghost_flip_pivot` answers. */
+  ghosts: [number, number, number, boolean][] = [];
+  ghostPivot: number[] = [];
+  /** As the wasm viewer, it refuses text that isn't an S-expression. */
+  show_ghost(text: string): [number, number, number, number] {
+    if (!text.trimStart().startsWith('(')) throw 'the text isn’t KiCad’s clipboard text';
+    this.calls.push('show_ghost');
+    return [-1, -1, 1, 1];
+  }
+  show_footprint_ghost(sexpr: string): [number, number, number, number] {
+    this.calls.push('show_footprint_ghost');
+    return this.show_ghost(sexpr);
+  }
+  move_ghost(x: number, y: number, angle: number, flip: boolean) {
+    this.ghosts.push([x, y, angle, flip]);
+  }
+  ghost_flip_pivot() {
+    return this.ghostPivot;
+  }
+  end_ghost() {
+    this.calls.push('end_ghost');
   }
   is_stale() {
     return this.stale;
@@ -266,6 +369,11 @@ export class FakeViewer {
     this.rev = revision;
     this.reported = new Map(this.netList.map((n) => [n.name, n.unconnected]));
     this.moved = [];
+  }
+  /** The last list `set_stale_fills` got. */
+  staleFills = '';
+  set_stale_fills(ids: string) {
+    this.staleFills = ids;
   }
   apply_change_set(json: string) {
     if (this.throwOnApply) throw new Error('bad change set');

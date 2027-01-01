@@ -47,10 +47,29 @@ fn result_of(command: &str) -> Option<&'static str> {
         "board_summary" => "board_summary",
         "list_footprints" => "footprint_list",
         "get_item" => "item_detail",
-        "move_footprint" | "rotate_footprint" | "move_group" | "batch" | "undo" | "redo"
-        | "delete_items" | "move_items" | "move_items_to" | "rotate_items" | "flip_items"
-        | "align_items" | "distribute_items" | "position_relative" | "swap_positions"
-        | "swap_pad_nets" | "ungroup" | "justify_text" | "rename_net" | "delete_net" => "mutation",
+        "move_footprint"
+        | "rotate_footprint"
+        | "move_group"
+        | "batch"
+        | "undo"
+        | "redo"
+        | "delete_items"
+        | "set_footprint_models"
+        | "set_padstack"
+        | "set_zone_settings"
+        | "move_items"
+        | "move_items_to"
+        | "rotate_items"
+        | "flip_items"
+        | "align_items"
+        | "distribute_items"
+        | "position_relative"
+        | "swap_positions"
+        | "swap_pad_nets"
+        | "ungroup"
+        | "justify_text"
+        | "rename_net"
+        | "delete_net" => "mutation",
         "mirror_items" => "mirror_items_result",
         "duplicate_items" => "duplicate_items_result",
         "group_items" => "group_items_result",
@@ -352,6 +371,9 @@ mod tests {
                 "set_properties",
                 "add_items",
                 "delete_items",
+                "set_footprint_models",
+                "set_padstack",
+                "set_zone_settings",
                 "move_items",
                 "move_items_to",
                 "rotate_items",

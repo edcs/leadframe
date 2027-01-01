@@ -8,7 +8,7 @@ use lf_board::{Board, BoardItem, ItemId, LineStyle, PcbLayerId, ShapeKind, ViaTy
 use lf_props::frame::{Frame, Origin, ResolvedFrame};
 use lf_props::{
     Linked, PropError, PropType, PropValue, PropertyDesc, item_properties, parse_value,
-    properties_of, table_of,
+    properties_of, table_of, user_field_text, user_fields,
 };
 use serde_json::json;
 
@@ -290,7 +290,15 @@ fn round_trip(paths: &[&str], kinds: &[&str]) -> std::collections::BTreeMap<Stri
                 if !kinds.contains(&kind) {
                     continue;
                 }
+                let users = user_fields(&board, item);
                 for prop in item_properties(&board, id, &frame) {
+                    // A footprint's user field, a dynamic property outside the table.
+                    if let Some((_, field)) = users.iter().find(|(name, _)| *name == prop.name) {
+                        let text = user_field_text(&board, field, &Linked::new());
+                        let shown = PropValue::Text(text).display_as(PropType::Text);
+                        assert_eq!(shown, Some(prop.value), "{path} {kind} {}", prop.name);
+                        continue;
+                    }
                     let desc = item_desc(item, &prop.name);
                     let mut copy = item.clone();
                     let value = parse_value(desc, &json!(prop.value))
@@ -2024,6 +2032,24 @@ fn drill_chart_settings_rebuild_its_cells() {
     );
 }
 
+/// A drill chart goes on a documentation layer, as KiCad's reader refuses one anywhere else.
+#[test]
+fn a_drill_chart_is_kept_on_a_documentation_layer() {
+    let board = board(EVERY_ITEM_BOARDS[2]);
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::DrillChart(_)));
+    let result = set(&board, &id, "Layer", json!("F.Cu"), &frame);
+    assert!(
+        matches!(&result, Err(PropError::BadValue(m)) if m.contains("documentation layer")),
+        "{result:?}"
+    );
+    let item = set(&board, &id, "Layer", json!("Cmts.User"), &frame).expect("it sets");
+    let BoardItem::DrillChart(chart) = &item else {
+        panic!("a drill chart")
+    };
+    assert_eq!(chart.table.layer, lf_board::PcbLayerId::CMTS_USER);
+}
+
 /// A setting that would give a hole class a new drill symbol changes the board's symbol
 /// profile, which a property can't, so it is refused until board-wide tools come.
 #[test]
@@ -2095,7 +2121,7 @@ fn unported_changes_are_refused_with_their_owner() {
     let refused = |r: Result<BoardItem, PropError>, owner: &str| matches!(r, Err(PropError::Unsupported(m)) if m.contains(owner));
     assert!(refused(
         set(&board, &fp, "Scale X", json!(2.0), &frame),
-        "edit actions"
+        "footprint editor"
     ));
     let map = first(&board, |i| matches!(i, BoardItem::DrillMap(_)));
     assert!(refused(

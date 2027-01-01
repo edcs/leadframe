@@ -19,6 +19,9 @@ export interface SnapshotFrame {
   /** The board's net names in the server's order, which its connectivity numbers them by. An
    * older server sends none. */
   nets?: string[] | null;
+  /** The zones whose fills are out of date, as a change set lists them. An older server sends
+   * none. */
+  stale_fills?: string[] | null;
 }
 export interface ResultFrame {
   type: 'result';

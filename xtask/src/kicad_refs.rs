@@ -400,12 +400,18 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         .collect();
     let touched = touched_ids(&requests);
     if !touched.is_empty() {
-        let items = get_items(api, &document, &touched)?;
-        api.request(&json!({
-            "@type": UPDATE_ITEMS,
-            "header": {"document": document},
-            "items": items,
-        }))?;
+        for (container, items) in by_container(api, &document, &touched)? {
+            let mut header = json!({"document": document});
+            if let Some(container) = container {
+                header["container"] = json!({"value": container});
+            }
+            let reply = api.request(&json!({
+                "@type": UPDATE_ITEMS,
+                "header": header,
+                "items": items,
+            }))?;
+            check_item_statuses(&reply)?;
+        }
         let noop = save(api, &document, &saves.join("noop.kicad_pcb"))?;
         if noop != before {
             let line = first_difference(&before, &noop);
@@ -495,7 +501,7 @@ fn run_steps(
                 }
                 let api = session.api();
                 let request = expand(api, document, request)?;
-                api.request(&request)?;
+                check_item_statuses(&api.request(&request)?)?;
             }
             (Step::Select(ids), Session::Gui(gui)) => {
                 let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
@@ -567,6 +573,39 @@ fn run_steps(
     Ok(tables)
 }
 
+/// KiCad answers a create, update or delete `IRS_OK` even when it refused items, and says so
+/// item by item: any item not `ISC_OK` (`IDS_OK` for a delete) fails the pair.
+fn check_item_statuses(reply: &Value) -> anyhow::Result<()> {
+    for list in ["created_items", "updated_items", "deleted_items"] {
+        for result in reply
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (code, ok) = if list == "deleted_items" {
+                (result.get("status"), "IDS_OK")
+            } else {
+                (result.pointer("/status/code"), "ISC_OK")
+            };
+            let code = code.and_then(Value::as_str).unwrap_or("no status");
+            if code != ok {
+                let id = result
+                    .pointer("/item/id/value")
+                    .or_else(|| result.pointer("/id/value"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("with no id");
+                let why = result
+                    .pointer("/status/error_message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                bail!("KiCad answered {code} for item {id}: {why}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Saves a copy of the open board to `path` and returns its text.
 fn save(api: &mut KicadApi, document: &Value, path: &Path) -> anyhow::Result<String> {
     api.request(&json!({
@@ -597,6 +636,39 @@ fn get_items(api: &mut KicadApi, document: &Value, ids: &[String]) -> anyhow::Re
         );
     }
     Ok(items)
+}
+
+/// The items under each container an `UpdateItems` of them must name: the footprint that holds
+/// a pad or another child, which KiCad refuses to update without, and none for the board's own.
+#[allow(clippy::type_complexity)]
+fn by_container(
+    api: &mut KicadApi,
+    document: &Value,
+    ids: &[String],
+) -> anyhow::Result<Vec<(Option<String>, Vec<Value>)>> {
+    let mut groups: Vec<(Option<String>, Vec<Value>)> = Vec::new();
+    for item in get_items(api, document, ids)? {
+        let mut container = item
+            .pointer("/parent/value")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if let Some(parent) = &container {
+            let found = get_items(api, document, std::slice::from_ref(parent));
+            let footprint = found.is_ok_and(|items| {
+                items[0]["@type"]
+                    .as_str()
+                    .is_some_and(|t| t.ends_with("FootprintInstance"))
+            });
+            if !footprint {
+                container = None;
+            }
+        }
+        match groups.iter_mut().find(|(c, _)| *c == container) {
+            Some((_, items)) => items.push(item),
+            None => groups.push((container, vec![item])),
+        }
+    }
+    Ok(groups)
 }
 
 /// The UUIDs of the existing items the requests change.
@@ -1021,6 +1093,25 @@ mod tests {
         let mut kept = named.clone();
         fill_project(&mut kept, &board).unwrap();
         assert_eq!(kept, named);
+    }
+
+    #[test]
+    fn an_item_kicad_refuses_fails_the_pair_and_is_named() {
+        let ok = json!({"updated_items": [{"status": {"code": "ISC_OK"}}],
+                        "deleted_items": [{"id": {"value": "a"}, "status": "IDS_OK"}]});
+        assert!(check_item_statuses(&ok).is_ok());
+        let refused = json!({"updated_items": [{
+            "status": {"code": "ISC_INVALID_TYPE", "error_message": "no container"},
+            "item": {"id": {"value": "9a28"}},
+        }]});
+        let message = check_item_statuses(&refused).unwrap_err().to_string();
+        assert_eq!(
+            message,
+            "KiCad answered ISC_INVALID_TYPE for item 9a28: no container"
+        );
+        let deleted = json!({"deleted_items": [{"id": {"value": "b"}, "status": "IDS_IMMUTABLE"}]});
+        let message = check_item_statuses(&deleted).unwrap_err().to_string();
+        assert!(message.contains("IDS_IMMUTABLE for item b"), "{message}");
     }
 
     #[test]

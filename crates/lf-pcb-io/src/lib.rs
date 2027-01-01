@@ -18,7 +18,8 @@ pub mod reader;
 pub mod save;
 pub mod writer;
 
-pub use embedded::embedded_file_content;
+pub use base64::{decode as decode_base64, encode as encode_base64};
+pub use embedded::{embed_file, embedded_file_content};
 pub use format::footprint::{str_num_cmp, str_num_cmp_strict};
 pub use normalise::{normalise_as_saved, normalise_as_saved_keeping_keys};
 pub use parse::embedded_files::fill_footprint_embedded_data;
@@ -38,5 +39,6 @@ pub use writer::{
     CURRENT_FORMAT_VERSION, FootprintTexts, GENERATOR, GENERATOR_VERSION, SEXPR_BOARD_FILE_VERSION,
     WriteError, item_to_sexpr, item_to_sexpr_in, item_to_sexpr_in_keyed,
     item_to_sexpr_in_transport, item_to_sexpr_transport, save_board, write_board,
-    write_board_header_transport, write_board_keyed, write_board_transport,
+    write_board_embedded_transport, write_board_header_transport, write_board_keyed,
+    write_board_transport,
 };

@@ -126,7 +126,7 @@ async function zoomTo(page, reference) {
         if (id === f.id || viewer.describe(id, '').owner === f.id) return true;
       }
       if (k >= 6 && viewer.hits(s[0], s[1]).some((h) => h.id === f.id)) {
-        store.select(f.id);
+        store.select([f.id]);
         return true;
       }
       viewer.zoom_at(s[0], s[1], 1.5);
@@ -140,7 +140,7 @@ async function zoomTo(page, reference) {
 
 /** Times the lines during a drag of a part with ground pads, then abandons the drag. */
 async function checkLines(page) {
-  await page.keyboard.press('f');
+  await page.keyboard.press('Home');
   await page.waitForTimeout(300);
   const target = await page.evaluate((wanted) => {
     const viewer = window.__leadframe.viewer;
@@ -198,8 +198,8 @@ async function checkLines(page) {
       window.__updated = false;
       return out;
     };
-    const preview = viewer.preview_move.bind(viewer);
-    viewer.preview_move = (...args) => {
+    const preview = viewer.preview_items.bind(viewer);
+    viewer.preview_items = (...args) => {
       const t = performance.now();
       const out = preview(...args);
       window.__previewCalls.push(performance.now() - t);
@@ -223,9 +223,9 @@ async function checkLines(page) {
   await page.evaluate(() => {
     const viewer = window.__leadframe.viewer;
     delete viewer.render;
-    delete viewer.preview_move;
+    delete viewer.preview_items;
   });
-  await page.keyboard.press('f');
+  await page.keyboard.press('Home');
   await page.waitForTimeout(300);
   const q = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))];
   const stat = (a) => ({ median: q(a, 0.5), p95: q(a, 0.95), samples: a.length });
@@ -238,7 +238,7 @@ async function checkLines(page) {
       groundPads: target.groundPads,
       linesMs: lines,
       frameAfterUpdateMs: stat(out.frames.map((x) => x.frame)),
-      previewMoveMs: stat(out.moves),
+      previewItemsMs: stat(out.moves),
     }),
   );
   check('the drag was timed', lines.samples > 0, `${lines.samples} frames`);

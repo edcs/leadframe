@@ -331,7 +331,12 @@ impl Inspector {
 
     /// `GetPosition()`, in board units. Groups and generators (the centre of their box) and
     /// constraints have none here.
-    fn position(&self, board: &Board, id: &ItemId, item: &BoardItem) -> Option<Vector2I> {
+    pub(crate) fn position(
+        &self,
+        board: &Board,
+        id: &ItemId,
+        item: &BoardItem,
+    ) -> Option<Vector2I> {
         let fp = self.owner(id).and_then(|o| match board.item(o) {
             Some(BoardItem::Footprint(fp)) => Some(&**fp),
             _ => None,

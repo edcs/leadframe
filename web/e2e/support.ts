@@ -2,7 +2,7 @@
 // Test support: a `leadframe serve` per test on a free port over a scratch copy of a demo
 // project, an MCP client for it, and small page helpers.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -98,11 +98,44 @@ export function withGroup(text: string, references: string[]): string {
   return text.slice(0, end) + group + text.slice(end);
 }
 
-export const test = base.extend<{ served: Served; agent: Agent; grouped: string[]; fixture: string | null }>({
+/** KiCad's stock footprint library and table, from the `kicad-nightly` package the oracle pins. */
+export const STOCK_FOOTPRINTS = '/usr/share/kicad-nightly/footprints';
+export const STOCK_TEMPLATE = '/usr/share/kicad-nightly/template';
+
+/** Whether KiCad's stock footprint library is on this machine. */
+export const hasStockLibraries = () =>
+  existsSync(STOCK_FOOTPRINTS) && existsSync(join(STOCK_TEMPLATE, 'fp-lib-table'));
+
+/** The environment of a server that reads KiCad's stock libraries, with a settings folder of
+ * its own under `dir` in place of this machine's. */
+export function stockLibraryEnv(dir: string): Record<string, string> {
+  mkdirSync(join(dir, '11.0'), { recursive: true });
+  return {
+    KICAD_CONFIG_HOME: dir,
+    KICAD11_FOOTPRINT_DIR: STOCK_FOOTPRINTS,
+    KICAD11_TEMPLATE_DIR: STOCK_TEMPLATE,
+  };
+}
+
+interface Options {
+  grouped: string[];
+  fixture: string | null;
+  source: string | null;
+  blank: boolean;
+  stockLibraries: boolean;
+}
+
+export const test = base.extend<{ served: Served; agent: Agent } & Options>({
   /** Footprints the board copy puts in one group, by reference; none by default. */
   grouped: [[], { option: true }],
   /** A project under `e2e/fixtures` to serve, by its directory's name, in place of the demo. */
   fixture: [null, { option: true }],
+  /** A board under `vendor/kicad` to serve in place of the demo, with its project file. */
+  source: [null, { option: true }],
+  /** Serve an empty folder, for a test that makes its own board. */
+  blank: [false, { option: true }],
+  /** Read KiCad's stock footprint library (see `stockLibraryEnv`), not this machine's tables. */
+  stockLibraries: [false, { option: true }],
   // An uncaught error in the page fails the test when it ends. Throwing from the listener
   // would only surface as an unhandled error in the runner.
   page: async ({ page }, use) => {
@@ -111,7 +144,7 @@ export const test = base.extend<{ served: Served; agent: Agent; grouped: string[
     await use(page);
     expect(errors).toEqual([]);
   },
-  served: async ({ grouped, fixture }, use, info) => {
+  served: async ({ grouped, fixture, source, blank, stockLibraries }, use, info) => {
     const bin = join(repo, 'target/debug/leadframe');
     const dist = join(repo, 'web/dist');
     if (!existsSync(bin)) throw new Error('run `cargo build -p lf-server` first');
@@ -119,9 +152,18 @@ export const test = base.extend<{ served: Served; agent: Agent; grouped: string[
     const project = join(repo, 'target/tmp/e2e', `${info.workerIndex}-${info.testId}`);
     rmSync(project, { recursive: true, force: true });
     mkdirSync(project, { recursive: true });
-    if (fixture) {
+    if (blank) {
+      // Nothing to copy.
+    } else if (fixture) {
       const dir = join(here, 'fixtures', fixture);
-      for (const file of readdirSync(dir)) cpSync(join(dir, file), join(project, file));
+      cpSync(dir, project, { recursive: true });
+    } else if (source) {
+      const from = join(repo, 'vendor/kicad', source);
+      const name = from.split('/').pop()!.replace(/\.kicad_pcb$/, '');
+      for (const ext of ['kicad_pcb', 'kicad_pro']) {
+        const file = from.replace(/\.kicad_pcb$/, `.${ext}`);
+        if (existsSync(file)) cpSync(file, join(project, `${name}.${ext}`));
+      }
     } else {
       const demo = join(repo, 'vendor/kicad/demos', DEMO);
       for (const ext of ['kicad_pcb', 'kicad_pro']) {
@@ -132,9 +174,17 @@ export const test = base.extend<{ served: Served; agent: Agent; grouped: string[
       const board = join(project, BOARD);
       writeFileSync(board, withGroup(readFileSync(board, 'utf8'), grouped));
     }
+    // A project with KiCad settings of its own reads those, not this machine's.
+    const config = join(project, 'config');
+    const env = stockLibraries
+      ? { ...process.env, ...stockLibraryEnv(config) }
+      : existsSync(config)
+        ? { ...process.env, KICAD_CONFIG_HOME: config }
+        : process.env;
     // Port 0 lets the server pick, so no port is free one moment and taken the next.
     const child = spawn(bin, ['serve', project, '--bind', '127.0.0.1:0', '--web-dir', dist], {
       stdio: ['ignore', 'pipe', 'inherit'],
+      env,
     });
     mkdirSync(PID_DIR, { recursive: true });
     const pidFile = join(PID_DIR, String(child.pid));

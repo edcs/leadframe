@@ -27,6 +27,7 @@ fn setup_commit(board: &Board) -> Commit {
     let before = board.setup();
     let after = with_rev(board, "A");
     Commit::new("set_board_setup", Origin::Server, Vec::new()).with_setup(SetupChange {
+        embedded: None,
         board: Some((Box::new(before), Box::new(after))),
         project: Some((
             Box::new(json!({"text_variables": {}})),

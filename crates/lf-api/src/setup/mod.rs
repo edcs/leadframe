@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/dialogs/dialog_board_setup.cpp (DIALOG_BOARD_SETUP constructor: the page titles), pcbnew/pcb_edit_frame.cpp (ShowBoardSetupDialog, RefreshProjectSettings), pcbnew/board.cpp (BOARD::SynchronizeProperties) @ 97647cd
-// Deliberate differences: KiCad's dialog stages every page and applies them all at OK, outside the undo history. Here each page is read and changed on its own, by its title in snake case, and a change is one commit: one revision and one undo step, with its change set. Pages for design rules, zones, teardrops, length tuning and embedded files aren't offered and are refused by name.
+// Deliberate differences: KiCad's dialog stages every page and applies them all at OK, outside the undo history. Here each page is read and changed on its own, by its title in snake case, and a change is one commit: one revision and one undo step, with its change set. Pages for design rules, zones, teardrops and length tuning aren't offered and are refused by name.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Board Setup by page: `get_board_setup` and `set_board_setup`.
@@ -15,6 +15,7 @@ pub mod board_finish;
 pub mod component_classes;
 pub mod defaults;
 pub mod drill_chart;
+pub mod embedded_files;
 pub mod formatting;
 pub mod microvia_stacks;
 pub mod net_classes;
@@ -23,7 +24,7 @@ pub mod pre_defined_sizes;
 pub mod solder_mask_paste;
 pub mod text_variables;
 
-use lf_board::BoardSetup;
+use lf_board::{BoardEmbedded, BoardSetup};
 use lf_commit::{Change, SetupChange};
 use serde_json::{Map, Value};
 
@@ -43,13 +44,15 @@ pub trait SetupPage {
     fn stage(doc: &Document, fields: &Value) -> Result<StagedSetup, ApiError>;
 }
 
-/// What a page's change makes: the board's setup and the project's settings tree as they would
-/// be after it (`None` for one it leaves alone), and the changes to items it makes with them,
+/// What a page's change makes: the board's setup, the project's settings tree and the board's
+/// embedded files as they would be after it (`None` for one it leaves alone), and the changes to
+/// items it makes with them,
 /// such as removing the items on a layer it drops.
 #[derive(Debug, Clone, Default)]
 pub struct StagedSetup {
     pub board: Option<BoardSetup>,
     pub project: Option<Value>,
+    pub embedded: Option<BoardEmbedded>,
     pub changes: Vec<Change>,
 }
 
@@ -82,13 +85,13 @@ pub const PAGES: &[Page] = &[
     page::<microvia_stacks::MicroviaStacks>(),
     page::<net_classes::NetClasses>(),
     page::<component_classes::ComponentClasses>(),
+    page::<embedded_files::EmbeddedFiles>(),
 ];
 
 /// What KiCad's pages that aren't offered wait for.
 const RULES: &str = "design rule checks";
 const ZONES: &str = "zones and teardrops";
 const ROUTING: &str = "routing";
-const BROWSER: &str = "the browser";
 
 /// KiCad's pages that aren't offered, each with the work it waits for. Their settings are kept
 /// as they were read and written back unchanged.
@@ -107,7 +110,6 @@ const NOT_OFFERED: &[(&str, &str)] = &[
     ("teardrops", ZONES),
     ("length_tuning_patterns", ROUTING),
     ("tuning_profiles", ROUTING),
-    ("embedded_files", BROWSER),
 ];
 
 /// The page called `name`, or `invalid_argument` naming it.
@@ -218,6 +220,14 @@ pub fn staged_change(
     after.properties = text_variables(project.as_ref().unwrap_or(doc.project().settings()));
     let board = (after != before).then(|| (Box::new(before), Box::new(after)));
     let project = project.map(|tree| (Box::new(doc.project().settings().clone()), Box::new(tree)));
-    let setup = SetupChange { board, project };
+    let embedded = staged
+        .embedded
+        .map(|after| (Box::new(doc.board.embedded()), Box::new(after)))
+        .filter(|(before, after)| before != after);
+    let setup = SetupChange {
+        board,
+        project,
+        embedded,
+    };
     Ok((staged.changes, (!setup.is_empty()).then_some(setup)))
 }

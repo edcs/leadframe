@@ -11,7 +11,9 @@ use lf_board::{Board, BoardItem, Footprint, ItemId, Pad, PadAttrib, PcbLayerId, 
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, iu_to_mm};
 use lf_inspect::ResolvedFrame;
 
-use crate::result::{BoxMm, FieldInfo, FootprintDetail, FootprintSummary, PadInfo, PointMm};
+use crate::result::{
+    BoxMm, FieldInfo, FootprintDetail, FootprintModel, FootprintSummary, PadInfo, PointMm,
+};
 
 /// The interface's name for an item's type.
 pub use lf_inspect::kind_name;
@@ -244,6 +246,7 @@ pub fn footprint_detail(
         summary: footprint_summary(board, id, fp, frame),
         fields,
         pads,
+        models: fp.models.iter().map(FootprintModel::from).collect(),
     }
 }
 

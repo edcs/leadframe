@@ -57,6 +57,27 @@ impl ItemTransform {
         }
     }
 
+    /// Where the transform puts a point.
+    pub fn point(&self, p: Vector2I) -> Vector2I {
+        match *self {
+            ItemTransform::Rotate { centre, angle } => {
+                let (dx, dy) = (
+                    f64::from(p.x) - f64::from(centre.x),
+                    f64::from(p.y) - f64::from(centre.y),
+                );
+                let (rx, ry) = rotate_point_f64(dx, dy, angle);
+                Vector2I::new(
+                    (rx + f64::from(centre.x)).round() as i32,
+                    (ry + f64::from(centre.y)).round() as i32,
+                )
+            }
+            ItemTransform::Flip { centre, direction }
+            | ItemTransform::Mirror { centre, direction } => {
+                lf_geom::mirror_point(p, centre, direction)
+            }
+        }
+    }
+
     fn is_mirror(&self) -> bool {
         matches!(self, ItemTransform::Mirror { .. })
     }
@@ -492,6 +513,53 @@ impl Board {
         Ok((copies, skipped))
     }
 
+    /// The items a move of `ids` would leave after `turns`, made in order, and then a move by
+    /// `offset`, as a drag that turns or flips what it holds shows them, without changing the
+    /// board: what the commands for the drop ([`Board::rotate_items`], [`Board::flip_items`],
+    /// [`Board::move_items`]) would do, made on a scratch board that holds only the items they
+    /// reach. Without turns it is [`Board::moved_copies`].
+    ///
+    /// Refused as those commands refuse it.
+    pub fn previewed_copies(
+        &self,
+        ids: &[ItemId],
+        turns: &[ItemTransform],
+        offset: Vector2I,
+    ) -> Result<Vec<(ItemId, BoardItem)>, BoardError> {
+        if turns.is_empty() {
+            return self.moved_copies(ids, offset);
+        }
+        let Plan { items, .. } = self.transform_plan(ids, false)?;
+        self.refuse_footprint_children(&items)?;
+        let mut scratch = Board::new(self.header.clone());
+        scratch.layers = self.layers.clone();
+        let mut keys = Vec::with_capacity(items.len());
+        for id in &items {
+            let item = self.item(id).ok_or(BoardError::NoSuchItem(*id))?;
+            scratch.add_item(*id, item.clone())?;
+            keys.push(*id);
+            if matches!(item, BoardItem::Footprint(_)) {
+                for child in Board::referenced_ids(item) {
+                    if let Some(c) = self.item(&child) {
+                        scratch.add_owned_item(child, c.clone())?;
+                        keys.push(child);
+                    }
+                }
+            }
+        }
+        for turn in turns {
+            let (copies, _) = scratch.transform_items(ids, *turn)?;
+            scratch.apply_copies(copies);
+        }
+        if offset != Vector2I::default() {
+            scratch.move_items(ids, offset)?;
+        }
+        Ok(keys
+            .into_iter()
+            .filter_map(|id| scratch.remove_owned_item(&id).map(|item| (id, item)))
+            .collect())
+    }
+
     /// The items a turn, flip or mirror of `ids` would leave, each with its key, without
     /// changing the board: what a preview draws in place of the items. The members of a
     /// group or generator come with it, through nested groups; each item comes once even
@@ -519,8 +587,8 @@ impl Board {
         self.transform_items(ids, ItemTransform::Mirror { centre, direction })
     }
 
-    /// Puts back the copies a transform worked out.
-    fn apply_copies(&mut self, copies: Vec<(ItemId, BoardItem)>) {
+    /// Puts back the copies a transform or [`Board::previewed_copies`] worked out.
+    pub fn apply_copies(&mut self, copies: Vec<(ItemId, BoardItem)>) {
         for (id, item) in copies {
             self.replace_item(&id, item);
         }

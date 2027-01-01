@@ -1,11 +1,14 @@
 <!--
   Ported from KiCad: pcbnew/pcb_base_frame.cpp (PCB_BASE_FRAME::UpdateStatusBar)
   Deliberate differences: the relative `dx dy dist` shows only while a local origin is set
-  (KiCad always shows it, from 0,0); the absolute x y is in the chosen frame.
+  (KiCad always shows it, from 0,0); the absolute x y is in the chosen frame. A note of the
+  zone fills that are out of date, which selects those zones, is Leadframe's own: KiCad draws a
+  stale fill as it is and only asks about refilling.
 -->
 <script lang="ts">
   import { choiceOf, FRAME_NAMES, type FrameChoice } from '../lib/frame';
   import { unconnectedStatus } from '../lib/ratsnest';
+  import { staleFillsStatus } from '../lib/selection';
   import type { BoardStore } from '../lib/stores';
 
   let { store }: { store: BoardStore } = $props();
@@ -18,6 +21,7 @@
   const frame = store.frame;
   const choices = store.frameChoices;
   const unconnected = store.unconnected;
+  const staleFills = store.staleFills;
 
   const connectionText = $derived(
     $linkState === 'open' ? 'Connected' : $linkState === 'connecting' ? 'Connecting' : 'Reconnecting',
@@ -37,6 +41,12 @@
         onclick={() => store.browseUnconnected()}>{unconnectedStatus($unconnected)}</button>
     {:else}
       {unconnectedStatus($unconnected)}
+    {/if}
+  </span>
+  <span class="stale-fills" aria-live="polite">
+    {#if $staleFills.length > 0}
+      <button class="quiet" title="Select these zones" onclick={() => store.selectStaleFills()}
+        >{staleFillsStatus($staleFills.length)}</button>
     {/if}
   </span>
   <span class="grow"></span>
@@ -97,7 +107,8 @@
   .origin {
     color: var(--accent);
   }
-  .unconnected button {
+  .unconnected button,
+  .stale-fills button {
     height: 18px;
     padding: 0 var(--sp-3);
     font-size: var(--text-xs);

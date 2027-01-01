@@ -1,20 +1,36 @@
+<!-- Ported from KiCad: common/widgets/properties_panel.cpp (PROPERTIES_PANEL::rebuildProperties: the caption, the groups and their rows) @ 97647cd -->
+<!-- Deliberate differences: those of lib/panel.ts and PanelValue.svelte. The caption names the one item by its kind and name, and gives several the length of their tracks. A group can't be folded. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
+  import { rotateCcw } from '../lib/actions';
   import { isPage } from '../lib/frame';
-  import { connectionNote, itemTitle, propertyRows } from '../lib/selection';
+  import { selectionNote, itemTitle } from '../lib/selection';
   import type { BoardStore } from '../lib/stores';
+  import PanelValue from './PanelValue.svelte';
 
   let { store }: { store: BoardStore } = $props();
   const detail = store.detail;
   const footprints = store.footprints;
   const selectedAt = store.selectedAt;
   const frame = store.frame;
-  const connectionSummary = store.connectionSummary;
+  const summary = store.selectionSummary;
+
+  const selection = store.selection;
+  const panel = store.panel;
 
   // A dragged footprint shows where it is drawn until the move lands; the preview is in page
   // millimetres, so only in the page frame.
-  const rows = $derived(
-    $detail ? propertyRows($detail, isPage($frame) ? $selectedAt : null) : [],
-  );
+  const groups = $derived.by(() => {
+    const at = $detail?.kind === 'footprint' && isPage($frame) ? $selectedAt : null;
+    if (!at) return $panel;
+    const moved: Record<string, number> = { 'Position X': at.x, 'Position Y': at.y };
+    return $panel.map((group) => ({
+      ...group,
+      rows: group.rows.map((row) =>
+        row.name in moved ? { ...row, value: String(Number(moved[row.name].toFixed(4))) } : row,
+      ),
+    }));
+  });
   const title = $derived($detail ? itemTitle($detail, $footprints) : '');
   /** The footprint that moves and turns with the selection: itself, or its owner. */
   const footprint = $derived.by(() => {
@@ -27,30 +43,35 @@
 
 <section aria-label="Properties">
   <h2>Properties</h2>
-  {#if $detail}
+  {#if $summary}
+    <h3 data-selection>{selectionNote($summary)}</h3>
+  {:else if $detail}
     <h3>{title}</h3>
-    {#if $connectionSummary}
-      <p class="count" data-connection>{connectionNote($connectionSummary)}</p>
-    {/if}
+  {/if}
+  {#if $selection.length > 0}
     <div class="scroll">
-      <dl>
-        {#each rows as row, i (i)}
-          <dt>{row.name}</dt>
-          <dd class="mono" data-property={row.name}>{row.value}</dd>
-        {/each}
-      </dl>
+      {#each groups as group (group.name)}
+        <h4>{group.name}</h4>
+        <dl>
+          {#each group.rows as row (row.name)}
+            <dt>{row.name}</dt>
+            <dd data-property={row.name}><PanelValue {store} {row} ids={$selection} /></dd>
+          {/each}
+        </dl>
+      {/each}
     </div>
     {#if footprint}
       <div class="actions">
-        <button onclick={() => store.rotateSelected()}>
-          Rotate {$detail.kind === 'footprint' ? '' : `${footprint.reference} `}90&deg; <kbd>R</kbd>
+        <button onclick={() => rotateCcw(store)}>
+          Rotate {$detail?.kind === 'footprint' ? '' : `${footprint.reference} `}90&deg; <kbd>R</kbd>
         </button>
       </div>
     {/if}
   {:else}
     <p>
       Select an item on the board, or one in the browser. Where items overlap, choose one
-      from the list that opens. Drag a footprint, or one of its pads, to move it.
+      from the list that opens. Shift-click adds, and a drag from empty board selects with a
+      box. Drag a footprint, or one of its pads, to move it.
     </p>
   {/if}
 </section>
@@ -70,6 +91,13 @@
     font-size: var(--text-md);
     font-weight: 600;
     overflow-wrap: anywhere;
+  }
+  h4 {
+    margin: 0;
+    padding: var(--sp-3) var(--sp-5) 0;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text-dim);
   }
   .scroll {
     max-height: 40vh;
@@ -99,8 +127,7 @@
     padding: var(--sp-4) var(--sp-5);
     color: var(--text-faint);
   }
-  p.count {
-    padding: var(--sp-2) var(--sp-5) 0;
-    color: var(--text-dim);
+  h3[data-selection] {
+    padding-bottom: var(--sp-4);
   }
 </style>

@@ -53,6 +53,9 @@ use crate::result::{
     RemoveUnusedPadsResult, Saved, SetPropertiesResult, SetupChanged, SetupMutation, Short,
 };
 use crate::setup;
+use crate::tools::models::stage_set_footprint_models;
+use crate::tools::padstack::{pad_stack, stage_set_padstack, via_stack};
+use crate::tools::zone_settings::{stage_set_zone_settings, zone_settings};
 use crate::tools::{
     StagedCleanup, StagedGraphicEdit, StagedNetEdit, StagedTrackChange, StagedTrackEdit,
     StagedUnusedPads, is_net_command, stage_change_track_layer, stage_change_track_width,
@@ -625,6 +628,24 @@ impl Document {
                     self.commit("delete_items", changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
+            command @ Command::SetFootprintModels { .. } => {
+                let changes = stage_set_footprint_models(&self.board, &command)?;
+                let (mutation, set) =
+                    self.commit("set_footprint_models", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::SetZoneSettings { .. } => {
+                let changes = stage_set_zone_settings(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("set_zone_settings", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::SetPadstack { .. } => {
+                let changes = stage_set_padstack(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("set_padstack", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
             command @ (Command::MoveItems { .. }
             | Command::MoveItemsTo { .. }
             | Command::RotateItems { .. }
@@ -1117,7 +1138,13 @@ impl Document {
                 };
                 Ok((to_json(&result)?, None))
             }
-            Command::ListLibraries => Ok((to_json(&self.library_list())?, None)),
+            Command::ListLibraries { table } => Ok((
+                to_json(&match table {
+                    Some(scope) => self.library_table(scope)?,
+                    None => self.library_list(),
+                })?,
+                None,
+            )),
             Command::SetLibraryTable {
                 action,
                 name,
@@ -1526,6 +1553,7 @@ impl Document {
             fonts_used: BTreeMap::new(),
         };
         let change_set = ChangeSet {
+            stale_fills: self.stale_fills(),
             revision,
             origin,
             items,
@@ -1543,6 +1571,10 @@ impl Document {
                         .board
                         .as_ref()
                         .map(|_| lf_pcb_io::write_board_header_transport(&self.board)),
+                    embedded: s
+                        .embedded
+                        .as_ref()
+                        .map(|_| lf_pcb_io::write_board_embedded_transport(&self.board)),
                     project: s.project.as_ref().map(|(_, after)| (**after).clone()),
                     text_variables: project.then_some(text_variables),
                     net_settings: project
@@ -1584,6 +1616,8 @@ impl Document {
         // changes either. Taking the steps off puts the board's back; the project's is put back
         // from here.
         let mut setup_before: Option<(lf_board::BoardSetup, Value)> = None;
+        // Taken only for a step that changes the embedded files, whose data is large.
+        let mut embedded_before = None;
         let mut failure = None;
         // The names of the nets the steps so far added, renamed or deleted. A commit renames
         // and adds nets before its items change and deletes them after, so no two steps may
@@ -1636,6 +1670,9 @@ impl Document {
                         setup_before =
                             Some((self.board.setup(), self.project().settings().clone()));
                     }
+                    if staged.embedded.is_some() && embedded_before.is_none() {
+                        embedded_before = Some(self.board.embedded());
+                    }
                     commit = commit.with_setup(staged);
                 }
                 apply(&mut self.board, &commit)
@@ -1667,10 +1704,13 @@ impl Document {
                     Box::new(project),
                     Box::new(self.project().settings().clone()),
                 )),
+                embedded: embedded_before
+                    .map(|before| (Box::new(before), Box::new(self.board.embedded()))),
             };
             SetupChange {
                 board: setup.board.filter(|(a, b)| a != b),
                 project: setup.project.filter(|(a, b)| a != b),
+                embedded: setup.embedded.filter(|(a, b)| a != b),
             }
         });
         let project_before = staged
@@ -1726,6 +1766,14 @@ impl Document {
                     .map(|changes| (changes, Vec::new())),
                 None => Err(ApiError::internal("delete_items has no request")),
             },
+            Command::SetFootprintModels { .. } => stage_set_footprint_models(&self.board, command)
+                .map(|changes| (changes, Vec::new())),
+            Command::SetZoneSettings { .. } => {
+                stage_set_zone_settings(&self.board, command, &at.resolved)
+                    .map(|changes| (changes, Vec::new()))
+            }
+            Command::SetPadstack { .. } => stage_set_padstack(&self.board, command, &at.resolved)
+                .map(|changes| (changes, Vec::new())),
             Command::DuplicateItems { .. } => {
                 let fonts = self.fonts().cloned();
                 stage_duplicate(&mut self.board, command, &at.resolved, fonts.as_deref())
@@ -2085,6 +2133,8 @@ impl Document {
             sexpr,
             footprint: None,
             pad: None,
+            padstack: None,
+            zone_settings: None,
             geometry: self.inspector().geometry(
                 &self.board,
                 &key,
@@ -2104,12 +2154,14 @@ impl Document {
                     .collect()
             }),
             fill_stale: match item {
-                BoardItem::Zone(zone) => Some(zone.fill_stale || self.stale_zones.contains(&key)),
+                BoardItem::Zone(zone) => Some(self.fill_stale(&key, zone)),
                 _ => None,
             },
             frame: at.echo,
         };
         match item {
+            BoardItem::Via(via) => detail.padstack = Some(via_stack(via)),
+            BoardItem::Zone(zone) => detail.zone_settings = zone_settings(zone).map(Box::new),
             BoardItem::Footprint(fp) => {
                 detail.footprint =
                     Some(view::footprint_detail(&self.board, &key, fp, &at.resolved));
@@ -2120,6 +2172,7 @@ impl Document {
                     _ => None,
                 });
                 detail.pad = Some(view::pad_info(&key, pad, transform.as_ref(), &at.resolved));
+                detail.padstack = Some(pad_stack(pad, transform.as_ref()));
             }
             _ => {}
         }

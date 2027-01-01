@@ -785,6 +785,13 @@ fn matches_from_start(re: &Regex, net: &str) -> bool {
     re.find(net).is_some_and(|m| m.start() == 0)
 }
 
+/// `EDA_COMBINED_MATCHER( pattern, CTX_NETCLASS )` `StartsWith( net )`: whether a net class
+/// pattern gives the class to the net.
+pub fn pattern_matcher(pattern: &str) -> impl Fn(&str) -> bool {
+    let matchers = compile_pattern(pattern);
+    move |net| matchers.iter().any(|re| matches_from_start(re, net))
+}
+
 /// `readNetClass`: an entry must be an object with a name. The default class starts with
 /// every value at its default, as `NETCLASS( Default, true )` does.
 fn read_net_class(entry: &Value) -> Option<NetClass> {

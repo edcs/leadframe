@@ -6,7 +6,7 @@
 
 use lf_board::{Board, BoardItem, ItemId, PcbLayerId};
 use lf_inspect::{Frame, KINDS, kind_name};
-use lf_props::{PropValue, properties_of, table_of};
+use lf_props::{PropValue, dynamic_at, properties_of, table_of, user_fields};
 
 use crate::error::ApiError;
 use crate::result::{PropertyInfo, PropertyList};
@@ -65,7 +65,7 @@ pub fn describe_properties(board: &Board, target: Target) -> Result<PropertyList
         ),
     };
     let page = Frame::default().resolve(board);
-    let properties = table
+    let mut properties: Vec<PropertyInfo> = table
         .iter()
         .map(|d| {
             let current = item.and_then(|(id, item)| match (d.get)(board, id, item, &page) {
@@ -86,9 +86,28 @@ pub fn describe_properties(board: &Board, target: Target) -> Result<PropertyList
                 },
                 shown_when: d.shown_when.map(str::to_string),
                 shown: item.map(|(id, item)| (d.available)(board, id, item)),
+                dynamic: false,
             }
         })
         .collect();
+    // A footprint's user fields, its dynamic properties.
+    if let Some((_, item)) = item {
+        let at = dynamic_at(table);
+        let users = user_fields(board, item)
+            .into_iter()
+            .map(|(name, _)| PropertyInfo {
+                name,
+                group: "Fields".to_string(),
+                r#type: lf_props::PropType::Text.name().to_string(),
+                unit: None,
+                choices: Vec::new(),
+                read_only: false,
+                shown_when: None,
+                shown: Some(true),
+                dynamic: true,
+            });
+        properties.splice(at..at, users);
+    }
     Ok(PropertyList {
         kind: kind.to_string(),
         subtype: subtype.map(str::to_string),

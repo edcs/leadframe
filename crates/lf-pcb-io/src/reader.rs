@@ -412,7 +412,8 @@ impl ItemTree {
                 return Err(ReadError::DuplicateId(id));
             }
         }
-        let at = replacing.and_then(|root| {
+        // Only an item the board has can be in `children`: a new one isn't looked for.
+        let at = replacing.filter(|_| !old.is_empty()).and_then(|root| {
             board
                 .children
                 .iter()

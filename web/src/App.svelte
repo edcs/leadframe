@@ -2,12 +2,36 @@
   import { onMount } from 'svelte';
 
   import BoardCanvas from './components/BoardCanvas.svelte';
+  import BoardSetup from './components/BoardSetup.svelte';
+  import FootprintChooser from './components/FootprintChooser.svelte';
+  import DimensionProperties from './components/dialogs/DimensionProperties.svelte';
+  import CopperZoneProperties from './components/dialogs/CopperZoneProperties.svelte';
+  import NonCopperZoneProperties from './components/dialogs/NonCopperZoneProperties.svelte';
+  import RuleAreaProperties from './components/dialogs/RuleAreaProperties.svelte';
+  import TrackViaProperties from './components/dialogs/TrackViaProperties.svelte';
+  import FootprintProperties from './components/dialogs/FootprintProperties.svelte';
+  import PadProperties from './components/dialogs/PadProperties.svelte';
+  import TextBoxProperties from './components/dialogs/TextBoxProperties.svelte';
+  import TextProperties from './components/dialogs/TextProperties.svelte';
+  import MoveExact from './components/dialogs/MoveExact.svelte';
+  import PasteSpecial from './components/dialogs/PasteSpecial.svelte';
+  import PositionRelative from './components/dialogs/PositionRelative.svelte';
+  import DeleteNet from './components/dialogs/DeleteNet.svelte';
+  import LibraryTables from './components/dialogs/LibraryTables.svelte';
+  import RenameNet from './components/dialogs/RenameNet.svelte';
+  import CleanupTracksVias from './components/dialogs/CleanupTracksVias.svelte';
+  import ExchangeFootprints from './components/dialogs/ExchangeFootprints.svelte';
+  import GlobalEditTextGraphics from './components/dialogs/GlobalEditTextGraphics.svelte';
+  import GlobalEditTracksVias from './components/dialogs/GlobalEditTracksVias.svelte';
+  import RemoveUnusedPads from './components/dialogs/RemoveUnusedPads.svelte';
   import ItemBrowser from './components/ItemBrowser.svelte';
   import LayerList from './components/LayerList.svelte';
+  import MenuBar from './components/MenuBar.svelte';
   import ViewOptions from './components/ViewOptions.svelte';
   import Properties from './components/Properties.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import init, { Viewer } from './lib/wasm/lf_wasm.js';
+  import { isMac } from './lib/selection';
   import { BoardStore, type ViewerLike } from './lib/stores';
   import type { Envelope } from './lib/api';
   import { LiveConnection } from './lib/ws';
@@ -37,6 +61,8 @@
   const notice = $derived(store ? store.notice : null);
   const conflict = $derived(store ? store.conflict : null);
   const board = $derived(store ? store.board : null);
+  const dialog = $derived(store ? store.dialog : null);
+  const picking = $derived(store ? store.picking : null);
 
   /**
    * Which board opens: `?board=<path>` if given; otherwise the project's only board;
@@ -137,6 +163,7 @@
   <header>
     <span class="mark" aria-hidden="true"></span>
     <strong>Leadframe</strong>
+    {#if store}<MenuBar {store} />{/if}
     {#if store && boards.length > 1}
       <select
         aria-label="Board"
@@ -150,7 +177,7 @@
     {#if store}
       <button class="quiet" onclick={() => store?.undo()} title="Undo">Undo <kbd>Ctrl Z</kbd></button>
       <button class="quiet" onclick={() => store?.redo()} title="Redo">Redo <kbd>Shift Ctrl Z</kbd></button>
-      <button class="quiet" onclick={() => store?.fit()} title="Fit the board">Fit <kbd>F</kbd></button>
+      <button class="quiet" onclick={() => store?.fit()} title="Fit the board">Fit <kbd>{isMac() ? 'Cmd 0' : 'Home'}</kbd></button>
       <button onclick={() => store?.save(false)} title="Save the board file">Save <kbd>Ctrl S</kbd></button>
     {/if}
     <button class="quiet" onclick={toggleTheme} aria-label="Switch to {theme === 'dark' ? 'light' : 'dark'} theme">
@@ -198,6 +225,9 @@
         {listError || 'No board files in this project. Add a .kicad_pcb to the folder you served.'}
       </p>
     {/if}
+    {#if picking && $picking}
+      <p class="pick" role="status">{$picking.message} Esc cancels.</p>
+    {/if}
     {#if notice && $notice}
       <div class="notice" class:sticky={$notice.sticky} role="status">
         <span>{$notice.text}</span>
@@ -215,6 +245,61 @@
 
   {#if store}<div class="status"><StatusBar {store} /></div>{/if}
 </div>
+
+{#if store && dialog && $dialog}
+  {#key $dialog.key}
+    {#if $dialog.name === 'boardSetup'}
+      <BoardSetup {store} />
+    {:else if $dialog.name === 'exchangeFootprints'}
+      <ExchangeFootprints
+        {store}
+        mode={$dialog.props.mode as 'update' | 'change'}
+        ids={$dialog.props.ids as string[]}
+        selected={$dialog.props.selected as boolean}
+      />
+    {:else if $dialog.name === 'globalEditTracksVias'}
+      <GlobalEditTracksVias {store} />
+    {:else if $dialog.name === 'globalEditTextGraphics'}
+      <GlobalEditTextGraphics {store} />
+    {:else if $dialog.name === 'cleanupTracksVias'}
+      <CleanupTracksVias {store} />
+    {:else if $dialog.name === 'removeUnusedPads'}
+      <RemoveUnusedPads {store} />
+    {:else if $dialog.name === 'libraryTables'}
+      <LibraryTables {store} />
+    {:else if $dialog.name === 'renameNet'}
+      <RenameNet {store} net={$dialog.props.net as string} />
+    {:else if $dialog.name === 'deleteNet'}
+      <DeleteNet {store} net={$dialog.props.net as string} />
+    {:else if $dialog.name === 'moveExact'}
+      <MoveExact {store} ids={$dialog.props.ids as string[]} />
+    {:else if $dialog.name === 'pasteSpecial'}
+      <PasteSpecial {store} text={$dialog.props.text as string} />
+    {:else if $dialog.name === 'positionRelative'}
+      <PositionRelative {store} ids={$dialog.props.ids as string[]} />
+    {:else if $dialog.name === 'footprintChooser'}
+      <FootprintChooser {store} />
+    {:else if $dialog.name === 'padProperties'}
+      <PadProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'footprintProperties'}
+      <FootprintProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'textProperties'}
+      <TextProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'textBoxProperties'}
+      <TextBoxProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'dimensionProperties'}
+      <DimensionProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'trackViaProperties'}
+      <TrackViaProperties {store} ids={$dialog.props.ids as string[]} />
+    {:else if $dialog.name === 'copperZoneProperties'}
+      <CopperZoneProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'nonCopperZoneProperties'}
+      <NonCopperZoneProperties {store} id={$dialog.props.id as string} />
+    {:else if $dialog.name === 'ruleAreaProperties'}
+      <RuleAreaProperties {store} id={$dialog.props.id as string} />
+    {/if}
+  {/key}
+{/if}
 
 <style>
   .app {
@@ -343,6 +428,18 @@
   }
   .chooser li button:hover {
     background: var(--bg-hover);
+  }
+  .pick {
+    position: absolute;
+    top: var(--sp-5);
+    left: 50%;
+    transform: translateX(-50%);
+    margin: 0;
+    padding: var(--sp-3) var(--sp-5);
+    background: var(--bg-raised);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-md);
+    pointer-events: none;
   }
   .notice {
     position: absolute;

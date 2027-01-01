@@ -15,6 +15,8 @@ use lf_inspect::{Area, Frame};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::result::{FootprintModel, LibraryScope, PadStack, ZoneSettings};
+
 /// One command of the public interface, tagged by `command`.
 /// The most commands a `batch` may hold.
 pub const MAX_BATCH_STEPS: usize = 1000;
@@ -287,8 +289,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
-    /// Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text)
-    /// with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors:
+    /// Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text,
+    /// field with `parent`) with `properties` as `set_properties` takes them. New nets need
+    /// `create_nets`. Errors:
     /// `invalid_argument`, `unsupported` (outline font not found), `revision_mismatch`.
     AddItems {
         /// The items, in order.
@@ -297,13 +300,52 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         create_nets: Option<bool>,
     },
-    /// Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go.
-    /// Locked items need `include_locked`. Errors: `invalid_argument`,
+    /// Delete by UUID, reference or `REF.PAD`. Fields hide unless
+    /// `remove_fields`; mandatory ones stay. Locks need `include_locked`.
+    /// Errors: `invalid_argument`,
     /// `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
     DeleteItems {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
         ids: Vec<String>,
         /// Delete locked items, and the pads of locked footprints. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+        /// Remove user fields from their footprints, rather than hide them. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove_fields: Option<bool>,
+    },
+    /// Replace a footprint's 3D model list, as the footprint dialog's OK does. `id` is a UUID or
+    /// reference; a locked footprint changes too. Errors: `invalid_argument`, `not_found`,
+    /// `ambiguous_ref`, `revision_mismatch`.
+    SetFootprintModels {
+        /// The footprint: a UUID, or a reference designator such as `U3`.
+        id: String,
+        /// The whole list, in order; empty removes every model.
+        models: Vec<FootprintModel>,
+    },
+    /// Replace a pad's layers and copper shapes, or a via's diameters, as their dialogs' OK
+    /// does. `id` is a UUID or `REF.PAD`. A locked item, or a pad of a locked footprint, needs
+    /// `include_locked`. KiCad's pad and via checks apply. Errors: `invalid_argument`,
+    /// `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    SetPadstack {
+        /// The pad or via: a UUID, or `REF.PAD` such as `U3.2`.
+        id: String,
+        /// The whole padstack, as `get_item` gives it.
+        padstack: PadStack,
+        /// Change a locked item. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Change what a zone's properties dialog edits, as its OK does: only the settings given
+    /// change. A locked zone needs `include_locked`. Errors: `invalid_argument` (a setting the
+    /// zone's kind hasn't got, a value outside KiCad's limits, a copper thieving zone),
+    /// `not_found`, `revision_mismatch`.
+    SetZoneSettings {
+        /// The zone's UUID.
+        id: String,
+        /// The settings to change, in the shape `get_item` gives `zone_settings`.
+        settings: Box<ZoneSettings>,
+        /// Change a locked zone. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
@@ -556,6 +598,12 @@ pub enum Command {
         /// Paste every item without a net. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear_nets: Option<bool>,
+        /// Turn the pasted items about (`x`, `y`), in degrees counter-clockwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
+        /// Then flip them left to right about (`x`, `y`). Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flip: Option<bool>,
     },
     /// Edit tracks, arcs and vias across the board as KiCad's Edit Track & Via Properties
     /// dialog does. `filter` picks them (all by default); `set` is `"net_class"` (each takes
@@ -707,8 +755,14 @@ pub enum Command {
     /// order, then those of the board's `fp-lib-table` that aren't already listed (a project
     /// row hides the global row of the same name), with nested tables expanded in place. Each
     /// row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each
-    /// time; changes nothing.
-    ListLibraries,
+    /// time; changes nothing. With `table`, that table's own rows instead, as Manage Footprint
+    /// Libraries shows a tab, and the path variables.
+    ListLibraries {
+        /// List one table's rows as it holds them: a nested table is one row, and disabled
+        /// rows are listed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        table: Option<LibraryScope>,
+    },
     /// Read one footprint from a library, without placing it: its description, keywords, pad
     /// counts, the size of its courtyard (or of its pads and shapes when it has none), each pad's
     /// number, shape, type and place in the footprint's own frame, and the `.kicad_mod` file's
@@ -836,7 +890,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         global: Option<bool>,
         /// The row's fields: for `add`, the new row's (`uri` required); for `change`, those to
-        /// set. Not given for `remove`.
+        /// set, left out when `position` only moves the row. Not given for `remove`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         row: Option<LibraryTableRow>,
         /// Where the row goes, counted from 0 among the table's rows: for `add`, in place of
@@ -1183,8 +1237,13 @@ pub enum NewItem {
     },
     /// An item of a kind, made as KiCad's tools make it, then given these properties.
     Kind {
-        /// `track`, `arc`, `via`, `shape` (a line) or `text`.
+        /// `track`, `arc`, `via`, `shape` (a line), `text`, or `field` (a footprint's user
+        /// field).
         kind: String,
+        /// The footprint a `field` goes in: a UUID, or a reference designator such as `U3`.
+        /// Only a `field` takes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
         /// Property names and values, as `set_properties` takes them.
         #[serde(default)]
         properties: BTreeMap<String, serde_json::Value>,
@@ -1408,6 +1467,9 @@ impl Command {
             Command::SetProperties { .. } => "set_properties",
             Command::AddItems { .. } => "add_items",
             Command::DeleteItems { .. } => "delete_items",
+            Command::SetFootprintModels { .. } => "set_footprint_models",
+            Command::SetPadstack { .. } => "set_padstack",
+            Command::SetZoneSettings { .. } => "set_zone_settings",
             Command::MoveItems { .. } => "move_items",
             Command::MoveItemsTo { .. } => "move_items_to",
             Command::RotateItems { .. } => "rotate_items",
@@ -1432,7 +1494,7 @@ impl Command {
             Command::ChangeTrackLayer { .. } => "change_track_layer",
             Command::RenameNet { .. } => "rename_net",
             Command::DeleteNet { .. } => "delete_net",
-            Command::ListLibraries => "list_libraries",
+            Command::ListLibraries { .. } => "list_libraries",
             Command::GetLibraryFootprint { .. } => "get_library_footprint",
             Command::SearchFootprints { .. } => "search_footprints",
             Command::PlaceFootprint { .. } => "place_footprint",
@@ -1454,6 +1516,9 @@ impl Command {
                 | Command::SetProperties { .. }
                 | Command::AddItems { .. }
                 | Command::DeleteItems { .. }
+                | Command::SetFootprintModels { .. }
+                | Command::SetPadstack { .. }
+                | Command::SetZoneSettings { .. }
                 | Command::MoveItems { .. }
                 | Command::MoveItemsTo { .. }
                 | Command::RotateItems { .. }
@@ -1578,6 +1643,36 @@ pub enum BatchStep {
         /// UUIDs, footprint references or pads as `REF.PAD`.
         ids: Vec<String>,
         /// Delete locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+        /// Remove user fields, rather than hide them. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove_fields: Option<bool>,
+    },
+    /// As the `set_footprint_models` command: a footprint's 3D model list replaced.
+    SetFootprintModels {
+        /// The footprint: a UUID, or a reference designator such as `U3`.
+        id: String,
+        /// The whole list, in order; empty removes every model.
+        models: Vec<FootprintModel>,
+    },
+    /// As the `set_padstack` command: a pad's or a via's padstack replaced.
+    SetPadstack {
+        /// The pad or via: a UUID, or `REF.PAD` such as `U3.2`.
+        id: String,
+        /// The whole padstack, as `get_item` gives it.
+        padstack: PadStack,
+        /// Change a locked item. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `set_zone_settings` command: a zone's settings changed.
+    SetZoneSettings {
+        /// The zone's UUID.
+        id: String,
+        /// The settings to change, in the shape `get_item` gives `zone_settings`.
+        settings: Box<ZoneSettings>,
+        /// Change a locked zone. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
@@ -1760,6 +1855,12 @@ pub enum BatchStep {
         /// Paste without nets. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear_nets: Option<bool>,
+        /// Turn about (`x`, `y`), in degrees counter-clockwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
+        /// Then flip left to right about (`x`, `y`). Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flip: Option<bool>,
     },
     /// As the `edit_tracks_and_vias` command: tracks, arcs and vias edited across the board.
     EditTracksAndVias {
