@@ -277,6 +277,12 @@ impl Viewer {
         drag_origin::holds_locked(&self.replica, ids_json).map_err(js_error)
     }
 
+    /// The items of the footprints among `ids_json` (a JSON array of IDs) that are locked
+    /// themselves, as IDs: what Unlock clears along with the footprint.
+    pub fn locked_children(&self, ids_json: &str) -> Result<Vec<String>, JsValue> {
+        inspect::locked_children(&self.replica, ids_json).map_err(js_error)
+    }
+
     /// The IDs a group or generator holds itself; none for any other item.
     pub fn group_members(&self, id: &str) -> Result<Vec<String>, JsValue> {
         inspect::group_members(&self.replica, id).map_err(js_error)

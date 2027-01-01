@@ -827,6 +827,25 @@ pub fn group_members(replica: &Replica, id: &str) -> Result<Vec<String>, String>
     })
 }
 
+/// The items of the footprints among `ids` (a JSON array of UUIDs or references) that are
+/// locked themselves, in the footprints' order: what Unlock clears with the footprint, as
+/// `modifyLockSelected` unlocks every child. Reads each child's own flag, with no describe.
+pub fn locked_children(replica: &Replica, ids: &str) -> Result<Vec<String>, String> {
+    let board = replica.board();
+    let mut out = Vec::new();
+    for id in ids_of(board, ids)? {
+        let Some(BoardItem::Footprint(fp)) = board.item(&id) else {
+            continue;
+        };
+        out.extend(
+            fp.children()
+                .filter(|child| board.item(child).and_then(BoardItem::own_lock) == Some(true))
+                .map(ToString::to_string),
+        );
+    }
+    Ok(out)
+}
+
 /// IDs from a JSON array of UUIDs or footprint references.
 pub(crate) fn ids_of(board: &Board, json: &str) -> Result<Vec<ItemId>, String> {
     let names: Vec<String> =

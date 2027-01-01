@@ -331,6 +331,13 @@ export class FakeViewer {
   holds_locked(idsJson: string) {
     return (JSON.parse(idsJson) as string[]).some((id) => this.locked.includes(id));
   }
+  /** The items of `others` owned by the footprints asked for that are in `locked`. */
+  locked_children(idsJson: string) {
+    const fps = JSON.parse(idsJson) as string[];
+    return Object.entries(this.others)
+      .filter(([id, other]) => other.owner !== undefined && fps.includes(other.owner) && this.locked.includes(id))
+      .map(([id]) => id);
+  }
   /** Each group's direct members. */
   members: Record<string, string[]> = {};
   group_members(id: string) {

@@ -154,6 +154,23 @@ describe('lock', () => {
     ]);
   });
 
+  it('unlocking a footprint unlocks what it holds, as KiCad does', async () => {
+    viewer.others.x = { kind: 'shape', owner: 'a' };
+    store.select(['a', 't']);
+    viewer.locked = ['a', 'x'];
+    const describe = vi.spyOn(viewer, 'describe');
+    await actions.toggleLock(store);
+    // One replica call finds the locked children: none is described.
+    expect(describe.mock.calls.map(([id]) => id)).not.toContain('x');
+    // Locking leaves the children's own locks as they are.
+    viewer.locked = [];
+    await actions.toggleLock(store);
+    expect(sent().map((c) => [c.command, c.ids, c.properties])).toEqual([
+      ['set_properties', ['a', 't', 'x'], { Locked: false }],
+      ['set_properties', ['a', 't'], { Locked: true }],
+    ]);
+  });
+
   it('leaves pads out, which KiCad doesn’t lock', async () => {
     store.select(['p']);
     expect(await actions.toggleLock(store)).toBe(false);

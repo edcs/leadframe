@@ -202,6 +202,8 @@ export interface ViewerLike {
   move_candidates(px: number, py: number): Candidates;
   /** Whether a move of the items is refused because of a lock. */
   holds_locked(idsJson: string): boolean;
+  /** The items of the footprints among the ids that are locked themselves. */
+  locked_children(idsJson: string): string[];
   /** The items a group holds itself; none for anything else. */
   group_members(id: string): string[];
   end_preview(): void;

@@ -408,3 +408,32 @@ fn select_connection_leaves_out_a_locked_track_as_a_box_does() {
     assert!(!got.contains(&lock), "{got:?}");
     assert!(got.iter().all(|id| all.contains(id)));
 }
+
+#[test]
+fn locked_children_are_the_footprints_own_locked_items() {
+    let plain = loaded();
+    let (u1, _) = footprint(&plain, "U1");
+    // Pads keep no lock of their own, so a drawing stands for the children.
+    let line = found(&plain, r#"{"kinds":["shape"],"footprint":"U1","limit":1}"#).remove(0);
+    let line = line["id"].as_str().unwrap().to_string();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
+    let uuid = format!("(uuid \"{line}\")");
+    let text =
+        std::fs::read_to_string(path)
+            .unwrap()
+            .replacen(&uuid, &format!("(locked yes) {uuid}"), 1);
+    assert!(text.contains("(locked yes) (uuid"));
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 3, "{}", "{}", "").unwrap();
+    let ids = serde_json::to_string(&[&u1]).unwrap();
+    assert_eq!(
+        inspect::locked_children(&replica, &ids).unwrap(),
+        vec![line]
+    );
+    assert!(inspect::locked_children(&plain, &ids).unwrap().is_empty());
+    // Only footprints have children.
+    let track = found(&plain, r#"{"kinds":["track"],"limit":1}"#).remove(0);
+    let ids = serde_json::to_string(&[track["id"].as_str().unwrap()]).unwrap();
+    assert!(inspect::locked_children(&plain, &ids).unwrap().is_empty());
+}
