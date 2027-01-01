@@ -175,7 +175,7 @@ impl Inspector {
         opts: &SelectOptions,
     ) -> Candidates {
         let mut items = self.hit_test(board, at, &opts.hit);
-        items.retain(|id| self.passes_lock_filter(board, id, false));
+        items.retain(|id| self.clickable(board, id) && self.passes_lock_filter(board, id, false));
         let stands_for = self.filter_collector_for_hierarchy(board, &mut items);
         // Each group stands for the hit the narrowing picks among those it was promoted
         // from, so a drag or a turn acts on what the click landed on, not on the first hit
@@ -215,7 +215,7 @@ impl Inspector {
     /// items left out. KiCad moves `items` when there is one and asks with a menu otherwise.
     pub fn move_candidates(&self, board: &Board, at: Vector2I, opts: &SelectOptions) -> Candidates {
         let mut items = self.hit_test(board, at, &opts.hit);
-        items.retain(|id| self.passes_lock_filter(board, id, false));
+        items.retain(|id| self.clickable(board, id) && self.passes_lock_filter(board, id, false));
         self.filter_collector_for_hierarchy(board, &mut items);
         // Multiselect hierarchy: a footprint in the hits drops its own children.
         let whole: BTreeSet<ItemId> = items.iter().copied().collect();

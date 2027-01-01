@@ -258,3 +258,43 @@ fn guess_prefers_the_drill_map_whose_mark_is_clicked() {
     assert_eq!(c.items, vec![uuid(1)]);
     assert!(c.more.contains(&uuid(2)), "{c:?}");
 }
+
+/// A board with one filled teardrop zone on F.Cu, with `general` as given.
+fn teardrop_board(general: &str) -> (Board, ItemId) {
+    let text = format!(
+        r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (general {general})
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+  (net 0 "")
+  (zone (net 0) (net_name "") (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000007")
+    (hatch edge 0.5) (attr (teardrop (type padvia))) (connect_pads (clearance 0))
+    (min_thickness 0.25) (filled_areas_thickness no)
+    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
+    (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)))
+    (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9)))))
+"#
+    );
+    let board = lf_pcb_io::read_board(&text).expect("the test board reads");
+    let zone = uuid(7);
+    assert!(matches!(board.item(&zone), Some(BoardItem::Zone(z)) if z.is_teardrop_area()));
+    (board, zone)
+}
+
+#[test]
+fn a_click_never_takes_a_teardrop() {
+    // KiCad's `Selectable` refuses a teardrop, which belongs to its pad or via, unless the
+    // board uses legacy teardrops.
+    let o = opts(0.01, PcbLayerId::F_CU);
+    let (b, zone) = teardrop_board("(thickness 1.6)");
+    let inspector = Inspector::new(&b, NetSettings::default());
+    assert_eq!(inspector.hit_test(&b, pt(5.0, 5.0), &o.hit), vec![zone]);
+    assert!(candidates(&b, pt(5.0, 5.0), &o).items.is_empty());
+    assert!(
+        inspector
+            .move_candidates(&b, pt(5.0, 5.0), &o)
+            .items
+            .is_empty()
+    );
+    let (b, zone) = teardrop_board("(thickness 1.6) (legacy_teardrops yes)");
+    assert_eq!(candidates(&b, pt(5.0, 5.0), &o).items, vec![zone]);
+}
