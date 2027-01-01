@@ -81,7 +81,8 @@ pub const GROUPS: &[ToolGroup] = &[
         description: "Copy items as KiCad's clipboard text, and paste it. `action`: \
             `copy_items` (`ids`; `x`, `y`: the origin, by default the selection's centre; \
             gives `text`) or `paste` (`text` from copy_items or KiCad's Copy; `x`, `y`: where \
-            the origin goes; `references`: unique (default), keep or remove; `clear_nets`). \
+            the origin goes; `references`: unique (default), keep or remove; `clear_nets`; \
+            `angle`, `flip`: turn, then flip, about (`x`, `y`)). \
             Pasted items get new UUIDs and nets by name; `added`, `nets_added` list what \
             was new. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, \
             `revision_mismatch`.",
@@ -355,6 +356,17 @@ pub fn command_for(group: &str, arguments: &Value) -> Result<Command, ApiError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The clipboard tool's description names each option `paste` takes.
+    #[test]
+    fn the_clipboard_description_names_every_paste_option() {
+        let group = listed_group("clipboard").unwrap();
+        for option in ["`references`", "`clear_nets`", "`angle`", "`flip`"] {
+            assert!(group.description.contains(option), "{option}");
+        }
+        // `flip` flips to the other side, as `flip_items` does; mirroring is another command.
+        assert!(!group.description.contains("mirror"));
+    }
 
     #[test]
     fn every_action_is_a_command_in_one_group() {
