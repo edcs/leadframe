@@ -762,8 +762,17 @@ impl Document {
                 };
                 Ok((to_json(&result)?, set))
             }
-            command @ Command::ExchangeFootprints { .. } => {
+            command @ Command::ExchangeFootprints { dry_run, .. } => {
                 let staged = self.stage_exchange_footprints(&command, &at.resolved)?;
+                if dry_run == Some(true) {
+                    // The fonts are named by the commit, which a dry run doesn't make.
+                    let result = ExchangeReport {
+                        footprints: staged.footprints,
+                        revision: None,
+                        fonts_used: BTreeMap::new(),
+                    };
+                    return Ok((to_json(&result)?, None));
+                }
                 let (mutation, set) = self.commit(
                     "exchange_footprints",
                     staged.changes,
@@ -773,7 +782,7 @@ impl Document {
                 )?;
                 let result = ExchangeReport {
                     footprints: staged.footprints,
-                    revision: mutation.revision,
+                    revision: Some(mutation.revision),
                     fonts_used: mutation.fonts_used,
                 };
                 Ok((to_json(&result)?, set))
@@ -1789,6 +1798,13 @@ impl Document {
             Command::PlaceFootprint { .. } => self
                 .stage_place_footprint(command, &at.resolved)
                 .map(|s| (s.changes, Vec::new())),
+            Command::ExchangeFootprints {
+                dry_run: Some(true),
+                ..
+            } => Err(ApiError::invalid(
+                "exchange_footprints with dry_run: true changes nothing, so it can't go in a \
+                 batch",
+            )),
             Command::ExchangeFootprints { .. } => self
                 .stage_exchange_footprints(command, &at.resolved)
                 .map(|s| (s.changes, Vec::new())),

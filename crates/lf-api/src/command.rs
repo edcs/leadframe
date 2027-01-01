@@ -824,7 +824,9 @@ pub enum Command {
     /// Library (`mode` `"update"`) and Change Footprints (`"change"`, to `new_lib_id`) do. Pads
     /// keep their nets where they match, the footprint keeps its UUID, reference and place,
     /// and the `reset_*` options say what else comes from the library. A footprint whose
-    /// library footprint isn't found is listed `not_found` and the rest go ahead. Errors:
+    /// library footprint isn't found is listed `not_found` and the rest go ahead. With
+    /// `dry_run` the board is left as it is and the result says what the call would do, so a
+    /// client can ask before an update that changes pads, as KiCad's dialog does. Errors:
     /// `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
     ExchangeFootprints {
         /// `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
@@ -869,6 +871,9 @@ pub enum Command {
         /// Take the scale from the library. Default false to update, true to change.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset_transform: Option<bool>,
+        /// Say what would change and change nothing. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dry_run: Option<bool>,
     },
     /// Add, change or remove a row of a footprint library table, as KiCad's Manage Footprint
     /// Libraries dialog does, and write the table in KiCad's format. The project table is the
@@ -1982,7 +1987,8 @@ pub enum BatchStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
     },
-    /// As the `exchange_footprints` command: footprints replaced with library footprints.
+    /// As the `exchange_footprints` command, without `dry_run`: footprints replaced with
+    /// library footprints.
     ExchangeFootprints {
         /// `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
         mode: String,

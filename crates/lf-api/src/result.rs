@@ -955,8 +955,10 @@ pub struct ExchangedFootprint {
 pub struct ExchangeReport {
     /// The footprints taken, the board's last first, as KiCad goes through them.
     pub footprints: Vec<ExchangedFootprint>,
-    /// The board's revision afterwards: the same as before when nothing changed.
-    pub revision: u64,
+    /// The board's revision afterwards: the same as before when nothing changed. Absent for
+    /// a dry run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
     /// Each face that outline-font text the call laid out again asked for, and the font it was
     /// laid out in: `{"Ubuntu Sans": "Noto Sans"}`. Where bold or italic text in one face was
     /// laid out in another font, the regular style's font is named. Left out when the call laid

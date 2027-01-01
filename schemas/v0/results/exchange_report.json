@@ -113,15 +113,17 @@
       "type": "array"
     },
     "revision": {
-      "description": "The board's revision afterwards: the same as before when nothing changed.",
+      "description": "The board's revision afterwards: the same as before when nothing changed. Absent for a dry run.",
       "format": "uint64",
       "minimum": 0,
-      "type": "integer"
+      "type": [
+        "integer",
+        "null"
+      ]
     }
   },
   "required": [
-    "footprints",
-    "revision"
+    "footprints"
   ],
   "title": "ExchangeReport",
   "type": "object"

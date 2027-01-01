@@ -117,7 +117,7 @@ pub const GROUPS: &[ToolGroup] = &[
             `fp-lib-table`; `.pretty` folders only). `action`: `list_libraries`, \
             `search_footprints` (`query`, `library`, `limit` max 1000), \
             `get_library_footprint` (`library`, `name`), `place_footprint` (`library`, `name`, \
-            `x`, `y`, `side`, `angle`, `reference`), `exchange_footprints`, \
+            `x`, `y`, `side`, `angle`, `reference`), `exchange_footprints` (`dry_run`), \
             `set_footprint_models` (`id`, `models`) and \
             `set_library_table` (add/change/remove; `global`). Errors: \
             `invalid_argument`, \

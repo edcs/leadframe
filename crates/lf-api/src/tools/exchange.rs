@@ -77,6 +77,7 @@ impl<'a> Request<'a> {
             reset_clearance_overrides,
             reset_3d_models,
             reset_transform,
+            dry_run: _,
         } = command
         else {
             return Err(ApiError::internal(format!(

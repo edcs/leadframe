@@ -362,6 +362,41 @@ fn a_missing_library_footprint_is_reported_and_the_rest_go_ahead() {
 }
 
 #[test]
+fn a_dry_run_gives_the_same_footprints_and_changes_nothing() {
+    let (mut ws, _dir) = opened("dry-run");
+    let before = ws.documents()[0].revision();
+    let was = footprint(&mut ws, "R2");
+    let args = json!({"mode": "update", "match": {"reference": "r*"}});
+    let mut dry = args.clone();
+    dry["dry_run"] = json!(true);
+    let preview = exchange(&mut ws, dry).unwrap();
+    assert!(preview.get("revision").is_none(), "{preview}");
+    assert_eq!(ws.documents()[0].revision(), before);
+    assert_eq!(footprint(&mut ws, "R2"), was);
+    let done = exchange(&mut ws, args).unwrap();
+    assert_eq!(preview["footprints"], done["footprints"]);
+    assert_eq!(
+        preview["footprints"][1]["pads"],
+        json!({"moved": 1, "added": 1, "removed": 0})
+    );
+    assert_eq!(done["revision"], before + 1);
+}
+
+#[test]
+fn a_dry_run_cant_go_in_a_batch() {
+    let (mut ws, _dir) = opened("dry-run-batch");
+    let step = json!({"command": "exchange_footprints", "mode": "update",
+        "match": {"all": true}, "dry_run": true});
+    let e = run(&mut ws, json!({"command": "batch", "commands": [step]})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::BatchFailed, "{}", e.message);
+    assert!(
+        e.message.contains("dry_run: true changes nothing"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
 fn pad_nets_follow_kicads_matching_when_pads_change() {
     for match_pad_positions in [false, true] {
         let (mut ws, _dir) = opened(&format!("nets-{match_pad_positions}"));
