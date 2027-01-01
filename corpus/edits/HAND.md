@@ -102,8 +102,9 @@ Then the same with Paste Special:
    Put the two dialogs side by side.
 3. Go through the pages below in both. For each, check the same fields in the same order, with
    the same values, units and choices.
-4. Then on each page change one value in Leadframe, press OK, and Ctrl+S. In KiCad, close the
-   dialog, choose File > Revert, open Board Setup again and check the page shows the new value.
+4. Then on each page change one value in Leadframe, press OK, and Ctrl+S. Close pcbnew without
+   saving, open the board in it again, and check that Board Setup shows the new value. File >
+   Revert isn't enough: it reloads the `.kicad_pcb` and not the `.kicad_pro`.
 
 | Page | Same fields and values when opened | KiCad shows Leadframe's change after a save |
 | --- | --- | --- |
