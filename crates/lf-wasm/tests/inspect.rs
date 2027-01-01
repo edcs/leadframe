@@ -362,3 +362,49 @@ fn the_stackup_for_a_new_copper_count_keeps_the_board_s_thickness() {
     let edited = at(4, 6, thicker);
     assert!((mm(&edited) - mm(&four) - 0.1).abs() < 1e-5);
 }
+
+/// Select Connection pressed three times from `from`: everything connected.
+fn connected(replica: &Replica, from: &str) -> Vec<String> {
+    let mut got = vec![from.to_string()];
+    for _ in 0..3 {
+        let ids = serde_json::to_string(&got).unwrap();
+        got = serde_json::from_value(
+            inspect::expand_connection(replica, &ids).unwrap()["items"].clone(),
+        )
+        .unwrap();
+    }
+    got
+}
+
+#[test]
+fn select_connection_leaves_out_a_locked_track_as_a_box_does() {
+    let plain = loaded();
+    let tracks: Vec<String> = found(&plain, r#"{"kinds":["track"],"limit":10000}"#)
+        .iter()
+        .map(|t| t["id"].as_str().unwrap().to_string())
+        .collect();
+    // A track joined to several others, and one of them to lock.
+    let (from, all) = tracks
+        .iter()
+        .map(|t| (t.clone(), connected(&plain, t)))
+        .find(|(_, all)| all.iter().filter(|id| tracks.contains(id)).count() >= 4)
+        .expect("the demo has a net of several tracks");
+    let lock = all
+        .iter()
+        .find(|id| **id != from && tracks.contains(id))
+        .unwrap()
+        .clone();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
+    let uuid = format!("(uuid \"{lock}\")");
+    let text = std::fs::read_to_string(path).unwrap().replacen(
+        &uuid,
+        &format!("(locked yes)\n\t\t{uuid}"),
+        1,
+    );
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 3, "{}", "{}", "").unwrap();
+    let got = connected(&replica, &from);
+    assert!(!got.contains(&lock), "{got:?}");
+    assert!(got.iter().all(|id| all.contains(id)));
+}

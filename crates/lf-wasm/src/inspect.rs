@@ -865,7 +865,10 @@ fn connection(replica: &Replica, items: &[ItemId]) -> Value {
 pub fn expand_connection(replica: &Replica, ids: &str) -> Result<Value, String> {
     let board = replica.board();
     let ids = ids_of(board, ids)?;
-    let got = lf_connectivity::expand_connection(board, replica.connectivity(), &ids);
+    // KiCad's walk leaves out locked items, and stops at locked pads and vias.
+    let inspector = replica.scene().inspector(board);
+    let passes = |id: &ItemId| inspector.passes_lock_filter(board, id, true);
+    let got = lf_connectivity::expand_connection(board, replica.connectivity(), &ids, &passes);
     Ok(connection(replica, &got))
 }
 
@@ -887,7 +890,8 @@ pub fn select_connection(replica: &Replica, px: f64, py: f64) -> Result<Value, S
         .map(|hit| hit.id)
         .filter(|id| inspector.passes_lock_filter(board, id, false))
         .collect();
-    let got = lf_connectivity::select_connection(board, replica.connectivity(), &under);
+    let passes = |id: &ItemId| inspector.passes_lock_filter(board, id, true);
+    let got = lf_connectivity::select_connection(board, replica.connectivity(), &under, &passes);
     Ok(connection(replica, &got))
 }
 
