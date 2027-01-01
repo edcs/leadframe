@@ -83,6 +83,19 @@ const hold = (page: string) => {
 const fields = (page: string) => get(session.state).pages[page]!.fields;
 
 describe('Board Setup', () => {
+  it('the_question_about_removed_layers_names_them_as_the_board_does', async () => {
+    viewer.layers = () => [{ name: 'Mask top', canonical: 'F.Mask', color: '#ff0000', visible: true }];
+    await session.show('board_editor_layers');
+    found = [{ id: 't', kind: 'text', layers: ['F.Mask'] }];
+    const layers = fields('board_editor_layers');
+    session.change('board_editor_layers', {
+      ...layers,
+      layers: layers.layers.map((r: any) => (r.layer === 'F.Mask' ? { ...r, enabled: false } : r)),
+    });
+    await session.ok();
+    expect(get(session.state).question?.items).toEqual(['text on Mask top']);
+  });
+
   it('ok_sends_one_batch_of_only_the_changed_pages', async () => {
     await session.show('board_editor_layers');
     await session.show('physical_stackup');

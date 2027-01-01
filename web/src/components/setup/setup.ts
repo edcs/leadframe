@@ -413,7 +413,12 @@ export class BoardSetupSession {
       lost.length > 0
         ? 'Items have been found on removed layers. This operation will delete all items from removed layers.'
         : 'Footprints have some items on removed layers. These items will be no longer accessible.';
-    const named = (lost.length > 0 ? lost : kept).map((i) => `${i.kind} on ${i.layers.join(', ')}`);
+    // KiCad names the layers as the board does (`BOARD::GetLayerName`), before this change.
+    const boardNames = new Map(this.store.viewer.layers().map((l) => [l.canonical, l.name]));
+    const name = (layer: string) => boardNames.get(layer) ?? layer;
+    const named = (lost.length > 0 ? lost : kept).map(
+      (i) => `${i.kind} on ${i.layers.map(name).join(', ')}`,
+    );
     const question: Question = {
       about: 'layers',
       text: `${text} Do you wish to continue?`,
