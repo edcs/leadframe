@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/collectors.cpp (GENERAL_COLLECTOR::Inspect, GENERAL_COLLECTOR::Collect), pcbnew/tools/pcb_selection_tool.cpp (getCollectorsGuide, collectAtPoint: the guide the selection tool builds), pcbnew/collectors.h (GENERAL_COLLECTORS_GUIDE), pcbnew/tools/pcb_selection_tool.cpp (Selectable), and each type's HitTest, of a point and of a box: pcbnew/pcb_track.cpp (PCB_TRACK, PCB_ARC, PCB_VIA), pcbnew/pad.cpp (PAD), common/eda_shape.cpp (EDA_SHAPE::hitTest), pcbnew/zone.cpp (HitTestForCorner, HitTestForEdge, HitTestFilledArea), pcbnew/footprint.cpp (FOOTPRINT::HitTest, HitTestAccurate), common/eda_text.cpp (EDA_TEXT::TextHitTest), pcbnew/pcb_textbox.cpp, pcbnew/pcb_table.cpp, pcbnew/pcb_drill_map.cpp, pcbnew/pcb_dimension.cpp, pcbnew/pcb_target.cpp, pcbnew/pcb_point.cpp, pcbnew/pcb_barcode.cpp, pcbnew/pcb_reference_image.cpp, pcbnew/pcb_group.cpp @ 97647cd
-// Deliberate differences: the guide is the selection tool's with every element (footprints on both sides, pads, vias, tracks, text, values, references) shown and zone fills shown, so fills are hit. `HitOptions` carries only board layers, so they stand in for KiCad's separate pad, via and footprint switches: a pad or via is hit only when one of its layers is shown, leaving out the copper layers a plated pad or a via has no copper on (`FlashLayer`, the connectivity engine's answer, which `GetEffectiveShape` asks of those alone), where KiCad's `IsOnLayer` takes the whole span; a zone only when one of its layers is shown; and a footprint only when one of its children's layers is (or it has none). The collector's preferred-layer split stays: items on the active layer come first, then the rest, each in `BOARD::Visit` order. Shapes are tested on `crate::geometry`'s flattened shapes: a rectangle's rounded corners are square, an ellipse is its polygon, a hatched fill counts as filled, and line endings (arrows) aren't tested. A dimension is tested on its text and on the shapes `lf_board::pcb_dimension_update` works out. A pad's bounding-radius shortcut is left out. A drill map is hit on its marks (`lf_board`'s `DrillMap::hit_test_marks`) and on the edges of the board outline it draws. Groups and generators are never hit, as in KiCad. A box is tested on the same shapes, so it crosses a drawn line within half its width of the shape rather than of a grown box, and line endings aren't tested; a teardrop zone, which KiCad never selects, is left out of a box but not yet of a click.
+// Deliberate differences: the guide is the selection tool's with every element (footprints on both sides, pads, vias, tracks, text, values, references) shown and zone fills shown, so fills are hit. `HitOptions` carries only board layers, so they stand in for KiCad's separate pad, via and footprint switches: a pad or via is hit only when one of its layers is shown, leaving out the copper layers a plated pad or a via has no copper on (`FlashLayer`, the connectivity engine's answer, which `GetEffectiveShape` asks of those alone), where KiCad's `IsOnLayer` takes the whole span; a zone only when one of its layers is shown; and a footprint only when one of its children's layers is (or it has none). The collector's preferred-layer split stays: items on the active layer come first, then the rest, each in `BOARD::Visit` order. Shapes are tested on `crate::geometry`'s flattened shapes: a rectangle's rounded corners are square, an ellipse is its polygon, a hatched fill counts as filled, and line endings (arrows) aren't tested. A dimension is tested on its text and on the shapes `lf_board::pcb_dimension_update` works out. A pad's bounding-radius shortcut is left out. A drill map is hit on its marks (`lf_board`'s `DrillMap::hit_test_marks`) and on the edges of the board outline it draws. Groups and generators are never hit, as in KiCad. A box is tested on the same shapes, so it crosses a drawn line within half its width of the shape rather than of a grown box, and line endings aren't tested; a teardrop zone, which KiCad never selects, is left out of a box and of a click.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Hit testing: every item under a point, in KiCad's collector order, and the shapes it is
@@ -108,6 +108,15 @@ impl Inspector {
         })
     }
 
+    /// `PCB_SELECTION_TOOL::Selectable` for a click: everything the hit test gives but a
+    /// teardrop zone, which is a property of its pad or via, not an item to select (unless the
+    /// board uses legacy teardrops). The layers shown were checked by the hit test.
+    pub(crate) fn clickable(&self, board: &Board, id: &ItemId) -> bool {
+        board
+            .item(id)
+            .is_some_and(|item| !is_unselectable_teardrop(board, item))
+    }
+
     /// `PCB_SELECTION_TOOL::Selectable` for a box selection: whether the layers shown let the
     /// item be taken. A group is selectable when any of its members is.
     pub(crate) fn selectable(
@@ -141,9 +150,8 @@ impl Inspector {
             BoardItem::Footprint(_) => self
                 .footprint_cache(id)
                 .is_some_and(|c| c.layers.0 == 0 || any_shown(&c.layers)),
-            // A teardrop is a property of its pad or via, not an item to select.
-            BoardItem::Zone(zone) => {
-                (!zone.is_teardrop_area() || board.legacy_teardrops) && any_shown(&entry.layers)
+            BoardItem::Zone(_) => {
+                !is_unselectable_teardrop(board, item) && any_shown(&entry.layers)
             }
             BoardItem::Pad(_) | BoardItem::Via(_) => {
                 any_shown(&self.with_copper(board, id, entry.layers))
@@ -1037,6 +1045,11 @@ fn stroke_box_distance(points: &[P], closed: bool, r: &Bbox) -> f64 {
             d
         }
     }
+}
+
+/// A teardrop zone on a board that doesn't use legacy teardrops, which `Selectable` refuses.
+fn is_unselectable_teardrop(board: &Board, item: &BoardItem) -> bool {
+    matches!(item, BoardItem::Zone(zone) if zone.is_teardrop_area() && !board.legacy_teardrops)
 }
 
 #[cfg(test)]
