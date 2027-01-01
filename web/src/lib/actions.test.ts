@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 import * as actions from './actions';
@@ -18,6 +18,9 @@ beforeEach(() => {
   store = new BoardStore({ viewer, link, storage: new MemoryStorage() });
   store.handleFrame({ type: 'snapshot', board: 'b', revision: 2, text: '', text_variables: {} });
 });
+
+// A test that fails under fake timers would leave them to the next.
+afterEach(() => vi.useRealTimers());
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const sent = () => link.commands.map(({ board: _b, ...c }) => c);
@@ -250,7 +253,6 @@ describe('duplicate', () => {
     expect(await done).toBe(true);
     expect(get(store.selection)).toEqual(['t']);
     expect(started).toBe(1);
-    vi.useRealTimers();
   });
 
   it('says so and moves nothing when the change set never arrives', async () => {
@@ -265,7 +267,6 @@ describe('duplicate', () => {
     expect(started).toBe(0);
     expect(get(store.selection)).toEqual(['a']);
     expect(get(store.notice)?.text).toMatch(/hasn’t reached this page/);
-    vi.useRealTimers();
   });
 
   it('gives up quietly when another board is opened meanwhile', async () => {
@@ -280,6 +281,43 @@ describe('duplicate', () => {
     expect(started).toBe(0);
     expect(get(store.notice)).toBeNull();
   });
+
+  it('leaves a selection made meanwhile alone, and moves nothing', async () => {
+    let started = 0;
+    store.mover = mover({ startMoveTool: () => void started++ });
+    link.reply = async () => ({ revision: 3, added: ['t'] });
+    store.select(['a']);
+    const done = actions.duplicate(store);
+    await settle();
+    store.select(['b2']);
+    change(3);
+    expect(await done).toBe(true);
+    expect(get(store.selection)).toEqual(['b2']);
+    expect(started).toBe(0);
+  });
+
+  // The page shows revision 2: a restarted server can come back there, where the revision
+  // store doesn't change at all, or lower.
+  it.each([1, 2])(
+    'stops waiting when the server restarts at revision %i before the change set comes',
+    async (restart) => {
+      vi.useFakeTimers();
+      let started = 0;
+      store.mover = mover({ startMoveTool: () => void started++ });
+      link.reply = async () => ({ revision: 5, added: ['t'] });
+      store.select(['a']);
+      let finished = false;
+      const done = actions.duplicate(store).then(() => (finished = true));
+      await vi.advanceTimersByTimeAsync(0);
+      // A restarted server's snapshot counts revisions again from wherever it starts.
+      store.handleFrame({ type: 'snapshot', board: 'b', revision: restart, text: '', text_variables: {} });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(finished).toBe(true);
+      await done;
+      expect(started).toBe(0);
+      expect(get(store.notice)).toBeNull();
+    },
+  );
 
   it('moves nothing when the change set lacks the copies', async () => {
     let started = 0;
@@ -332,7 +370,18 @@ describe('group', () => {
     change(4);
     expect(await done).toBe(true);
     expect(get(store.selection)).toEqual(to);
-    vi.useRealTimers();
+  });
+
+  it.each(cases)('$name leaves a selection made meanwhile alone', async ({ run, from }) => {
+    viewer.members = { g: ['a', 't'] };
+    link.reply = async () => ({ revision: 3, group: 'g' });
+    store.select(from);
+    const done = run(store);
+    await settle();
+    store.select(['b2']);
+    change(3);
+    expect(await done).toBe(true);
+    expect(get(store.selection)).toEqual(['b2']);
   });
 
   it.each(cases)('$name says so when the change set never arrives', async ({ run, from }) => {
@@ -345,7 +394,6 @@ describe('group', () => {
     expect(await done).toBe(true);
     expect(get(store.selection)).toEqual(from);
     expect(get(store.notice)?.text).toMatch(/hasn’t reached this page/);
-    vi.useRealTimers();
   });
 });
 
