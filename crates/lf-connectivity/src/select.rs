@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (PCB_SELECTION_TOOL::expandConnection, selectAllConnectedTracks, itemIsSelectableAsConnected), pcbnew/tools/pcb_selection_tool.h (STOP_CONDITION), pcbnew/board_connected_item.h (BOARD_CONNECTED_ITEM::ClassOf, IsConnected), pcbnew/pcb_shape.cpp (PCB_SHAPE::IsConnected), pcbnew/zone.h (ZONE::IsConnected) @ 97647cd
-// Deliberate differences: (1) Graphic shapes off copper aren't followed (`selectAllConnectedShapes`): `U` on a selected line, arc, curve or open polygon off copper leaves the selection as it is, where KiCad would add the shapes joined to it; a selection with nothing connected in it and no such shape gives nothing, and the browser then takes the copper under the pointer. (2) The selection is a list of IDs, given and returned, and KiCad's `SKIP_STRUCT` flags are a set kept for one walk. The items a press adds come after those given, in the engine's order, then the generators members were promoted to; KiCad adds them in the order it walks. (3) KiCad's selection filter isn't ported, so every item passes it, and no group is ever entered. (4) With nothing connected selected, KiCad selects under the cursor as a click would, with its narrowing and its menu; here the caller gives the items under the pointer, and the first connected one that isn't a zone is taken. It starts the selection even when a group holds it. (5) `GetConnectedItems` keeps the engine's order, as `Connectivity::connected` does. Each cluster is found once a press, and its maps are not built over all its items for each start item: its pads are listed once, and its tracks, vias and shapes at a point are found through the engine's spatial index, in the order KiCad's maps give them. The search for a via off its centre looks only at the vias whose box holds the point, as a via's box holds its copper on every layer it reaches. `STOP_AT_SEGMENT` isn't here: only Unroute Segment uses it.
+// Deliberate differences: (1) Graphic shapes off copper aren't followed (`selectAllConnectedShapes`): `U` on a selected line, arc, curve or open polygon off copper leaves the selection as it is, where KiCad would add the shapes joined to it; a selection with nothing connected in it and no such shape gives nothing, and the browser then takes the copper under the pointer. (2) The selection is a list of IDs, given and returned, and KiCad's `SKIP_STRUCT` flags are a set kept for one walk. The items a press adds come after those given, in the engine's order, then the generators members were promoted to; KiCad adds them in the order it walks. (3) KiCad's selection filter (`itemPassesFilter`) is the caller's `passes`, and no group is ever entered. (4) With nothing connected selected, KiCad selects under the cursor as a click would, with its narrowing and its menu; here the caller gives the items under the pointer, and the first connected one that isn't a zone is taken. It starts the selection even when a group holds it. (5) `GetConnectedItems` keeps the engine's order, as `Connectivity::connected` does. Each cluster is found once a press, and its maps are not built over all its items for each start item: its pads are listed once, and its tracks, vias and shapes at a point are found through the engine's spatial index, in the order KiCad's maps give them. The search for a via off its centre looks only at the vias whose box holds the point, as a via's box holds its copper on every layer it reaches. `STOP_AT_SEGMENT` isn't here: only Unroute Segment uses it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! KiCad's Select Connection (`U`): each press widens the selection along the copper, first
@@ -32,7 +32,16 @@ enum StopCondition {
 /// shapes off copper among them, which isn't ported, so `ids` come back as they are; with none of
 /// those either it gives nothing, and KiCad then selects under the cursor instead
 /// ([`select_connection`]).
-pub fn expand_connection(board: &Board, c: &Connectivity, ids: &[ItemId]) -> Vec<ItemId> {
+///
+/// `passes` is KiCad's selection filter (`itemPassesFilter` for a multiple selection): a
+/// track, arc, via or copper shape it refuses isn't taken, and the walk stops at a pad or via
+/// it refuses.
+pub fn expand_connection(
+    board: &Board,
+    c: &Connectivity,
+    ids: &[ItemId],
+    passes: &dyn Fn(&ItemId) -> bool,
+) -> Vec<ItemId> {
     let initial = ids.iter().filter(|id| counts(board, c, id)).count();
     if initial == 0 {
         if ids.iter().any(|id| is_expandable_graphic_shape(board, id)) {
@@ -40,20 +49,26 @@ pub fn expand_connection(board: &Board, c: &Connectivity, ids: &[ItemId]) -> Vec
         }
         return Vec::new();
     }
-    press(board, c, ids, initial)
+    press(board, c, ids, initial, passes)
 }
 
 /// `U` with nothing connected selected: the first connected item of `under_pointer`, the items
 /// under the pointer in the order the hit test gives, zones aside, and what the press adds to
-/// it. The item comes first. Empty when there is none.
-pub fn select_connection(board: &Board, c: &Connectivity, under_pointer: &[ItemId]) -> Vec<ItemId> {
+/// it, with `passes` as [`expand_connection`] takes it. The item comes first. Empty when there
+/// is none.
+pub fn select_connection(
+    board: &Board,
+    c: &Connectivity,
+    under_pointer: &[ItemId],
+    passes: &dyn Fn(&ItemId) -> bool,
+) -> Vec<ItemId> {
     let picked = under_pointer.iter().find(|id| match board.item(id) {
         Some(BoardItem::Zone(_)) | None => false,
         Some(item) => is_connected(c, id, item),
     });
     match picked {
         Some(id) => {
-            let mut out = press(board, c, &[*id], 0);
+            let mut out = press(board, c, &[*id], 0, passes);
             // The picked item stays the selection, even where its generator joined it.
             if !out.contains(id) {
                 out.insert(0, *id);
@@ -112,8 +127,17 @@ fn class_of_connected(item: &BoardItem) -> bool {
 
 /// The body of `expandConnection` after the cursor: each stop condition in turn until the
 /// selection holds more than `initial` items.
-fn press(board: &Board, c: &Connectivity, ids: &[ItemId], initial: usize) -> Vec<ItemId> {
-    let groups = parent_groups(board);
+fn press(
+    board: &Board,
+    c: &Connectivity,
+    ids: &[ItemId],
+    initial: usize,
+    passes: &dyn Fn(&ItemId) -> bool,
+) -> Vec<ItemId> {
+    let scope = Scope {
+        groups: parent_groups(board),
+        passes,
+    };
     let mut selection = Selection::new(ids);
     let mut clusters = Clusters::new(c);
     for stop in [
@@ -125,7 +149,7 @@ fn press(board: &Board, c: &Connectivity, ids: &[ItemId], initial: usize) -> Vec
         select_all_connected_tracks(
             board,
             c,
-            &groups,
+            &scope,
             &start,
             stop,
             &mut selection,
@@ -191,6 +215,13 @@ fn in_scope(board: &Board, groups: &HashMap<ItemId, ItemId>, id: &ItemId) -> boo
         Some(BoardItem::Generator(g))
             if matches!(g.kind, GeneratorKind::TuningPattern | GeneratorKind::ViaStack)
     )
+}
+
+/// What a walk may select: the items `in_scope` with these groups that the selection filter
+/// `passes`.
+struct Scope<'a> {
+    groups: HashMap<ItemId, ItemId>,
+    passes: &'a dyn Fn(&ItemId) -> bool,
 }
 
 /// The selection as KiCad's `m_selection` holds it, in the order items joined it.
@@ -549,12 +580,13 @@ impl Clusters {
 fn select_all_connected_tracks(
     board: &Board,
     c: &Connectivity,
-    groups: &HashMap<ItemId, ItemId>,
+    scope: &Scope,
     start_items: &[ItemId],
     stop: StopCondition,
     selection: &mut Selection,
     clusters: &mut Clusters,
 ) {
+    let (groups, passes) = (&scope.groups, scope.passes);
     let layers = |id: &ItemId| board.item_layer_set(id);
     // `SKIP_STRUCT`, for this walk.
     let mut visited: HashSet<ItemId> = HashSet::new();
@@ -568,7 +600,7 @@ fn select_all_connected_tracks(
             }
             // Select any starting track items.
             Some(BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_))
-                if in_scope(board, groups, id) =>
+                if passes(id) && in_scope(board, groups, id) =>
             {
                 selection.select(*id);
             }
@@ -690,6 +722,14 @@ fn select_all_connected_tracks(
                 let got_non_start_pad =
                     got_pad && pad_hit.is_some_and(|p| !start_pads.contains(&p));
 
+                // The walk stops at a pad or via the selection filter refuses.
+                if got_pad && pad_hit.is_some_and(|p| !passes(&p))
+                    || hit_via.is_some_and(|v| !passes(&v))
+                {
+                    active.remove(i);
+                    continue;
+                }
+
                 match stop {
                     StopCondition::AtJunction => {
                         let pt_count = tracks_here
@@ -725,7 +765,7 @@ fn select_all_connected_tracks(
                     let Some(t) = track_ends(board, track) else {
                         continue;
                     };
-                    if !layer_set_cu.contains(t.layer) {
+                    if !layer_set_cu.contains(t.layer) || !passes(track) {
                         continue;
                     }
                     if !selection.contains(track) && in_scope(board, groups, track) {
@@ -742,7 +782,7 @@ fn select_all_connected_tracks(
                     let Some(BoardItem::Shape(s)) = board.item(shape) else {
                         continue;
                     };
-                    if !layer_set_cu.contains(s.layer) {
+                    if !layer_set_cu.contains(s.layer) || !passes(shape) {
                         continue;
                     }
                     if !selection.contains(shape) && in_scope(board, groups, shape) {

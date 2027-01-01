@@ -459,7 +459,7 @@ fn select_connection_on_vcu118() {
     for net in ["GND", signal.as_str()] {
         let mut ids = vec![tracks_of(net)[0]];
         for press in 1..=3 {
-            let (elapsed, got) = best(|| expand_connection(&board, &c, &ids));
+            let (elapsed, got) = best(|| expand_connection(&board, &c, &ids, &|_| true));
             println!(
                 "{net}, press {press}: {} items, {:.2} ms",
                 got.len(),
@@ -470,7 +470,7 @@ fn select_connection_on_vcu118() {
         }
     }
     let gnd: Vec<ItemId> = tracks_of("GND").into_iter().take(200).collect();
-    let (elapsed, got) = best(|| expand_connection(&board, &c, &gnd));
+    let (elapsed, got) = best(|| expand_connection(&board, &c, &gnd, &|_| true));
     println!(
         "200 GND tracks, one press: {} items, {:.2} ms",
         got.len(),

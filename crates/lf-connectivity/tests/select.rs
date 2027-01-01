@@ -49,12 +49,38 @@ fn set(items: &[ItemId]) -> BTreeSet<ItemId> {
     items.iter().copied().collect()
 }
 
+/// KiCad's selection filter on a board with nothing locked.
+fn unlocked(_: &ItemId) -> bool {
+    true
+}
+
+/// The filter with the items `ns` locked.
+fn locked(ns: &[u32]) -> impl Fn(&ItemId) -> bool {
+    let locked = set(&ids(ns));
+    move |id| !locked.contains(id)
+}
+
+/// `U` pressed `n` times from `from`.
+fn pressed(
+    b: &Board,
+    c: &Connectivity,
+    from: &[u32],
+    n: usize,
+    passes: &dyn Fn(&ItemId) -> bool,
+) -> Vec<ItemId> {
+    let mut got = ids(from);
+    for _ in 0..n {
+        got = expand_connection(b, c, &got, passes);
+    }
+    got
+}
+
 #[test]
 fn the_first_press_stops_at_a_junction() {
     let b = t_net(&[]);
     let c = Connectivity::build(&b);
     // Along track 2: the T junction stops it one way, the via the other.
-    let got = expand_connection(&b, &c, &ids(&[2]));
+    let got = expand_connection(&b, &c, &ids(&[2]), &unlocked);
     assert_eq!(got, ids(&[2, 4]));
 }
 
@@ -62,8 +88,8 @@ fn the_first_press_stops_at_a_junction() {
 fn the_second_at_pads() {
     let b = t_net(&[]);
     let c = Connectivity::build(&b);
-    let first = expand_connection(&b, &c, &ids(&[2]));
-    let second = expand_connection(&b, &c, &first);
+    let first = expand_connection(&b, &c, &ids(&[2]), &unlocked);
+    let second = expand_connection(&b, &c, &first, &unlocked);
     // Past the junction and through the via, up to the three pads.
     assert_eq!(set(&second), set(&ids(&[1, 2, 3, 4, 5, 40])));
     // What was selected comes first.
@@ -76,7 +102,7 @@ fn the_third_takes_the_rest() {
     let c = Connectivity::build(&b);
     let mut got = ids(&[2]);
     for _ in 0..3 {
-        got = expand_connection(&b, &c, &got);
+        got = expand_connection(&b, &c, &got, &unlocked);
     }
     // Past the pads too; the pads themselves are never selected.
     assert_eq!(set(&got), set(&ids(&[1, 2, 3, 4, 5, 6, 7, 40])));
@@ -93,11 +119,14 @@ fn zones_are_never_selected() {
     let c = Connectivity::build(&b);
     let mut got = ids(&[2]);
     for _ in 0..3 {
-        got = expand_connection(&b, &c, &got);
+        got = expand_connection(&b, &c, &got, &unlocked);
     }
     assert_eq!(set(&got), set(&ids(&[1, 2, 3, 4, 5, 6, 7, 40])));
     // A zone selected adds nothing.
-    assert_eq!(expand_connection(&b, &c, &ids(&[50])), ids(&[50]));
+    assert_eq!(
+        expand_connection(&b, &c, &ids(&[50]), &unlocked),
+        ids(&[50])
+    );
 }
 
 #[test]
@@ -112,9 +141,15 @@ fn a_footprint_starts_from_all_its_pads() {
         track(54, (5.0, 50.0), (5.0, 60.0), "F.Cu", "B"),
     ]);
     let c = Connectivity::build(&b);
-    assert_eq!(expand_connection(&b, &c, &ids(&[50])), ids(&[50, 53, 54]));
+    assert_eq!(
+        expand_connection(&b, &c, &ids(&[50]), &unlocked),
+        ids(&[50, 53, 54])
+    );
     // A pad starts from itself alone.
-    assert_eq!(expand_connection(&b, &c, &ids(&[52])), ids(&[52, 54]));
+    assert_eq!(
+        expand_connection(&b, &c, &ids(&[52]), &unlocked),
+        ids(&[52, 54])
+    );
 }
 
 #[test]
@@ -134,7 +169,7 @@ fn a_stacked_microvia_is_walked_hop_by_hop() {
     let c = Connectivity::build(&b);
     // The walk to the junctions stops at the stack at once, so the press goes on to the pads:
     // down the stack, one hop at a time, to the track on In2.Cu.
-    let first = expand_connection(&b, &c, &ids(&[1]));
+    let first = expand_connection(&b, &c, &ids(&[1]), &unlocked);
     assert_eq!(set(&first), set(&ids(&[1, 2, 41, 42])));
 }
 
@@ -142,11 +177,14 @@ fn a_stacked_microvia_is_walked_hop_by_hop() {
 fn nothing_to_add_gives_the_same_items() {
     let b = t_net(&[track(9, (60.0, 60.0), (70.0, 60.0), "F.Cu", "C")]);
     let c = Connectivity::build(&b);
-    assert_eq!(expand_connection(&b, &c, &ids(&[9])), ids(&[9]));
+    assert_eq!(expand_connection(&b, &c, &ids(&[9]), &unlocked), ids(&[9]));
     let all = ids(&[2, 4, 1, 3, 5, 40, 6, 7]);
-    assert_eq!(expand_connection(&b, &c, &all), all);
+    assert_eq!(expand_connection(&b, &c, &all, &unlocked), all);
     // Nothing connected selected: nothing, so the caller looks under the pointer.
-    assert_eq!(expand_connection(&b, &c, &[]), Vec::<ItemId>::new());
+    assert_eq!(
+        expand_connection(&b, &c, &[], &unlocked),
+        Vec::<ItemId>::new()
+    );
 }
 
 #[test]
@@ -155,7 +193,10 @@ fn a_graphic_shape_off_copper_is_given_back() {
     // caller doesn't look under the pointer instead.
     let b = t_net(&[line(60, (0.0, 30.0), (10.0, 30.0), "F.SilkS", "")]);
     let c = Connectivity::build(&b);
-    assert_eq!(expand_connection(&b, &c, &ids(&[60])), ids(&[60]));
+    assert_eq!(
+        expand_connection(&b, &c, &ids(&[60]), &unlocked),
+        ids(&[60])
+    );
 }
 
 #[test]
@@ -164,14 +205,82 @@ fn under_the_pointer_the_first_press_stops_at_the_first_junction() {
     let c = Connectivity::build(&b);
     // With nothing selected, track 2 under the pointer is selected and walked to the
     // junctions, as from a selection.
-    assert_eq!(select_connection(&b, &c, &ids(&[10, 2])), ids(&[2, 4]));
+    assert_eq!(
+        select_connection(&b, &c, &ids(&[10, 2]), &unlocked),
+        ids(&[2, 4])
+    );
     // From via 40 the walk stops at once, at the via itself. The via picked counts as what the
     // press added, so the press ends there, where a selected via goes on to the pads.
-    assert_eq!(select_connection(&b, &c, &ids(&[40])), ids(&[40]));
     assert_eq!(
-        set(&expand_connection(&b, &c, &ids(&[40]))),
+        select_connection(&b, &c, &ids(&[40]), &unlocked),
+        ids(&[40])
+    );
+    assert_eq!(
+        set(&expand_connection(&b, &c, &ids(&[40]), &unlocked)),
         set(&ids(&[1, 2, 3, 4, 5, 40]))
     );
     // Nothing connected under the pointer.
-    assert_eq!(select_connection(&b, &c, &ids(&[10])), Vec::<ItemId>::new());
+    assert_eq!(
+        select_connection(&b, &c, &ids(&[10]), &unlocked),
+        Vec::<ItemId>::new()
+    );
+}
+
+#[test]
+fn a_locked_track_is_left_out_and_stops_the_walk() {
+    let b = t_net(&[]);
+    let c = Connectivity::build(&b);
+    // Track 4 would join track 2 at the first press; locked, it is passed over, so the first
+    // press adds nothing and the second goes the other way, up to the pads.
+    assert_eq!(
+        set(&pressed(&b, &c, &[2], 1, &unlocked)),
+        set(&ids(&[2, 4]))
+    );
+    assert_eq!(
+        set(&pressed(&b, &c, &[2], 1, &locked(&[4]))),
+        set(&ids(&[1, 2, 3]))
+    );
+    let all = pressed(&b, &c, &[2], 3, &locked(&[4]));
+    assert_eq!(set(&all), set(&ids(&[1, 2, 3, 7])));
+}
+
+#[test]
+fn the_walk_stops_at_a_locked_via() {
+    let b = t_net(&[]);
+    let c = Connectivity::build(&b);
+    let all = pressed(&b, &c, &[4], 3, &unlocked);
+    assert!(all.contains(&id(40)) && all.contains(&id(5)));
+    let all = pressed(&b, &c, &[4], 3, &locked(&[40]));
+    assert_eq!(set(&all), set(&ids(&[1, 2, 3, 4, 7])));
+}
+
+#[test]
+fn the_walk_stops_at_a_locked_pad() {
+    let b = t_net(&[]);
+    let c = Connectivity::build(&b);
+    // Track 7 goes on from pad 21, as a locked footprint's pad.
+    let all = pressed(&b, &c, &[1], 3, &locked(&[21]));
+    assert!(all.contains(&id(3)) && !all.contains(&id(7)), "{all:?}");
+    // A locked footprint's pads start nothing.
+    assert_eq!(
+        set(&pressed(&b, &c, &[20], 1, &unlocked)),
+        set(&ids(&[3, 7, 20]))
+    );
+    assert_eq!(pressed(&b, &c, &[20], 1, &locked(&[21])), ids(&[20]));
+}
+
+#[test]
+fn under_the_pointer_a_locked_track_stops_the_walk() {
+    let b = t_net(&[]);
+    let c = Connectivity::build(&b);
+    // The caller leaves locked items out of those under the pointer; what the press then
+    // reaches is filtered as a selection's walk is.
+    assert_eq!(
+        select_connection(&b, &c, &ids(&[2]), &unlocked),
+        ids(&[2, 4])
+    );
+    assert_eq!(
+        select_connection(&b, &c, &ids(&[2]), &locked(&[4])),
+        ids(&[2])
+    );
 }
