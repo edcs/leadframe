@@ -504,6 +504,8 @@ export class BoardStore {
   private walking = new Map<number, number>();
   /** Bumped when a snapshot or a board switch resets `announced`; results sent before it are stale. */
   private generation = 0;
+  /** Bumped each time the selection is chosen, but not when a change set prunes it. */
+  private selections = 0;
   /** The board last asked for, as it was asked for. */
   private requested: string | null = null;
   /** The board shown before the one asked for, whose frames can still come: the server has
@@ -646,14 +648,17 @@ export class BoardStore {
     this.viewer.set_stale_fills(JSON.stringify(stale));
     this.staleFills.set(stale);
     this.board.set(frame.board);
+    // Before the revision is set: a command waiting for its revision (`shows`) is told of the
+    // new revision at once, and must see then that the snapshot replaced what it waits for.
+    this.generation++;
     this.revision.set(frame.revision);
+    this.endWaits();
     // Revisions count from this snapshot: a board switched to, or a server restarted, starts
     // again lower, and an older announcement would make every command expect a revision the
     // board never reaches.
     this.announced = frame.revision;
     this.own.clear();
     this.pressed = null;
-    this.generation++;
     this.conflict.set(false);
     // A reload can drop nets: those hidden, open or highlighted go with them.
     this.loadNets();
@@ -747,6 +752,7 @@ export class BoardStore {
     this.pressed = null;
     this.generation++;
     this.revision.set(0);
+    this.endWaits();
     this.board.set(name);
     // KiCad destroys its dialogs with the board.
     this.dialogMemory.boards++;
@@ -790,6 +796,7 @@ export class BoardStore {
 
   /** Changes the selection by `ids`, as the mode says; items the board lacks are left out. */
   select(ids: string[], mode: SelectMode = 'replace'): void {
+    this.selections++;
     this.setSelection(applySelection(get(this.selection), ids, mode));
   }
 
@@ -836,6 +843,7 @@ export class BoardStore {
         return;
       }
       if (got.items.length > 0) {
+        this.selections++;
         this.setSelection(got.items);
         return;
       }
@@ -1723,17 +1731,29 @@ export class BoardStore {
   }
 
   /** As `edit`, then waits for the board to show the edit, for a caller that selects what it
-   * made. `shown` is false when selecting would be wrong: the board never showed it, or a move
-   * started meanwhile and holds the selection. Null when the edit is refused. */
+   * made. `shown` is false when selecting would be wrong: the board never showed it, a move
+   * started meanwhile and holds the selection, or the selection was chosen meanwhile and is
+   * left as it is. Null when the edit is refused. */
   async editThenShow(
     fields: Fields,
   ): Promise<{ result: Record<string, unknown>; shown: boolean } | null> {
     // Read before the edit: the board can be switched while it is on its way.
     const generation = this.generation;
+    const selections = this.selections;
     const result = await this.edit(fields);
     if (result === null) return null;
-    const shown = (await this.shows(result.revision, generation)) && !this.mover?.moving();
+    const shown =
+      (await this.shows(result.revision, generation)) &&
+      !this.mover?.moving() &&
+      selections === this.selections;
     return { result, shown };
+  }
+
+  /** What ends each `shows` wait still open when a snapshot or another board replaces it. */
+  private readonly waits = new Set<() => void>();
+
+  private endWaits(): void {
+    for (const end of [...this.waits]) end();
   }
 
   /** Waits for the board to show the revision a command of this board made. False if another
@@ -1748,8 +1768,12 @@ export class BoardStore {
         done = true;
         clearTimeout(timer);
         stop?.();
+        this.waits.delete(replaced);
         resolve(shown);
       };
+      // A snapshot at the revision the page already shows leaves the store unchanged, so
+      // `subscribe` says nothing: the snapshot ends the wait itself.
+      const replaced = () => finish(false);
       stop = this.revision.subscribe((now) => {
         if (done) return;
         // A snapshot of the same board that has the revision shows it too.
@@ -1758,6 +1782,7 @@ export class BoardStore {
       });
       // The first call comes from `subscribe` itself, before `stop` is set.
       if (done) return stop();
+      this.waits.add(replaced);
       timer = setTimeout(() => {
         this.say('The change hasn’t reached this page, so the selection is as it was.');
         finish(false);

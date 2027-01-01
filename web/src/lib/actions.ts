@@ -189,6 +189,10 @@ export const duplicate: Action = async (store) => {
   const done = await store.editThenShow({ command: 'duplicate_items', ids });
   if (done === null) return false;
   const { result, shown } = done;
+  // Not shown: the change never reached the page, another board or snapshot replaced it, a
+  // move began, or the user picked a selection meanwhile. The copies are then left unselected
+  // and nothing moves, on purpose, even though KiCad selects them and starts moving at once:
+  // its duplicate is synchronous, so none of that can come between.
   if (!shown) return true;
   const added = result.added as string[];
   store.select(added);

@@ -983,6 +983,20 @@ describe('pasting', () => {
     vi.useRealTimers();
   });
 
+  it('leaves a selection made while the paste is on its way alone', async () => {
+    vi.useFakeTimers();
+    link.reply = async () => ({ revision: 8, added: ['t'] });
+    hover(100, 200);
+    pointer.startPaste('(kicad_pcb)', options);
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    await vi.advanceTimersByTimeAsync(0);
+    store.select(['a']);
+    store.handleFrame({ type: 'change_set', board: 'b', revision: 8, origin: { kind: 'browser', client: 'me' }, items: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get(store.selection)).toEqual(['a']);
+    vi.useRealTimers();
+  });
+
   it('says so when the change set of a paste never arrives', async () => {
     vi.useFakeTimers();
     link.reply = async () => ({ revision: 8, added: ['t'] });
