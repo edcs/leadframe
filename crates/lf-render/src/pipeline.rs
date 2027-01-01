@@ -3381,6 +3381,112 @@ mod tests {
         assert_eq!(previewed, draw(&mut r, &fresh), "mid-drag");
     }
 
+    /// A layer patched over many small change sets, as drawing sends them one shape at a time,
+    /// draws what a renderer given the same board afresh draws: while the spare room lasts,
+    /// when it runs out and the layer goes up again in a bigger buffer, and after the layer is
+    /// compacted.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_layer_patched_many_times_draws_as_a_fresh_upload() {
+        use lf_board::{BoardItem, Kiid, PcbLayerId, Track};
+        use lf_geom::Vector2I;
+        // A short track in one of the cells of a 20 by 20 grid that fills the view. Every third
+        // is thinner than a pixel, so the shader widens it by its offsets: those the patches
+        // write show up in the pixels.
+        let track = |n: u32| {
+            let (col, row) = ((n % 20) as i32, ((n / 20) % 20) as i32);
+            let (x, y) = (-2_900_000 + col * 300_000, -2_900_000 + row * 300_000);
+            BoardItem::Track(Track {
+                start: Vector2I::new(x, y),
+                end: Vector2I::new(x + 150_000, y + 60_000 * (n as i32 % 3)),
+                width: if n.is_multiple_of(3) { 20_000 } else { 100_000 },
+                layer: PcbLayerId::F_CU,
+                ..Track::default()
+            })
+        };
+        let id = |n: u32| {
+            let mut bytes = [0u8; 16];
+            bytes[..4].copy_from_slice(&n.to_le_bytes());
+            bytes[15] = 1;
+            Kiid::from_bytes(bytes)
+        };
+        let mut board = test_board();
+        for n in 0..8 {
+            board.add_item(id(n), track(n)).unwrap();
+        }
+        let mut scene = Scene::build(&board);
+        let Some(mut r) = test_renderer() else {
+            println!("skipping the patched layer: no adapter");
+            return;
+        };
+        // The fresh renderer shares the incremental one's turn on the GPU.
+        let mut fresh = pollster::block_on(Renderer::new_offscreen((128, 128))).unwrap();
+        let camera = Camera {
+            center_iu: (0.0, 0.0),
+            iu_per_px: 50_000.0,
+            mirrored: false,
+        };
+        let (opts, none) = (ViewOptions::default(), Emphasis::default());
+        let draw = |r: &mut Renderer, scene: &Scene| {
+            r.draw(scene, &camera, &LayerMask::all(), &opts, &none)
+                .unwrap();
+            r.read_pixels().unwrap()
+        };
+        let flashing = lf_board::Flashing::default();
+        draw(&mut r, &scene);
+        // Each change set drawn: whether it was written in place.
+        let mut written = Vec::new();
+        let mut check = |r: &mut Renderer, scene: &Scene, board: &lf_board::Board, what: &str| {
+            let mark = r.uploads_since(0) as u64;
+            let pixels = draw(r, scene);
+            written.push(r.uploads_since(mark) == 0);
+            assert!(
+                pixels == draw(&mut fresh, &Scene::build(board)),
+                "{what} draws as a fresh upload"
+            );
+        };
+        // One track a change set, with one taken away now and then, which blanks it in place.
+        for n in 8..360 {
+            board.add_item(id(n), track(n)).unwrap();
+            let mut changed = vec![id(n)];
+            if n % 10 == 0 {
+                board.remove_item(&id(n - 5));
+                changed.push(id(n - 5));
+            }
+            scene.update_items(&board, &flashing, &changed);
+            check(&mut r, &scene, &board, &format!("track {n}"));
+        }
+        // Taking away half the tracks compacts the layer; the change sets after it patch it.
+        let gone: Vec<_> = (0..360)
+            .filter(|n| n % 2 == 0)
+            .map(id)
+            .filter(|id| board.remove_item(id).is_some())
+            .collect();
+        scene.update_items(&board, &flashing, &gone);
+        check(&mut r, &scene, &board, "the compaction");
+        for n in 360..380 {
+            board.add_item(id(n), track(n)).unwrap();
+            scene.update_items(&board, &flashing, &[id(n)]);
+            check(
+                &mut r,
+                &scene,
+                &board,
+                &format!("track {n} after the compaction"),
+            );
+        }
+        let (grown, compacted, after) = (&written[..352], written[352], &written[353..]);
+        assert!(
+            grown.iter().any(|w| *w),
+            "some change sets were written in place"
+        );
+        assert!(
+            grown.iter().any(|w| !*w),
+            "the spare room ran out and the layer went up again"
+        );
+        assert!(!compacted, "the compacted layer went up whole");
+        assert!(after.iter().all(|w| *w), "the compacted layer was patched");
+    }
+
     /// A selected group's box is built once for a selection and zoom, not every frame.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
