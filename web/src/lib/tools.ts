@@ -1,10 +1,10 @@
-// Ported from KiCad: pcbnew/dialogs/dialog_exchange_footprints.cpp and dialog_exchange_footprints_base.cpp (DIALOG_EXCHANGE_FOOTPRINTS: the match choices, the reset options and their defaults, isMatch, processFootprint's messages), pcbnew/tools/global_edit_tool.cpp (GLOBAL_EDIT_TOOL::ExchangeFootprints: the mode and the footprint of each action), pcbnew/dialogs/dialog_global_edit_tracks_and_vias.cpp and dialog_global_edit_tracks_and_vias_base.cpp (DIALOG_GLOBAL_EDIT_TRACKS_AND_VIAS: the scope, the filters and the action), pcbnew/dialogs/dialog_global_edit_text_and_graphics.cpp and dialog_global_edit_text_and_graphics_base.cpp (DIALOG_GLOBAL_EDIT_TEXT_AND_GRAPHICS), pcbnew/dialogs/dialog_cleanup_tracks_and_vias.cpp and dialog_cleanup_tracks_and_vias_base.cpp (DIALOG_CLEANUP_TRACKS_AND_VIAS), pcbnew/dialogs/dialog_unused_pad_layers.cpp (DIALOG_UNUSED_PAD_LAYERS::updatePadsAndVias) and common/dialog_shim.cpp (DIALOG_SHIM::SaveControlState: the boxes kept for the next opening) @ 97647cd
-// Deliberate differences: what a dialog keeps lasts until the page reloads. The global edits and Remove Unused Pads send `include_locked`, which is KiCad's result. Exchange has no question about changed pads before an update, as the command has no preview: its report says which changed. A footprint's line for no change has one colon, where KiCad writes two. The cleanup dialog has none of the net, net class, layer and selected-items filters, and in place of "Refill zones" a box cleans up against the stored fills.
+// Ported from KiCad: pcbnew/dialogs/dialog_exchange_footprints.cpp and dialog_exchange_footprints_base.cpp (DIALOG_EXCHANGE_FOOTPRINTS: the match choices, the reset options and their defaults, isMatch, processFootprint's messages, confirmPadChanges and formatPadChanges), pcbnew/tools/global_edit_tool.cpp (GLOBAL_EDIT_TOOL::ExchangeFootprints: the mode and the footprint of each action), pcbnew/dialogs/dialog_global_edit_tracks_and_vias.cpp and dialog_global_edit_tracks_and_vias_base.cpp (DIALOG_GLOBAL_EDIT_TRACKS_AND_VIAS: the scope, the filters and the action), pcbnew/dialogs/dialog_global_edit_text_and_graphics.cpp and dialog_global_edit_text_and_graphics_base.cpp (DIALOG_GLOBAL_EDIT_TEXT_AND_GRAPHICS), pcbnew/dialogs/dialog_cleanup_tracks_and_vias.cpp and dialog_cleanup_tracks_and_vias_base.cpp (DIALOG_CLEANUP_TRACKS_AND_VIAS), pcbnew/dialogs/dialog_unused_pad_layers.cpp (DIALOG_UNUSED_PAD_LAYERS::updatePadsAndVias) and common/dialog_shim.cpp (DIALOG_SHIM::SaveControlState: the boxes kept for the next opening) @ 97647cd
+// Deliberate differences: what a dialog keeps lasts until the page reloads. The global edits and Remove Unused Pads send `include_locked`, which is KiCad's result. A footprint's line for no change has one colon, where KiCad writes two. The cleanup dialog has none of the net, net class, layer and selected-items filters, and in place of "Refill zones" a box cleans up against the stored fills.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the board-wide tools' dialogs hold, and the commands their buttons send.
 import { get, writable, type Writable } from 'svelte/store';
 
-import type { CleanupItem, ExchangedFootprint } from './api';
+import type { CleanupItem, ExchangedFootprint, PadChanges } from './api';
 import type { BoardStore, Fields } from './stores';
 import type { Tri } from './trackvia';
 import { parseValue, UNIT_OF } from './units';
@@ -148,6 +148,51 @@ export function exchangeFields(form: ExchangeForm): Fields {
   };
 }
 
+/** `formatPadChanges`. */
+function padChanges(p: PadChanges): string {
+  return `${p.moved} moved, ${p.added} added, ${p.removed} removed`;
+}
+
+/** `confirmPadChanges`' question before an update, from a dry run of it: the message when
+ * the update would move, add or remove pads, else null. */
+export async function exchangePadQuestion(store: BoardStore, form: ExchangeForm): Promise<string | null> {
+  if (form.mode !== 'update') return null;
+  const result = await store.ask({ ...exchangeFields(form), dry_run: true });
+  const total: PadChanges = { moved: 0, added: 0, removed: 0 };
+  let changed = 0;
+  for (const f of (result.footprints ?? []) as ExchangedFootprint[]) {
+    const pads = f.pads;
+    if (!pads || pads.moved + pads.added + pads.removed === 0) continue;
+    total.moved += pads.moved;
+    total.added += pads.added;
+    total.removed += pads.removed;
+    changed++;
+  }
+  if (changed === 0) return null;
+  return `Updating changes the pads of ${changed} footprint(s) (${padChanges(total)}).`;
+}
+
+/** The exchange dialog's OK: in update mode, a dry run first, and KiCad's question through
+ * `ask` when it says pads would change; then `submit`. Sends nothing when the dialog was
+ * closed, or another opened, while the dry run or the question waited. A dry run the server
+ * refuses asks nothing: the update itself then says why. */
+export async function exchangeWithQuestion(
+  store: BoardStore,
+  form: ExchangeForm,
+  ask: (question: string) => Promise<boolean>,
+  submit: () => Promise<void>,
+): Promise<void> {
+  const key = get(store.dialog)?.key;
+  const still = () => key !== undefined && get(store.dialog)?.key === key;
+  const question = await exchangePadQuestion(store, form).catch(() => null);
+  if (!still()) return;
+  if (question !== null && (!(await ask(question)) || !still())) return;
+  await submit();
+}
+
+/** The extended message under that question. */
+export const PAD_CHANGES_DETAIL = 'Tracks and vias may no longer connect to the changed pads.';
+
 export interface ReportLine {
   text: string;
   severity: 'error' | 'warning' | 'info' | 'action';
@@ -169,8 +214,7 @@ export function exchangeReport(mode: ExchangeMode, done: ExchangedFootprint[]): 
     }
     const pads = f.pads;
     if (pads && pads.moved + pads.added + pads.removed > 0) {
-      const changes = `${pads.moved} moved, ${pads.added} added, ${pads.removed} removed`;
-      return { text: `${what}: pads changed (${changes})`, severity: 'warning' };
+      return { text: `${what}: pads changed (${padChanges(pads)})`, severity: 'warning' };
     }
     return { text: `${what}: OK`, severity: 'action' };
   });

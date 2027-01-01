@@ -9,7 +9,9 @@ import {
   cleanupOptions,
   exchangeFields,
   exchangeForm,
+  exchangePadQuestion,
   exchangeReport,
+  exchangeWithQuestion,
   LEAVE,
   rememberCleanup,
   textEditFields,
@@ -152,6 +154,76 @@ describe('the exchange dialog', () => {
     expect(exchangeReport('change', [{ ...one, to: 'l:b', status: 'updated' }])[0].text).toBe(
       "Changed footprint R1 from 'l:a' to 'l:b': OK",
     );
+  });
+});
+
+describe('the exchange dialog’s question about pads', () => {
+  const one = { reference: 'R1', from: 'l:a', to: 'l:a', shifted: false, status: 'updated' };
+
+  it('asks as KiCad does when a dry run of the update changes pads', async () => {
+    link.reply = async () => ({
+      footprints: [
+        { ...one, id: 'a', pads: { moved: 1, added: 2, removed: 0 } },
+        { ...one, id: 'b', pads: { moved: 0, added: 0, removed: 0 } },
+        { ...one, id: 'c', pads: { moved: 3, added: 0, removed: 1 } },
+      ],
+    });
+    const form = exchangeForm(store, 'update', ['a'], true);
+    expect(await exchangePadQuestion(store, form)).toBe(
+      'Updating changes the pads of 2 footprint(s) (4 moved, 2 added, 1 removed).',
+    );
+    expect(link.commands).toEqual([{ board: 'b', ...exchangeFields(form), dry_run: true }]);
+  });
+
+  it('asks nothing when no pad changes, or when changing footprints', async () => {
+    link.reply = async () => ({ footprints: [{ ...one, id: 'a', pads: { moved: 0, added: 0, removed: 0 } }] });
+    expect(await exchangePadQuestion(store, exchangeForm(store, 'update', ['a'], true))).toBeNull();
+    expect(await exchangePadQuestion(store, exchangeForm(store, 'change', ['a'], true))).toBeNull();
+    expect(link.commands).toHaveLength(1);
+  });
+});
+
+describe('the exchange dialog’s OK', () => {
+  const one = { id: 'a', reference: 'R1', from: 'l:a', to: 'l:a', shifted: false, status: 'updated' };
+  const moved = { footprints: [{ ...one, pads: { moved: 1, added: 0, removed: 0 } }] };
+  const same = { footprints: [{ ...one, pads: { moved: 0, added: 0, removed: 0 } }] };
+  /** Holds the dry run's answer until `answer` is called. */
+  const held = () => {
+    let answer: (r: Record<string, unknown>) => void = () => {};
+    link.reply = () => new Promise((resolve) => (answer = resolve));
+    return (r: Record<string, unknown>) => answer(r);
+  };
+
+  it('sends nothing when the dialog is closed during the dry run', async () => {
+    const form = exchangeForm(store, 'update', ['a'], true);
+    for (const after of [() => store.closeDialog(), () => store.openDialog('exchangeFootprints')]) {
+      store.openDialog('exchangeFootprints');
+      const answer = held();
+      let submitted = false;
+      const done = exchangeWithQuestion(store, form, async () => true, async () => void (submitted = true));
+      await Promise.resolve();
+      after();
+      answer(same);
+      await done;
+      expect(submitted).toBe(false);
+    }
+  });
+
+  it('asks when pads change, and sends only on Update', async () => {
+    const form = exchangeForm(store, 'update', ['a'], true);
+    store.openDialog('exchangeFootprints');
+    const asked: string[] = [];
+    let submitted = 0;
+    const submit = async () => void submitted++;
+    link.reply = async () => moved;
+    await exchangeWithQuestion(store, form, async (q) => (asked.push(q), false), submit);
+    expect(submitted).toBe(0);
+    await exchangeWithQuestion(store, form, async () => true, submit);
+    expect(submitted).toBe(1);
+    link.reply = async () => same;
+    await exchangeWithQuestion(store, form, async (q) => (asked.push(q), false), submit);
+    expect(submitted).toBe(2);
+    expect(asked).toHaveLength(1);
   });
 });
 

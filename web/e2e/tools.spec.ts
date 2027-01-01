@@ -97,6 +97,57 @@ test.describe('with the project’s own libraries', () => {
   });
 });
 
+test.describe('with the project’s own libraries, a moved pad', () => {
+  test.use({ fixture: 'chooser' });
+  const board = 'chooser.kicad_pcb';
+
+  test('update_asks_before_it_moves_pads_as_kicad_does', async ({ page, agent, served }) => {
+    await openApp(page, served, board);
+    const change = await agent.call('libraries', {
+      action: 'exchange_footprints',
+      board,
+      mode: 'change',
+      match: { reference: 'R1' },
+      new_lib_id: 'Resistor_SMD:R_0603_1608Metric',
+    });
+    const [{ id }] = change.footprints as { id: string }[];
+    // Pad 1 moved away from where the library has it.
+    const { footprint } = await agent.call('get_item', { board, id });
+    const pad = (footprint.pads as { id: string; number: string }[]).find((p) => p.number === '1')!;
+    const x = Number(await property(agent, pad.id, 'Position X', board));
+    await agent.call('set_properties', {
+      board,
+      ids: [pad.id],
+      properties: { 'Position X': x + 0.5 },
+    });
+    await expect(revText(page)).toHaveText('rev 2');
+
+    await page.evaluate((id) => (window as any).__leadframe.store.select([id]), id);
+    await menu(page, 'Tools', 'Update Footprints from Library…');
+    const dialog = page.getByRole('dialog', { name: 'Update Footprints' });
+    const update = dialog.getByRole('button', { name: 'Update', exact: true });
+    const question = dialog.getByRole('alertdialog', { name: 'Confirmation' });
+    await update.click();
+    await expect(question).toContainText(
+      'Updating changes the pads of 1 footprint(s) (1 moved, 0 added, 0 removed).',
+    );
+    await expect(question).toContainText('Tracks and vias may no longer connect to the changed pads.');
+    await expect(question.getByRole('button', { name: 'Update' })).toBeFocused();
+    // Cancel goes back to the dialog and changes nothing.
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await expect(question).toHaveCount(0);
+    await expect(revText(page)).toHaveText('rev 2');
+
+    await update.click();
+    await question.getByRole('button', { name: 'Update' }).click();
+    const report = dialog.getByRole('log', { name: 'Output Messages' });
+    await expect(report.getByRole('listitem')).toHaveText([
+      'Updated footprint R1 (Resistor_SMD:R_0603_1608Metric): pads changed (1 moved, 0 added, 0 removed)',
+    ]);
+    await expect(revText(page)).toHaveText('rev 3');
+  });
+});
+
 test('set_all_track_widths_to_net_class_values', async ({ page, agent, served }) => {
   await openApp(page, served);
   const tracks = await find(page, 'track');

@@ -1,4 +1,4 @@
-<!-- Ported from KiCad: pcbnew/dialogs/dialog_exchange_footprints.cpp and dialog_exchange_footprints_base.cpp (DIALOG_EXCHANGE_FOOTPRINTS: the titles, choices and labels of each mode, which of them show, checkAll, the report) @ 97647cd -->
+<!-- Ported from KiCad: pcbnew/dialogs/dialog_exchange_footprints.cpp and dialog_exchange_footprints_base.cpp (DIALOG_EXCHANGE_FOOTPRINTS: the titles, choices and labels of each mode, which of them show, checkAll, confirmPadChanges' question before an update, the report) @ 97647cd -->
 <!-- Deliberate differences: those of lib/tools.ts. A library ID is typed, with no button that opens the chooser. The report has no severity filters and can't be saved. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
@@ -12,6 +12,8 @@
     exchangeFields,
     exchangeForm,
     exchangeReport,
+    exchangeWithQuestion,
+    PAD_CHANGES_DETAIL,
     rememberExchange,
     type ExchangeMode,
     type ExchangeOption,
@@ -19,6 +21,7 @@
     type ReportLine,
   } from '../../lib/tools';
   import Dialog from '../Dialog.svelte';
+  import './dialog.css';
 
   let {
     store,
@@ -71,7 +74,36 @@
     for (const key of EXCHANGE_OPTIONS) form.options[key] = checked;
   }
 
+  let asking: { message: string; answer: (yes: boolean) => void } | null = $state(null);
+  const ask = (message: string) =>
+    new Promise<boolean>((resolve) => {
+      asking = {
+        message,
+        answer: (yes) => {
+          asking = null;
+          resolve(yes);
+        },
+      };
+    });
+  // The dry run before an update can take a while on a large board: OK waits meanwhile.
+  let checking = $state(false);
+
   async function ok() {
+    if (checking) return;
+    checking = true;
+    try {
+      await exchangeWithQuestion(store, $state.snapshot(form), ask, submit);
+    } finally {
+      checking = false;
+    }
+  }
+
+  /** Puts the keyboard on the question's Update button. */
+  function focused(node: HTMLElement) {
+    node.focus();
+  }
+
+  async function submit() {
     report = [];
     await store.submitDialog(
       exchangeFields($state.snapshot(form)),
@@ -97,12 +129,23 @@
   open
   error={$dialog?.error ?? ''}
   onok={() => void ok()}
-  oncancel={() => store.closeDialog()}
-  okDisabled={$dialog?.busy}
+  oncancel={() => (asking ? asking.answer(false) : store.closeDialog())}
+  okDisabled={$dialog?.busy || checking || asking !== null}
   okLabel={verb}
   cancelLabel="Close"
 >
-  <div class="page">
+  {#if asking}
+    <div class="confirm" role="alertdialog" aria-label="Confirmation">
+      <p>{asking.message}</p>
+      <p>{PAD_CHANGES_DETAIL}</p>
+      <button type="button" use:focused onclick={() => asking?.answer(true)}>Update</button>
+      <button type="button" onclick={() => asking?.answer(false)}>Cancel</button>
+    </div>
+  {/if}
+  {#if checking && !asking && !$dialog?.busy}
+    <p role="status">Checking the library footprints…</p>
+  {/if}
+  <div class="page" hidden={asking !== null} aria-busy={checking}>
     {#each matches as m (m.value)}
       <div class="row">
         <label>

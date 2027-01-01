@@ -2335,6 +2335,10 @@ export type Envelope = ({
 } | {
   command: "exchange_footprints";
   /**
+   * Say what would change and change nothing. Default false.
+   */
+  dry_run?: boolean | null;
+  /**
    * Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`.
    */
   match: FootprintMatch;
@@ -2455,7 +2459,7 @@ export type Envelope = ({
 export type ErrorCode = "revision_mismatch" | "not_found" | "ambiguous_ref" | "ambiguous_board" | "batch_failed" | "save_conflict" | "lossy_save" | "io" | "unsupported" | "invalid_argument" | "nothing_to_undo" | "nothing_to_redo" | "internal";
 
 /**
- * Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `"update"`) and Change Footprints (`"change"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
+ * Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `"update"`) and Change Footprints (`"change"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. With `dry_run` the board is left as it is and the result says what the call would do, so a client can ask before an update that changes pads, as KiCad's dialog does. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
  */
 export type ExchangeFootprintsCommand = {
   /**
@@ -2463,6 +2467,10 @@ export type ExchangeFootprintsCommand = {
    */
   board?: string | null;
   command: "exchange_footprints";
+  /**
+   * Say what would change and change nothing. Default false.
+   */
+  dry_run?: boolean | null;
   /**
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
@@ -2534,9 +2542,9 @@ export type ExchangeReport = {
    */
   footprints: ExchangedFootprint[];
   /**
-   * The board's revision afterwards: the same as before when nothing changed.
+   * The board's revision afterwards: the same as before when nothing changed. Absent for a dry run.
    */
-  revision: number;
+  revision?: number | null;
 };
 
 /**
