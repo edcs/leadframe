@@ -11,12 +11,15 @@
     onchange,
     onproblem,
     copper,
+    layerName,
   }: {
     fields: PageFields;
     onchange: (fields: PageFields) => void;
     onproblem: (box: string, message: string | null) => void;
     /** The board's copper layers, front to back. */
     copper: string[];
+    /** What a layer is called on this board. */
+    layerName: (layer: string) => string;
   } = $props();
 
   const netclass = (row: Row) => row.use_netclass_values;
@@ -24,8 +27,20 @@
   const COLUMNS: Column[] = [
     { key: 'name', label: 'Name', kind: 'text' },
     { key: 'type', label: 'Type', kind: 'select', choices: ['Stacked', 'Staggered'] },
-    { key: 'start_layer', label: 'Start layer', kind: 'select', choices: () => copper },
-    { key: 'end_layer', label: 'End layer', kind: 'select', choices: () => copper },
+    {
+      key: 'start_layer',
+      label: 'Start layer',
+      kind: 'select',
+      choices: () => copper,
+      text: (layer) => layerName(layer),
+    },
+    {
+      key: 'end_layer',
+      label: 'End layer',
+      kind: 'select',
+      choices: () => copper,
+      text: (layer) => layerName(layer),
+    },
     { key: 'use_netclass_values', label: 'Use netclass values', kind: 'check' },
     { key: 'via_diameter', label: 'Via diameter', kind: 'length', disabled: netclass },
     { key: 'via_hole', label: 'Via hole', kind: 'length', disabled: netclass },

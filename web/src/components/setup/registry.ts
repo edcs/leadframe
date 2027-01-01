@@ -47,7 +47,10 @@ export const PANELS: Record<string, Panel> = {
   pre_defined_sizes: { component: PreDefinedSizes },
   microvia_stacks: {
     component: MicroviaStacks,
-    props: (state, session) => ({ copper: session.copperLayers(state) }),
+    props: (state, session) => ({
+      copper: session.copperLayers(state),
+      layerName: session.layerNames(state),
+    }),
   },
   net_classes: {
     component: NetClasses,

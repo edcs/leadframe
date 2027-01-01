@@ -157,6 +157,15 @@ export class BoardSetupSession {
     return on.filter(isCopper);
   }
 
+  /** What each layer is called: the layers page's name for it, or the board's until that page
+   * is read. */
+  layerNames(state: SetupState): (layer: string) => string {
+    const rows = (state.pages.board_editor_layers?.fields.layers ?? []) as Row[];
+    const names = new Map(this.store.viewer.layers().map((l) => [l.canonical, l.name]));
+    for (const row of rows) if (typeof row.name === 'string') names.set(row.layer, row.name);
+    return (layer) => names.get(layer) ?? layer;
+  }
+
   /** The dialog is gone. */
   close(): void {
     if (this.closed) return;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { render } from 'svelte/server';
 import { get } from 'svelte/store';
 
 import { BoardStore } from '../../lib/stores';
@@ -18,6 +19,7 @@ import {
   renamedClass,
   withoutClass,
 } from './netclasses';
+import { PANELS } from './registry';
 import { BoardSetupSession } from './setup';
 
 const PAGES: Record<string, Record<string, unknown>> = {
@@ -32,6 +34,10 @@ const PAGES: Record<string, Record<string, unknown>> = {
     assignments: {},
     net_colors: {},
   },
+  microvia_stacks: {
+    presets: [{ name: 'a', type: 'Stacked', start_layer: 'F.Cu', end_layer: 'In1.Cu' }],
+  },
+  board_editor_layers: { copper_layers: 2, layers: [] },
 };
 
 let viewer: FakeViewer;
@@ -95,6 +101,53 @@ describe('the grid', () => {
   it('enter_moves_down_and_stops_at_the_last_row', () => {
     expect(nextRow(0, 3)).toBe(1);
     expect(nextRow(2, 3)).toBeNull();
+  });
+});
+
+describe('microvia stacks', () => {
+  const layer = (canonical: string, name = canonical) => ({ layer: canonical, name, enabled: true });
+
+  /** The page's Start layer choices, as `[value, label]`. */
+  function startChoices() {
+    const panel = PANELS.microvia_stacks;
+    const { body } = render(panel.component, {
+      props: {
+        fields: fields('microvia_stacks'),
+        onchange: () => {},
+        onproblem: () => {},
+        ...panel.props!(get(session.state), session),
+      },
+    });
+    const select = /<select aria-label="Start layer 1"[^>]*>(.*?)<\/select>/s.exec(body)![1];
+    return [...select.matchAll(/<option value="([^"]*)"[^>]*>(?:<!--.*?-->)*([^<]*)/g)].map((m) => [
+      m[1],
+      m[2],
+    ]);
+  }
+
+  it('a_layer_choice_shows_the_boards_name_and_keeps_the_standard_one', async () => {
+    viewer.layers = () =>
+      [['F.Cu', 'F.Cu'], ['In1.Cu', 'GND'], ['B.Cu', 'B.Cu'], ['F.SilkS', 'F.Silkscreen']].map(
+        ([canonical, name]) => ({ canonical, name, color: '#ff0000', visible: true }),
+      );
+    await session.show('microvia_stacks');
+    expect(startChoices()).toEqual([
+      ['F.Cu', 'F.Cu'],
+      ['In1.Cu', 'GND'],
+      ['B.Cu', 'B.Cu'],
+    ]);
+
+    // A name typed on the layers page shows before OK.
+    await session.show('board_editor_layers');
+    session.change('board_editor_layers', {
+      ...fields('board_editor_layers'),
+      layers: [layer('F.Cu', 'Top'), layer('In1.Cu', 'Power'), layer('B.Cu')],
+    });
+    expect(startChoices()).toEqual([
+      ['F.Cu', 'Top'],
+      ['In1.Cu', 'Power'],
+      ['B.Cu', 'B.Cu'],
+    ]);
   });
 });
 

@@ -11,6 +11,8 @@
     tip?: string;
     /** A select's choices. */
     choices?: readonly string[] | ((row: Row) => readonly string[]);
+    /** What a select shows for a choice, where that isn't the choice itself. */
+    text?: (choice: string) => string;
     /** A length that can be left empty. */
     nullable?: (row: Row, index: number) => boolean;
     disabled?: (row: Row, index: number) => boolean;
@@ -230,7 +232,7 @@
                   onchange={(e) => set(i, column.key, e.currentTarget.value)}
                 >
                   {#each choicesOf(column, row) as choice (choice)}
-                    <option value={choice}>{choice}</option>
+                    <option value={choice}>{column.text?.(choice) ?? choice}</option>
                   {/each}
                 </select>
               {:else if column.kind === 'length'}
