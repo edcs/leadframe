@@ -7,6 +7,7 @@
 
 # Boards whose bytes are not KiCad-canonical (hand-edited), so they can't round-trip.
 [non_canonical]
+"vendor/kicad/qa/data/pcbnew/arc_endpoint_in_pad.kicad_pcb" = "hand-written: drawings before the footprint, and a footprint without the Value field and with fonts that give only a size"
 "vendor/kicad/qa/data/pcbnew/drc_via_stack/CoaxialButSeparatedMicroviasAreNotOneStack.kicad_pcb" = "hand-appended gr_text after embedded_fonts"
 "vendor/kicad/qa/data/pcbnew/embedded_table_rotated_legacy_v10.kicad_pcb" = "CRLF line endings"
 "vendor/kicad/qa/data/pcbnew/ipc2581/dielectric-sublayer.kicad_pcb" = "hand-written compact layout with one-line items"
@@ -63,6 +64,7 @@
 # differs.
 [conversion_pending]
 "corpus/text/outline-fonts.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > property > render_cache", lines = 9291, digest = "9a678e201b91c4c2", order = "12f03762d26d3efa", reason = "the board holds no glyph caches, and KiCad lays every outline-font text out and writes its glyphs when it saves; the conversion test reads the board without a font lookup, so Leadframe writes each text's cache as the file holds it" }
+"vendor/kicad/qa/data/pcbnew/arc_endpoint_in_pad.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/drc_via_stack/CoaxialButSeparatedMicroviasAreNotOneStack.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_text > uuid", reason = "KiCad invents the UUID of a text that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/dielectric-sublayer.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/edgecuts-circles-only.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > uuid", reason = "KiCad invents the UUID of a footprint that has none or an invalid one" }

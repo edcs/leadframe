@@ -1,4 +1,4 @@
-// Ported from KiCad: common/gal/color4d.cpp (COLOR4D::ToCSSString, SetFromWxString, to_json, from_json), wxWidgets src/common/colourcmn.cpp (wxColourBase::FromString) @ e3efa3e
+// Ported from KiCad: common/gal/color4d.cpp (COLOR4D::ToCSSString, SetFromWxString, to_json, from_json), wxWidgets src/common/colourcmn.cpp (wxColourBase::FromString) @ 97647cd
 // Deliberate differences: a colour is eight bits a channel, as its CSS form holds it, not four doubles. Only the forms KiCad writes are read: `rgb()`, `rgba()` and `#rrggbb`; a colour name, which wxWidgets looks up in its colour database, is unreadable.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

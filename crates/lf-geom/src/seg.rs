@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/include/geometry/seg.h, libs/kimath/src/geometry/seg.cpp (Intersect, IntersectLines, Side, intersects, checkCollinearOverlap, Contains, SquaredDistance, LineProject, NearestPoint, NearestPoints, Collide, ApproxCollinear, mutualDistanceSquared), libs/kimath/src/trigo.cpp (TestSegmentHit) @ e3efa3e
+// Ported from KiCad: libs/kimath/include/geometry/seg.h, libs/kimath/src/geometry/seg.cpp (Intersect, IntersectLines, Side, intersects, checkCollinearOverlap, Contains, SquaredDistance, LineProject, NearestPoint, NearestPoints, Collide, ApproxCollinear, mutualDistanceSquared), libs/kimath/src/trigo.cpp (TestSegmentHit) @ 97647cd
 // Deliberate differences: only the queries the ports here need, with the end points of segments counted. Cross and dot products are worked in 128 bits, where the C++ works in 64 and could overflow on coordinates near the ends of the `int` range; the sum in the middle of a collinear overlap is worked in 64 bits for the same reason. A point past the `int` range is clamped back into it. `NearestPoint`, `NearestPoints`, `TestSegmentHit` and the mutual distances are worked in 64 or 128 bits too, so a segment spanning the `int` range keeps its answer where the C++ wraps; `Collide` leaves out the distance it reports.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -194,6 +194,15 @@ impl Seg {
         {
             return None;
         }
+        if other.a == other.b && a == b && a != other.a {
+            return None;
+        }
+        if other.a == other.b && !self.contains(other.a) {
+            return None;
+        }
+        if a == b && !other.contains(a) {
+            return None;
+        }
 
         let sub = |p: Vector2I, q: Vector2I| {
             let (p, q) = (wide(p), wide(q));
@@ -208,7 +217,9 @@ impl Seg {
             if cross(dir1, offset) != 0 {
                 return None;
             }
-            let use_x_axis = dir1.0.abs() >= dir1.1.abs();
+            // A zero-length segment has no direction, so use the other one.
+            let dir = if a == b { dir2 } else { dir1 };
+            let use_x_axis = dir.0.abs() >= dir.1.abs();
             return self.check_collinear_overlap(other, use_x_axis);
         }
 
@@ -268,6 +279,9 @@ impl Seg {
     /// `SquaredDistance( const VECTOR2I& )`: the squared distance from `p` to the nearest
     /// point of the segment.
     pub fn squared_distance(&self, p: Vector2I) -> i64 {
+        if p == self.a || p == self.b {
+            return 0;
+        }
         let ab = (
             i64::from(self.b.x) - i64::from(self.a.x),
             i64::from(self.b.y) - i64::from(self.a.y),
@@ -276,11 +290,36 @@ impl Seg {
             i64::from(p.x) - i64::from(self.a.x),
             i64::from(p.y) - i64::from(self.a.y),
         );
-        let e = i128::from(ap.0) * i128::from(ab.0) + i128::from(ap.1) * i128::from(ab.1);
         let sq = |v: (i64, i64)| {
             (i128::from(v.0) * i128::from(v.0) + i128::from(v.1) * i128::from(v.1))
                 .min(i128::from(i64::MAX)) as i64
         };
+        // An axis-aligned segment needs only one coordinate for the projection.
+        let (a, b) = (self.a, self.b);
+        let beyond = |p: i32, a: i32, b: i32, ap: i64| {
+            if p <= a.min(b) {
+                if a <= b {
+                    ap
+                } else {
+                    i64::from(p) - i64::from(b)
+                }
+            } else if p >= a.max(b) {
+                if a >= b {
+                    ap
+                } else {
+                    i64::from(p) - i64::from(b)
+                }
+            } else {
+                0
+            }
+        };
+        if ab.1 == 0 {
+            return sq((beyond(p.x, a.x, b.x, ap.0), ap.1));
+        }
+        if ab.0 == 0 {
+            return sq((ap.0, beyond(p.y, a.y, b.y, ap.1)));
+        }
+        let e = i128::from(ap.0) * i128::from(ab.0) + i128::from(ap.1) * i128::from(ab.1);
         if e <= 0 {
             return sq(ap);
         }
@@ -496,6 +535,37 @@ mod tests {
         let a = Seg::new(v(0, 0), v(10, 0));
         assert_eq!(a.intersect(&Seg::new(v(4, 0), v(20, 0))), Some(v(7, 0)));
         assert_eq!(a.intersect(&Seg::new(v(0, 1), v(10, 1))), None);
+    }
+
+    /// KiCad's `IntersectZeroLengthSegments`, the case from Alex's list: a point beside a
+    /// diagonal segment doesn't meet it, in either order.
+    #[test]
+    fn a_point_beside_a_segment_does_not_meet_it() {
+        let point = Seg::new(v(56_800_000, 84_576_000), v(56_800_000, 84_576_000));
+        let seg = Seg::new(v(57_985_600, 84_350_400), v(56_800_000, 85_536_000));
+        assert_eq!(point.intersect(&seg), None);
+        assert_eq!(seg.intersect(&point), None);
+        // A point on the segment still meets it.
+        let on = Seg::new(v(5, 5), v(5, 5));
+        assert_eq!(on.intersect(&Seg::new(v(5, 0), v(5, 10))), Some(v(5, 5)));
+    }
+
+    /// `SquaredDistance` works an axis-aligned segment out exactly, where the projection in
+    /// doubles loses the low digits at large coordinates.
+    #[test]
+    fn an_axis_aligned_segment_gives_the_exact_squared_distance() {
+        let across = Seg::new(v(-1_234_567_891, 0), v(1_987_654_321, 0));
+        assert_eq!(
+            across.squared_distance(v(7, 1_234_567_897)),
+            1_524_157_892_303_002_609
+        );
+        let down = Seg::new(v(0, -1_234_567_891), v(0, 1_987_654_321));
+        assert_eq!(
+            down.squared_distance(v(1_234_567_897, 7)),
+            1_524_157_892_303_002_609
+        );
+        // Past an end, the distance is to that end.
+        assert_eq!(across.squared_distance(v(1_987_654_331, 0)), 100);
     }
 
     #[test]

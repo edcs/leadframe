@@ -1,4 +1,4 @@
-// Ported from KiCad: thirdparty/nlohmann_json/nlohmann/json.hpp (serializer::dump, dump_escaped, dump_float, dump_integer; detail::to_chars and dtoa_impl; basic_json::update, operator==), common/settings/json_settings.cpp (JSON_SETTINGS_INTERNALS::PointerFromString) @ e3efa3e
+// Ported from KiCad: thirdparty/nlohmann_json/nlohmann/json.hpp (serializer::dump, dump_escaped, dump_float, dump_integer; detail::to_chars and dtoa_impl; basic_json::update, operator==), common/settings/json_settings.cpp (JSON_SETTINGS_INTERNALS::PointerFromString) @ 97647cd
 // Deliberate differences: a `serde_json::Value` stands in for `nlohmann::json`. Its objects are sorted maps keyed by `String`, so keys come out in the byte order of nlohmann's `std::map`. It keeps an integer and a float apart as read, as nlohmann does; it can't hold NaN or infinity, which nlohmann writes as `null`. A dotted path that runs into a value that isn't an object stops (reads give nothing, writes do nothing) where nlohmann throws. `update` with `merge_objects` replaces a value that isn't an object where nlohmann throws.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

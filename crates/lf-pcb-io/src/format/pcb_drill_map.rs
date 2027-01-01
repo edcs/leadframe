@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_DRILL_MAP* ), formatDrillSpan) @ e3efa3e
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_DRILL_MAP* ), formatDrillSpan) @ 97647cd
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A map without a UUID writes none, where KiCad writes the one it made up.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

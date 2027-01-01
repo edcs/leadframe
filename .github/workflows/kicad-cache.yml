@@ -1,0 +1,65 @@
+name: KiCad cache
+
+# GitHub evicts a cache nobody has read for 7 days. The Oracle jobs keep the pinned KiCad package
+# in a cache keyed on its name in corpus/oracle.toml, and COPR drops a nightly after about a week,
+# so a week without an Oracle run would lose the only copy. This reads the cache every day, and
+# when main has none, downloads the package from COPR while COPR still has it and saves it.
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kicad-package:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      # The archive tools the Oracle jobs have, so the cache is archived the same way and its
+      # version matches theirs. Nothing here builds, so their compilers are left out.
+      - name: Install tools
+        run: dnf install -y dnf-plugins-core git tar gzip
+
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: corpus
+          sparse-checkout-cone-mode: true
+
+      - name: Read the pinned KiCad package
+        id: kicad-pin
+        run: echo "package=$(sed -n 's/^package = "\(.*\)"$/\1/p' corpus/oracle.toml)" >> "$GITHUB_OUTPUT"
+
+      # The same path and key as the Oracle jobs.
+      - name: Restore the pinned KiCad package
+        id: kicad-rpm
+        uses: actions/cache/restore@v4
+        with:
+          path: .kicad-rpm
+          key: kicad-rpm-${{ steps.kicad-pin.outputs.package }}
+
+      - name: Download the pinned KiCad package
+        id: kicad-download
+        if: steps.kicad-rpm.outputs.cache-hit != 'true'
+        env:
+          PACKAGE: ${{ steps.kicad-pin.outputs.package }}
+        run: |
+          dnf copr enable -y @kicad/kicad
+          mkdir -p .kicad-rpm
+          # COPR's packages carry epoch 1; try the name as recorded, then with the epoch.
+          if dnf download --destdir .kicad-rpm "$PACKAGE" \
+              || dnf download --destdir .kicad-rpm "kicad-nightly-1:${PACKAGE#kicad-nightly-}"; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::$PACKAGE is no longer in CI's cache or COPR; move the KiCad pin as PORTING.md describes"
+            exit 1
+          fi
+
+      - name: Save the pinned KiCad package
+        # A cache saved on another branch isn't visible to main's Oracle jobs.
+        if: steps.kicad-download.outputs.save == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .kicad-rpm
+          key: ${{ steps.kicad-rpm.outputs.cache-primary-key }}

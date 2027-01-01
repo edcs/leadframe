@@ -4,7 +4,7 @@
 # so R302's own position, (82.39, 69.83), gives Leadframe's offset. The demo has none of the
 # copy's nets, so both sides add them by name; R302's path is gone.
 source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 driver = "gui"
 new_ids = "in_order"
 

@@ -4,7 +4,7 @@
 # own priority) and the next save writes the project, migrated. Leadframe sets the Default
 # row's track width; power's row, given by name, keeps the class as it is.
 source = "vendor/kicad/demos/complex_hierarchy/complex_hierarchy.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 compare = "project"
 new_ids = "none"
 

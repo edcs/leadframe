@@ -552,6 +552,24 @@ fn generators_go_as_kicad_removes_them() {
     undo(&mut ws);
     assert_eq!(state(&ws), before);
 
+    // Deleting a stack's last vias takes the stack too, as a microvia stack `RequiresMembers`;
+    // an undo puts all three back.
+    delete(&mut ws, &[&ids[0], &ids[1]]).unwrap();
+    assert!(!ids.iter().any(|id| exists(&ws, id)));
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+
+    // Via stitching doesn't require members: deleting its last via leaves it.
+    let stitch = "(generated (uuid \"abababab-0000-4000-8000-000000000022\") \
+                  (type via_stitch) (name \"Via Stitching\") (layer \"F.Cu\") \
+                  (members \"abababab-0000-4000-8000-000000000020\"))";
+    let ids = add(
+        &mut ws,
+        json!([{"sexpr": via(20, 104.0)}, {"sexpr": stitch}]),
+    );
+    delete(&mut ws, &[&ids[0]]).unwrap();
+    assert!(!exists(&ws, &ids[0]) && exists(&ws, &ids[1]));
+
     // A tuning pattern's removal puts its tracks back on their baseline through the router.
     let track = "(segment (start 100 90) (end 110 90) (width 0.25) (layer \"F.Cu\") \
                  (uuid \"abababab-0000-4000-8000-000000000003\"))";

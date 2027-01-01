@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/include/mmh3_hash.h (MMH3_HASH, addData, addDataV1, digest), libs/kimath/include/hash_128.h (HASH_128::ToString), common/embedded_files.cpp (EMBEDDED_FILES::DecompressAndDecode, Seed) @ e3efa3e
+// Ported from KiCad: libs/kimath/include/mmh3_hash.h (MMH3_HASH, addData, addDataV1, digest), libs/kimath/include/hash_128.h (HASH_128::ToString), common/embedded_files.cpp (EMBEDDED_FILES::DecompressAndDecode, Seed) @ 97647cd
 // Deliberate differences: the hash takes the whole data at once, where KiCad's streams it in pieces; the result is the same. The zstd frame's own checksum isn't verified, and a frame that doesn't state its content size is read all the same, where KiCad refuses it. The data is decompressed to be hashed and then dropped; `embedded_file_content` decodes it again for a caller that reads it, such as the font lookup.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

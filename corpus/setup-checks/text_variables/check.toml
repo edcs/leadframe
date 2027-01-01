@@ -2,7 +2,7 @@
 # KiCad and isn't on the accessibility bus, so the variables are checked through the files KiCad
 # saves after OK.
 source = "corpus/edits/empty-styled.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 resave = true
 
 [[leadframe]]

@@ -3,7 +3,7 @@
 # mirrored and written again as a new PNG. Neither is on the active layer, so the editor's snap
 # to graphics on that layer can't move the centre.
 source = "vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
 

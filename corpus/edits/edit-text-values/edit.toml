@@ -3,7 +3,7 @@
 # and R2's references change; their `${REFERENCE}` texts are on F.Fab, so the layer filter leaves
 # them as they are.
 source = "vendor/kicad/qa/data/pcbnew/orientation_drc.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
 

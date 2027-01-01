@@ -829,6 +829,9 @@ path = "corpus/edits/text-variable-add/before.kicad_pro"
 path = "vendor/kicad/demos/multichannel/multichannel_mixer-unrouted.kicad_pcb"
 
 [[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/arc_endpoint_in_pad.kicad_pcb"
+
+[[bare_board]]
 path = "vendor/kicad/qa/data/pcbnew/bad_triangulation_case.kicad_pcb"
 
 [[bare_board]]

@@ -23,6 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
@@ -33,6 +35,8 @@ jobs:
           submodules: true
           fetch-depth: 1
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Mesa's software Vulkan driver (lavapipe), so the render tests find an adapter.
       - run: sudo apt-get update && sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
       - run: ldconfig -p | grep -i vulkan; ls /usr/share/vulkan/icd.d
@@ -55,6 +59,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask schema
       - run: cargo xtask ts-types
       - name: Committed schemas and TypeScript types match the Rust types
@@ -65,6 +71,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: >-
           cargo build --target wasm32-unknown-unknown
           -p lf-sexpr -p lf-geom -p lf-font -p lf-board -p lf-props -p lf-inspect -p lf-pcb-io -p lf-project -p lf-commit -p lf-api -p lf-render -p lf-wasm -p lf-connectivity -p lf-library
@@ -91,6 +99,8 @@ jobs:
           submodules: true
           fetch-depth: 1
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: rustup target add wasm32-unknown-unknown
       # rust-cache prunes target/, so wasm-bindgen-cli has a cache of its own, keyed by the
       # version Cargo.lock pins.
@@ -125,6 +135,8 @@ jobs:
           submodules: true
           fetch-depth: 1
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: rustup target add wasm32-unknown-unknown
       - name: Read the pinned wasm-bindgen version
         id: bindgen

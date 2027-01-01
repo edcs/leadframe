@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/dialogs/dialog_board_setup.cpp (DIALOG_BOARD_SETUP constructor: the page titles), pcbnew/pcb_edit_frame.cpp (ShowBoardSetupDialog, RefreshProjectSettings), pcbnew/board.cpp (BOARD::SynchronizeProperties) @ e3efa3e
+// Ported from KiCad: pcbnew/dialogs/dialog_board_setup.cpp (DIALOG_BOARD_SETUP constructor: the page titles), pcbnew/pcb_edit_frame.cpp (ShowBoardSetupDialog, RefreshProjectSettings), pcbnew/board.cpp (BOARD::SynchronizeProperties) @ 97647cd
 // Deliberate differences: KiCad's dialog stages every page and applies them all at OK, outside the undo history. Here each page is read and changed on its own, by its title in snake case, and a change is one commit: one revision and one undo step, with its change set. Pages for design rules, zones, teardrops, length tuning and embedded files aren't offered and are refused by name.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

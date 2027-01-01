@@ -1,4 +1,4 @@
-// Ported from KiCad: thirdparty/nlohmann_json/nlohmann/json.hpp (serializer::dump, dump_escaped, dump_float; detail::to_chars) @ e3efa3e
+// Ported from KiCad: thirdparty/nlohmann_json/nlohmann/json.hpp (serializer::dump, dump_escaped, dump_float; detail::to_chars) @ 97647cd
 // Deliberate differences: the expected strings were printed by the vendored nlohmann with `dump(2)` from a short C++ program built outside the repository; NaN isn't covered, as `serde_json::Value` can't hold it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

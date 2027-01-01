@@ -1,6 +1,6 @@
 # The KiCad package the corpus baselines (corpus/allowlist.toml) were made with. CI
 # checks the installed one against it; `cargo xtask oracle-check --record` rewrites it.
-package = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+package = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 # The kicad-footprints commit whose .pretty folders are the ones that package installs, and the
 # SHA-256 of its GitLab archive. `leadframe libraries fetch` downloads it; `cargo xtask
 # oracle-check` compares both with FOOTPRINTS_PIN in lf-library.

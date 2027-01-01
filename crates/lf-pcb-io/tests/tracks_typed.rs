@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_board_loader.cpp (CollinearTrackArcLoadsAsTrack), qa/tests/pcbnew/test_custom_property_roundtrip.cpp (the track, arc and via items) @ e3efa3e
+// Ported from KiCad: qa/tests/pcbnew/test_board_loader.cpp (CollinearTrackArcLoadsAsTrack), qa/tests/pcbnew/test_custom_property_roundtrip.cpp (the track, arc and via items) @ 97647cd
 // Deliberate differences: the KiCad tests check a loaded BOARD; these check the typed items of the board model and what the writer gives back.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

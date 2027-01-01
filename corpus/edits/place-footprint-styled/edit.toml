@@ -3,7 +3,7 @@
 # its fields, its ${REFERENCE} text on F.Fab and its silkscreen, courtyard and fab lines take
 # the board's defaults for their layers (1 mm text, 0.15 mm thick on F.Fab, 0.1 mm silk lines).
 source = "corpus/edits/empty-styled.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 driver = "gui"
 new_ids = "in_order"
 project = true

@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/common/test_library_tables.cpp (EmptyString, ParseFromFile, ParseAndConstruct) @ e3efa3e
+// Ported from KiCad: qa/tests/common/test_library_tables.cpp (EmptyString, ParseFromFile, ParseAndConstruct) @ 97647cd
 // Deliberate differences: KiCad's symbol-table fixtures are read as footprint tables by swapping the header word, since only footprint tables are read; nesting and cycles are not ported yet; the Rust-only cases (duplicate nicknames, row checks, error positions, escaping) have no KiCad counterpart
 // SPDX-License-Identifier: GPL-3.0-or-later
 

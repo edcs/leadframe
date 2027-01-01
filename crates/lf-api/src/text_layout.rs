@@ -1,4 +1,4 @@
-// Ported from KiCad: common/eda_text.cpp (ClearRenderCache in the setters, GetRenderCache) @ e3efa3e
+// Ported from KiCad: common/eda_text.cpp (ClearRenderCache in the setters, GetRenderCache) @ 97647cd
 // Deliberate differences: KiCad clears a text's render cache when a setter changes it and lays the text out again the next time it draws or saves it; Leadframe lays it out again in the commit that changed it, so the change set carries the new glyphs and one undo puts the old ones back. Where it can't find the font, a property change that would clear an outline-font text's cache (its font, size, style, angle, mirroring or justification) is refused, naming the font, where KiCad would draw and save the text in the stroke font; a change to the text alone, a transform, and a paste, duplicate or placement whose references are renamed go through and leave the text without glyphs, drawn approximately. New outline-font text without glyphs is refused.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

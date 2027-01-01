@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE::Rotate, Mirror and Flip for a dimension on the board, PCB_DIM_ALIGNED::Mirror, PCB_DIM_ORTHOGONAL::Mirror, PCB_DIM_ORTHOGONAL::Rotate) @ e3efa3e
+// Ported from KiCad: pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE::Rotate, Mirror and Flip for a dimension on the board, PCB_DIM_ALIGNED::Mirror, PCB_DIM_ORTHOGONAL::Mirror, PCB_DIM_ORTHOGONAL::Rotate) @ 97647cd
 // Deliberate differences: the dimension's glyphs are dropped whenever it turns, mirrors or flips, where KiCad drops them as `SetTextAngle` does, which every one of these calls. The shapes `Update` draws aren't kept, so only the values it stores are worked out again.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

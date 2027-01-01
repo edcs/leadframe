@@ -1,4 +1,4 @@
-// Ported from KiCad: common/project/project_file.cpp, common/project/net_settings.cpp, pcbnew/netclass.h @ e3efa3e
+// Ported from KiCad: common/project/project_file.cpp, common/project/net_settings.cpp, pcbnew/netclass.h @ 97647cd
 // Deliberate differences: only the parts of a project file a board needs are modelled. Lengths are in internal units (the file gives millimetres); schematic widths are in mils, as the file gives them. A class's colours are eight bits a channel. Nothing here writes a project file: lf-project does.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

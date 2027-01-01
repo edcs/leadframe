@@ -1,4 +1,4 @@
-// Ported from KiCad: common/io/kicad/kicad_io_utils.cpp @ e3efa3e
+// Ported from KiCad: common/io/kicad/kicad_io_utils.cpp @ 97647cd
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

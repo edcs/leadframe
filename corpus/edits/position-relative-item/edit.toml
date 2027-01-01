@@ -4,7 +4,7 @@
 # and the click lands on its middle. C5's own origin is its pad 1, 5 mm to the left, so a pick that
 # took the footprint in place of the pad would put R10 5 mm further left.
 source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261225gite3efa3e.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261229git97647cd.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
 

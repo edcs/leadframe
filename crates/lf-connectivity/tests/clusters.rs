@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_connectivity_clusters.cpp (checkClustersAreConnectedComponents, ZoneUpdateKeepsViaOnItsOwnZone, ZoneMovedOffViaTakesRemainingZoneNet) @ e3efa3e
+// Ported from KiCad: qa/tests/pcbnew/test_connectivity_clusters.cpp (checkClustersAreConnectedComponents, ZoneUpdateKeepsViaOnItsOwnZone, ZoneMovedOffViaTakesRemainingZoneNet), qa/tests/pcbnew/test_connectivity_arc_endpoint_in_pad.cpp (ArcEndingInsidePadIsConnected) @ 97647cd
 // Deliberate differences: KiCad's tests fill the zones first; these use the fills the files hold, and leave out what needs a refill, a commit or a cancelled search. The components are checked over every net at once, as `connected` follows copper whatever the nets. The engine is loaded again after a zone moves, where KiCad updates the one it has.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -634,4 +634,33 @@ fn vcu118_reassigns_as_kicad_does() {
     assert_eq!(b.item(&segment).unwrap().net(), Some("GND"));
     assert_eq!(spread_nets(&mut b), expected);
     assert_eq!(b.item(&segment).unwrap().net(), Some("17N1576"));
+}
+
+/// KiCad's `ArcEndingInsidePadIsConnected`: an arc track whose end lies inside a rectangular
+/// pad, and whose start lies outside it, is in the pad's cluster, and nothing is left
+/// unconnected.
+#[test]
+fn an_arc_ending_inside_a_pad_is_connected() {
+    let mut b = vendor("qa/data/pcbnew/arc_endpoint_in_pad.kicad_pcb");
+    let pads: Vec<ItemId> = b
+        .items()
+        .filter(|(_, item)| matches!(item, BoardItem::Pad(_)))
+        .map(|(id, _)| *id)
+        .collect();
+    let arcs: Vec<ItemId> = b
+        .items()
+        .filter(|(_, item)| matches!(item, BoardItem::Arc(_)))
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!((pads.len(), arcs.len()), (1, 1));
+    let (c, _) = Connectivity::load(&mut b);
+    assert_eq!(
+        b.item(&pads[0]).unwrap().net(),
+        b.item(&arcs[0]).unwrap().net()
+    );
+    assert!(
+        c.connected_on_net(&pads[0]).contains(&arcs[0]),
+        "the arc ending inside the pad is not in the pad's cluster"
+    );
+    assert_eq!(c.unconnected_count(), 0);
 }

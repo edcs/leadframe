@@ -1,4 +1,4 @@
-// Ported from KiCad: common/font/outline_font.cpp (getHarfbuzzShape) @ e3efa3e
+// Ported from KiCad: common/font/outline_font.cpp (getHarfbuzzShape) @ 97647cd
 // Deliberate differences: harfrust stands in for HarfBuzz, with font functions that answer as hb-ft 15.0.0 answers for an FT_Face (src/hb-ft.cc: `hb_ft_font_create_referenced`'s scale, `hb_ft_get_nominal_glyph` and `hb_ft_get_glyph_h_advances` over FreeType 2.14.3's unhinted `FT_Get_Advance`), so glyph ids and advances come out as KiCad gets them. The language a buffer guesses is harfrust's default rather than the process locale's. With fake italic, a named instance's advances are always the narrowed ones KiCad gets once a glyph has loaded and left the italic transform on the face; KiCad's very first run on a font object, shaped before any glyph load, gets plain advances. Shaped runs are not cached.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -14,8 +14,8 @@ on:
       - "schemas/**"
   workflow_dispatch:
   # Twice a week, the render and connectivity checks sweep all of tier 1 rather than their CI
-  # sets. Twice, not weekly, so the cached KiCad package (below) is used well inside the 7 days
-  # after which GitHub evicts a cache nobody reads, even when nothing else runs this workflow.
+  # sets. The `KiCad cache` workflow reads the cached KiCad package (below) daily, so GitHub
+  # doesn't evict it between runs.
   schedule:
     - cron: "23 3 * * 1,4"
 
@@ -119,6 +119,8 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The nightly moves daily and isn't pinned: a different build fails here with how to
       # re-baseline, rather than as a scatter of conformance diffs.
@@ -351,6 +353,8 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the oracle is the build the baselines were made with
         run: cargo xtask oracle-check

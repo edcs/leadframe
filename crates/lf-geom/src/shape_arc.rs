@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/geometry/shape_arc.cpp (update_values, IsEffectiveLine, CollisionUsesFullCircle, Collide( SEG ), Collide( VECTOR2I ), NearestPoints for a circle, a segment, a rectangle and an arc, BBox, GetCentralAngle, GetStartAngle, GetEndAngle, sliceContainsPoint, ConvertToPolyline, SHAPE_ARC( center, start, angle, width )), libs/kimath/src/geometry/shape_rect.cpp (SHAPE_RECT::Outline, TransformToPolygon) @ e3efa3e
+// Ported from KiCad: libs/kimath/src/geometry/shape_arc.cpp (update_values, IsEffectiveLine, CollisionUsesFullCircle, Collide( SEG ), Collide( VECTOR2I ), NearestPoints for a circle, a segment, a rectangle and an arc, BBox, GetCentralAngle, GetStartAngle, GetEndAngle, sliceContainsPoint, ConvertToPolyline, SHAPE_ARC( center, start, angle, width )), libs/kimath/src/geometry/shape_rect.cpp (SHAPE_RECT::Outline, TransformToPolygon) @ 97647cd
 // Deliberate differences: the arc's centre, radius and box are worked out when it is made, as `update_values` does, but nothing is cached between calls. A `double` cast to `int`, which the C++ leaves undefined past the `int` range, saturates. A rectangle's outline is its four corners with repeated points dropped, as `SHAPE_LINE_CHAIN::Append` does, so a rectangle with no width is a line of two sides. `ConvertToPolyline` returns the points alone.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -324,12 +324,8 @@ impl ArcShape {
                 }
             }
         }
-        pa = pa + (pb - pa).resize(self.width / 2);
-        if dist_sq < int_sq(self.width / 2) {
-            0
-        } else {
-            pt_dist_sq(pa, pb)
-        }
+        nudge_towards(&mut pa, pb, self.width / 2);
+        pt_dist_sq(pa, pb)
     }
 
     /// `NearestPoints( SEG )`: the squared distance, with the arc's width taken off, and the
@@ -368,17 +364,12 @@ impl ArcShape {
             let on_arc = circle.nearest_point(on_seg);
             let d = pt_dist_sq(on_seg, on_arc);
             if d < dist_sq {
-                dist_sq = d;
                 pa = on_arc;
                 pb = on_seg;
             }
         }
-        if dist_sq < int_sq(self.width / 2) {
-            (pb, pb, 0)
-        } else {
-            pa = pa + (pb - pa).resize(self.width / 2);
-            (pa, pb, pt_dist_sq(pa, pb))
-        }
+        nudge_towards(&mut pa, pb, self.width / 2);
+        (pa, pb, pt_dist_sq(pa, pb))
     }
 
     /// `NearestPoints( SHAPE_RECT )` for a rectangle without rounded corners: the squared
@@ -402,14 +393,9 @@ impl ArcShape {
         let mut dist_sq = i64::MAX;
 
         let adjust = |pa: &mut Vector2I, pb: &mut Vector2I, dist_sq: &mut i64| {
-            *pa = *pa + (*pb - *pa).resize(self.width / 2);
-            *pb = *pb + (*pa - *pb).resize(other.width / 2);
-            let widths = self.width / 2 + other.width / 2;
-            *dist_sq = if *dist_sq < int_sq(widths) {
-                0
-            } else {
-                pt_dist_sq(*pa, *pb)
-            };
+            nudge_towards(pa, *pb, self.width / 2);
+            nudge_towards(pb, *pa, other.width / 2);
+            *dist_sq = pt_dist_sq(*pa, *pb);
         };
 
         let center1 = self.center;
@@ -624,6 +610,16 @@ pub fn arc_from_center(center: Vector2I, start: Vector2I, angle: EdaAngle, width
         mid: turn(EdaAngle(-angle.0 / 2.0)),
         end: turn(EdaAngle(-angle.0)),
         width,
+    }
+}
+
+/// `nudgeTowards`: moves `pt` towards `target` by `dist` without passing it, so an overlap
+/// comes back as a coincident pair instead of one point shifted past the other.
+fn nudge_towards(pt: &mut Vector2I, target: Vector2I, dist: i32) {
+    if pt_dist_sq(*pt, target) <= int_sq(dist) {
+        *pt = target;
+    } else {
+        *pt = *pt + (target - *pt).resize(dist);
     }
 }
 

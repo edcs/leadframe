@@ -1,4 +1,4 @@
-// Ported from KiCad: common/font/outline_font.cpp (OUTLINE_FONT::LoadFont, GetInterline, the glyph cache of getTextAsGlyphsUnlocked), include/font/font_metrics.h (METRICS::GetInterline), common/callback_gal.cpp (CALLBACK_GAL::DrawGlyph, the stroke case) @ e3efa3e
+// Ported from KiCad: common/font/outline_font.cpp (OUTLINE_FONT::LoadFont, GetInterline, the glyph cache of getTextAsGlyphsUnlocked), include/font/font_metrics.h (METRICS::GetInterline), common/callback_gal.cpp (CALLBACK_GAL::DrawGlyph, the stroke case) @ 97647cd
 // Deliberate differences: the font's name is the family of the face actually loaded, where `OUTLINE_FONT::LoadFont` keeps the name asked for, so a caller can tell which font stood in for a missing one. An overbar is added as the oval polygon `CALLBACK_GAL` makes of KiCad's stroke bar when a text's glyphs become its render cache, so the glyph list stays polygon sets.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
